@@ -1,0 +1,64 @@
+# jackAgent
+
+一个通用型 CLI Agent 的领域词汇表：同一套核心同时处理 coding 与办公任务。
+
+## Language
+
+**Agent**:
+按用户意图自主决定是否调用 **Tool**、直至给出最终回答的执行主体。
+
+**Subagent**:
+由主 **Agent** 委派、拥有独立上下文并只返回最终结果的子执行体。
+_Avoid_: 子助手、子代理
+
+**Session**:
+一段可恢复的对话上下文，包含多个 **Turn** 的完整历史。
+_Avoid_: 对话、聊天记录
+
+**Memory**:
+跨 **Session** 保留的长期信息，由 Hindsight 管理，按 **Memory Bank** 隔离。
+_Avoid_: 历史、上下文
+
+**Memory Bank**:
+一个隔离的长期记忆库，jackAgent 默认每个 **Workspace** 对应一个。
+_Avoid_: 记忆库、知识库
+
+**Turn**:
+从一次用户输入开始，到 **Agent** 给出最终回答为止的完整过程。
+
+**Workspace**:
+文件工具允许访问的目录边界集合，由会话启动时的工作目录与额外授权目录组成。
+_Avoid_: 项目目录、沙箱根
+
+**Skill**:
+一组注入系统提示词的领域指令包，描述某类任务的做事方式；MVP 内置 coding、office、general 三个。
+_Avoid_: 插件、技能包
+
+**Mode**:
+当前选定的 **Skill**，只影响提示词，不限制可用的 **Tool**。
+_Avoid_: 工具白名单、角色
+
+**Tool**:
+**Agent** 可以调用的一个具名能力，具有固定的参数结构与一个 **Risk Level**。
+_Avoid_: 函数、命令
+
+**ToolCall**:
+**Agent** 请求执行一次 **Tool** 的具体调用。
+
+**Risk Level**:
+一次 **Tool** 调用的固有风险分级：readonly、write、exec、network。
+
+**Approval Policy**:
+决定哪些 **Risk Level** 需要用户审批的会话级策略：auto、ask、readonly。
+_Avoid_: 权限模式
+
+**Approval**:
+用户对一次 **ToolCall** 做出的允许或拒绝决定。
+_Avoid_: 授权、确认
+
+**Remembered Approval**:
+用户在一次 **Approval** 中选择记住后，本 **Session** 内对同类 **ToolCall** 的预批准：write 类按 **Tool** 名匹配，exec 类按命令首 token 匹配；命中危险命令规则的调用永远不可被记住。
+_Avoid_: 白名单、永久授权
+
+**Event**:
+运行过程中产出的统一结构化记录，供界面与机器可读输出共同消费。
