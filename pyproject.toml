@@ -1,0 +1,61 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "jackagent"
+dynamic = ["version"]
+description = "通用型 CLI Agent，兼顾 coding 与日常办公任务"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "deepagents",
+    "langchain-openai",
+    "hindsight-client",
+    "hindsight-langgraph",
+    "typer",
+    "rich",
+    "prompt_toolkit",
+    "pydantic",
+]
+
+[project.optional-dependencies]
+litellm = ["langchain-litellm"]
+
+[project.scripts]
+jackagent = "jackagent.cli:app"
+
+[dependency-groups]
+dev = [
+    "ruff",
+    "mypy",
+    "pytest",
+]
+
+[tool.hatch.version]
+path = "src/jackagent/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/jackagent"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+extend-exclude = ["docs"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
+# 中文界面文案使用全角标点，RUF001-003 会误报
+ignore = ["RUF001", "RUF002", "RUF003"]
+
+[tool.ruff.format]
+quote-style = "double"
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+mypy_path = "src"
+files = ["src", "tests"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
