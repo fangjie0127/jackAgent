@@ -64,6 +64,8 @@ class MemoryClient(Protocol):
         content: str,
         tags: list[str] | None,
         retain_async: bool,
+        context: str | None = None,
+        timestamp: str | None = None,
     ) -> Any: ...
 
     def reflect(self, *, bank_id: str, query: str, budget: str, max_tokens: int) -> Any: ...
@@ -213,6 +215,31 @@ class MemoryService:
                 content=content,
                 tags=tags,
                 retain_async=True,
+            )
+        except Exception as exc:
+            self._warn(f"长期记忆写入失败：{_error_text(exc)}。已跳过本次 retain。")
+            return None
+        return MemoryRetain(self._bank_id, len(content), _operation_id(response))
+
+    def retain_memory(
+        self,
+        content: str,
+        *,
+        context: str | None = None,
+        tags: list[str] | None = None,
+        timestamp: str | None = None,
+    ) -> MemoryRetain | None:
+        resolved_tags = ["source:model", f"workspace:{self._workspace.name or 'root'}"]
+        if tags:
+            resolved_tags.extend(tags)
+        try:
+            response = self._client.retain(
+                bank_id=self._bank_id,
+                content=content,
+                tags=resolved_tags,
+                retain_async=True,
+                context=context,
+                timestamp=timestamp,
             )
         except Exception as exc:
             self._warn(f"长期记忆写入失败：{_error_text(exc)}。已跳过本次 retain。")

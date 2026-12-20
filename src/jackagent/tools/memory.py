@@ -46,4 +46,37 @@ def create_memory_tools(service: MemoryService) -> list[BaseTool]:
             )
         return text
 
-    return [hindsight_recall, hindsight_reflect]
+    @tool
+    def hindsight_retain(
+        content: str,
+        context: str | None = None,
+        tags: list[str] | None = None,
+        timestamp: str | None = None,
+    ) -> str:
+        """将需要跨会话保留的事实或用户偏好写入长期记忆。
+
+        仅用于值得跨会话记住的事实与偏好，不要写入一次性对话内容。该工具调用需要用户审批。
+
+        Args:
+            content: 要写入长期记忆的内容。
+            context: 可选，写入内容的上下文说明。
+            tags: 可选，标签列表。
+            timestamp: 可选，ISO 时间戳。
+        """
+        retained = service.retain_memory(
+            content,
+            context=context,
+            tags=tags,
+            timestamp=timestamp,
+        )
+        if retained is None:
+            return json.dumps(
+                {"ok": False, "error": MEMORY_UNAVAILABLE_ERROR},
+                ensure_ascii=False,
+            )
+        return json.dumps(
+            {"ok": True, "operation_id": retained.operation_id},
+            ensure_ascii=False,
+        )
+
+    return [hindsight_recall, hindsight_reflect, hindsight_retain]

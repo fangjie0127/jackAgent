@@ -65,6 +65,8 @@ class FakeHindsightClient:
         content: str,
         tags: list[str] | None,
         retain_async: bool,
+        context: str | None = None,
+        timestamp: str | None = None,
     ) -> Any:
         self.retain_calls.append(
             {
@@ -72,6 +74,8 @@ class FakeHindsightClient:
                 "content": content,
                 "tags": list(tags) if tags is not None else None,
                 "retain_async": retain_async,
+                "context": context,
+                "timestamp": timestamp,
             }
         )
         if self.fail_retain is not None:

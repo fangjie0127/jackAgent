@@ -38,7 +38,11 @@ def _tools(service: MemoryService) -> dict[str, BaseTool]:
 def test_create_memory_tools_exposes_readonly_tool_names(workdir: Path) -> None:
     service = _service(workdir, FakeHindsightClient())
     tools = create_memory_tools(service)
-    assert [tool.name for tool in tools] == ["hindsight_recall", "hindsight_reflect"]
+    assert [tool.name for tool in tools] == [
+        "hindsight_recall",
+        "hindsight_reflect",
+        "hindsight_retain",
+    ]
 
 
 def test_hindsight_recall_tool_returns_numbered_text(workdir: Path) -> None:
@@ -87,6 +91,33 @@ def test_hindsight_reflect_tool_reports_unavailable_service(workdir: Path) -> No
     result = tools["hindsight_reflect"].invoke({"query": "我的偏好"})
     assert json.loads(result) == {"ok": False, "error": "长期记忆服务不可用"}
     assert any("长期记忆归纳失败" in message for message in warnings)
+
+
+def test_hindsight_retain_tool_writes_content_and_returns_operation_id(workdir: Path) -> None:
+    client = FakeHindsightClient()
+    client.operation_id = "op-42"
+    tools = _tools(_service(workdir, client))
+
+    result = tools["hindsight_retain"].invoke(
+        {"content": "用户偏好 uv", "context": "偏好", "tags": ["topic:tooling"]}
+    )
+    assert json.loads(result) == {"ok": True, "operation_id": "op-42"}
+    call = client.retain_calls[-1]
+    assert call["content"] == "用户偏好 uv"
+    assert call["context"] == "偏好"
+    assert call["tags"] == ["source:model", f"workspace:{workdir.name}", "topic:tooling"]
+    assert call["retain_async"] is True
+
+
+def test_hindsight_retain_tool_reports_unavailable_service(workdir: Path) -> None:
+    client = FakeHindsightClient()
+    client.fail_retain = RuntimeError("down")
+    warnings: list[str] = []
+    tools = _tools(_service(workdir, client, warnings=warnings))
+
+    result = tools["hindsight_retain"].invoke({"content": "用户偏好 uv"})
+    assert json.loads(result) == {"ok": False, "error": "长期记忆服务不可用"}
+    assert any("长期记忆写入失败" in message for message in warnings)
 
 
 def test_runtime_invokes_hindsight_recall_tool_and_audits(workdir: Path) -> None:

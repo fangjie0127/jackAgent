@@ -266,6 +266,41 @@ def test_retain_turn_failure_warns_and_returns_none(workdir: Path) -> None:
     assert "已跳过本次 retain" in warnings[0]
 
 
+def test_retain_memory_uses_model_source_tags_and_optional_fields(workdir: Path) -> None:
+    client = FakeHindsightClient()
+    warnings: list[str] = []
+    service = _service(workdir, client, warnings=warnings)
+
+    result = service.retain_memory(
+        "用户偏好 uv",
+        context="偏好",
+        tags=["topic:tooling"],
+        timestamp="2026-01-01T00:00:00+00:00",
+    )
+    assert result is not None
+    assert result.bank == service.bank_id
+    assert result.operation_id == "op-1"
+    assert result.chars == len("用户偏好 uv")
+    call = client.retain_calls[-1]
+    assert call["content"] == "用户偏好 uv"
+    assert call["tags"] == ["source:model", f"workspace:{workdir.name}", "topic:tooling"]
+    assert call["retain_async"] is True
+    assert call["context"] == "偏好"
+    assert call["timestamp"] == "2026-01-01T00:00:00+00:00"
+    assert warnings == []
+
+
+def test_retain_memory_failure_warns_and_returns_none(workdir: Path) -> None:
+    client = FakeHindsightClient()
+    client.fail_retain = RuntimeError("down")
+    warnings: list[str] = []
+    service = _service(workdir, client, warnings=warnings)
+
+    assert service.retain_memory("用户偏好 uv") is None
+    assert len(warnings) == 1
+    assert "长期记忆写入失败" in warnings[0]
+
+
 def test_check_connection_reports_version_or_error(workdir: Path) -> None:
     client = FakeHindsightClient()
     client.version = "2.0.0"
