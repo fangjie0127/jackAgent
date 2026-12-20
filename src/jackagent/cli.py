@@ -27,6 +27,7 @@ from jackagent.config import (
     load_config,
     require_model_api_key,
 )
+from jackagent.core.memory import MemoryService, memory_enabled, resolve_bank
 from jackagent.core.model import (
     ModelError,
     build_chat_model,
@@ -118,6 +119,8 @@ app = typer.Typer(
 )
 config_app = typer.Typer(help="查看与初始化配置。", add_completion=False)
 app.add_typer(config_app, name="config")
+memory_app = typer.Typer(help="查看与查询长期记忆（Hindsight）。", add_completion=False)
+app.add_typer(memory_app, name="memory")
 
 
 def _version_callback(value: bool) -> None:
@@ -146,6 +149,13 @@ def root(
         OutputFormat,
         typer.Option("--output-format", help="输出格式：text | json。"),
     ] = OutputFormat.TEXT,
+    no_memory: Annotated[
+        bool,
+        typer.Option(
+            "--no-memory",
+            help="本次运行跳过长期记忆的 recall 与 retain，且不注册 memory 工具。",
+        ),
+    ] = False,
     version: Annotated[
         bool,
         typer.Option(
@@ -174,18 +184,24 @@ def root(
         new_session_model=model or config.model.name,
     )
     effective_model = model or session.meta.model
-    runtime = SessionRuntime(
-        config=config,
-        session=session,
-        model_name=effective_model,
-        model_factory=lambda name: build_chat_model(config.model, api_key, name),
-        ask=_make_ask_callback(),
-    )
-    if prompt is not None:
-        if _run_one_shot(runtime, renderer, prompt) != int(ExitCode.OK):
-            raise typer.Exit(int(ExitCode.ERROR))
-        return
-    run_repl(runtime, renderer, use_prompt_toolkit=output_format is OutputFormat.TEXT)
+    memory = None if no_memory else _build_memory_service(config, Path(session.meta.cwd))
+    try:
+        runtime = SessionRuntime(
+            config=config,
+            session=session,
+            model_name=effective_model,
+            model_factory=lambda name: build_chat_model(config.model, api_key, name),
+            ask=_make_ask_callback(),
+            memory=memory,
+        )
+        if prompt is not None:
+            if _run_one_shot(runtime, renderer, prompt) != int(ExitCode.OK):
+                raise typer.Exit(int(ExitCode.ERROR))
+            return
+        run_repl(runtime, renderer, use_prompt_toolkit=output_format is OutputFormat.TEXT)
+    finally:
+        if memory is not None:
+            memory.close()
 
 
 def _resolve_session(
@@ -219,6 +235,20 @@ def _resolve_session(
         workspace_extra_dirs=config.agent.workspace_extra_dirs,
         model=new_session_model,
     )
+
+
+def _warn_stderr(message: str) -> None:
+    typer.echo(f"警告：{message}", err=True)
+
+
+def _build_memory_service(config: Config, workspace: Path) -> MemoryService | None:
+    if not memory_enabled(config.memory):
+        return None
+    service = MemoryService(config.memory, workspace, warn=_warn_stderr)
+    if not service.probe():
+        service.close()
+        return None
+    return service
 
 
 def _make_ask_callback() -> Callable[[str, list[str] | None], str]:
@@ -289,6 +319,7 @@ class _Check:
     label: str
     ok: bool
     detail: str
+    warn: bool = False
 
 
 def _check_python() -> _Check:
@@ -357,6 +388,44 @@ def _check_git() -> _Check:
     return _Check("git", True, git_path)
 
 
+def _check_memory(config: Config) -> _Check:
+    if not memory_enabled(config.memory):
+        return _Check("长期记忆", True, "未启用")
+    service = MemoryService(config.memory, Path.cwd(), timeout=3.0)
+    try:
+        conn = service.check_connection()
+        if not conn.ok:
+            return _Check(
+                "长期记忆",
+                False,
+                f"Hindsight 不可达（{config.memory.base_url}）：{conn.detail}；不影响对话",
+                warn=True,
+            )
+        version = conn.version or "未知"
+        bank = service.check_bank()
+        if bank.exists is True:
+            return _Check(
+                "长期记忆",
+                True,
+                f"Hindsight 已连接（API {version}），Memory Bank {service.bank_id} 正常",
+            )
+        if bank.exists is False:
+            return _Check(
+                "长期记忆",
+                True,
+                f"Hindsight 已连接（API {version}），Memory Bank {service.bank_id} 尚未创建",
+            )
+        return _Check(
+            "长期记忆",
+            False,
+            f"Hindsight 已连接（API {version}），Memory Bank {service.bank_id} 状态未知："
+            f"{bank.detail}",
+            warn=True,
+        )
+    finally:
+        service.close()
+
+
 @app.command("doctor")
 @_handle_errors
 def doctor() -> None:
@@ -367,10 +436,74 @@ def doctor() -> None:
         _check_api_key(config),
         _check_model_connectivity(config),
         _check_model_tool_calling(config),
+        _check_memory(config),
         _check_git(),
     ]
     for check in checks:
-        status = "[OK]" if check.ok else "[FAIL]"
+        if check.ok:
+            status = "[OK]"
+        elif check.warn:
+            status = "[WARN]"
+        else:
+            status = "[FAIL]"
         typer.echo(f"{status} {check.label}：{check.detail}")
-    if not all(check.ok for check in checks):
+    if any(not check.ok and not check.warn for check in checks):
         raise typer.Exit(int(ExitCode.ERROR))
+
+
+@memory_app.command("status")
+@_handle_errors
+def memory_status() -> None:
+    config = load_config()
+    workspace = Path.cwd()
+    bank = resolve_bank(config.memory.bank, workspace)
+    enabled = memory_enabled(config.memory)
+    if enabled:
+        typer.echo(f"长期记忆：已启用（provider = {config.memory.provider}）")
+    else:
+        typer.echo(f"长期记忆：未启用（provider = {config.memory.provider}）")
+    typer.echo(f"服务地址：{config.memory.base_url}")
+    typer.echo(f"Memory Bank：{bank}")
+    if not enabled:
+        typer.echo("连接状态：未检查（长期记忆未启用）")
+        return
+    service = MemoryService(config.memory, workspace, warn=_warn_stderr)
+    try:
+        conn = service.check_connection()
+        if not conn.ok:
+            typer.echo(f"连接状态：不可达（{conn.detail}）")
+            typer.echo("Bank 状态：未检查")
+            return
+        version = conn.version or "未知"
+        typer.echo(f"连接状态：已连接（API {version}）")
+        bank_status = service.check_bank()
+        if bank_status.exists is True:
+            typer.echo(f"Bank 状态：正常（{bank}）")
+        elif bank_status.exists is False:
+            typer.echo("Bank 状态：尚未创建（首次 retain 后自动创建）")
+        else:
+            typer.echo(f"Bank 状态：未知（{bank_status.detail}）")
+    finally:
+        service.close()
+
+
+@memory_app.command("search")
+@_handle_errors
+def memory_search(query: Annotated[str, typer.Argument(help="查询内容。")]) -> None:
+    config = load_config()
+    if not memory_enabled(config.memory):
+        typer.echo("长期记忆未启用，无法查询。", err=True)
+        raise typer.Exit(int(ExitCode.ERROR))
+    service = MemoryService(config.memory, Path.cwd(), warn=_warn_stderr)
+    try:
+        result = service.recall(query)
+    finally:
+        service.close()
+    if result is None:
+        raise typer.Exit(int(ExitCode.ERROR))
+    if not result.texts:
+        typer.echo("未找到相关记忆。")
+        return
+    typer.echo(f"找到 {result.hits} 条相关记忆：")
+    for index, text in enumerate(result.texts, start=1):
+        typer.echo(f"{index}. {text}")

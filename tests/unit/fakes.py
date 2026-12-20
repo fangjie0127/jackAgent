@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator, Sequence
+from types import SimpleNamespace
 from typing import Any
 
 import httpx2
@@ -13,6 +14,95 @@ from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResu
 from langchain_core.runnables import Runnable
 from langchain_core.tools import BaseTool
 from pydantic import Field
+
+
+class FakeNotFoundError(Exception):
+    def __init__(self, message: str = "not found") -> None:
+        super().__init__(message)
+        self.status = 404
+
+
+class FakeHindsightClient:
+    def __init__(self) -> None:
+        self.results: list[str] = []
+        self.stored: list[str] = []
+        self.version: str = "1.0.0"
+        self.bank_config: dict[str, Any] | None = {"bank_id": "bank"}
+        self.bank_error: Exception | None = None
+        self.fail_recall: Exception | None = None
+        self.fail_retain: Exception | None = None
+        self.fail_reflect: Exception | None = None
+        self.fail_version: Exception | None = None
+        self.operation_id: str | None = "op-1"
+        self.operation_ids: list[str] | None = None
+        self.reflect_text: str = ""
+        self.recall_calls: list[dict[str, Any]] = []
+        self.retain_calls: list[dict[str, Any]] = []
+        self.reflect_calls: list[dict[str, Any]] = []
+        self.closed: bool = False
+
+    def close(self) -> None:
+        self.closed = True
+
+    def recall(self, *, bank_id: str, query: str, budget: str, max_tokens: int) -> Any:
+        self.recall_calls.append(
+            {
+                "bank_id": bank_id,
+                "query": query,
+                "budget": budget,
+                "max_tokens": max_tokens,
+            }
+        )
+        if self.fail_recall is not None:
+            raise self.fail_recall
+        texts = list(self.results) if self.results else list(self.stored)
+        return SimpleNamespace(results=[SimpleNamespace(text=text) for text in texts])
+
+    def retain(
+        self,
+        *,
+        bank_id: str,
+        content: str,
+        tags: list[str] | None,
+        retain_async: bool,
+    ) -> Any:
+        self.retain_calls.append(
+            {
+                "bank_id": bank_id,
+                "content": content,
+                "tags": list(tags) if tags is not None else None,
+                "retain_async": retain_async,
+            }
+        )
+        if self.fail_retain is not None:
+            raise self.fail_retain
+        self.stored.append(content)
+        return SimpleNamespace(operation_id=self.operation_id, operation_ids=self.operation_ids)
+
+    def reflect(self, *, bank_id: str, query: str, budget: str, max_tokens: int) -> Any:
+        self.reflect_calls.append(
+            {
+                "bank_id": bank_id,
+                "query": query,
+                "budget": budget,
+                "max_tokens": max_tokens,
+            }
+        )
+        if self.fail_reflect is not None:
+            raise self.fail_reflect
+        return SimpleNamespace(text=self.reflect_text)
+
+    def get_version(self) -> Any:
+        if self.fail_version is not None:
+            raise self.fail_version
+        return SimpleNamespace(api_version=self.version)
+
+    def get_bank_config(self, bank_id: str) -> dict[str, Any]:
+        if self.bank_error is not None:
+            raise self.bank_error
+        if self.bank_config is None:
+            raise FakeNotFoundError(f"bank {bank_id} not found")
+        return self.bank_config
 
 
 class ScriptedChatModel(BaseChatModel):

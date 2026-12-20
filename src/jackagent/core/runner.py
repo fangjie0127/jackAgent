@@ -16,13 +16,17 @@ from langchain_core.messages import (
     ToolCall,
     ToolMessage,
 )
+from langchain_core.tools import BaseTool
 
 from jackagent.config import Config
 from jackagent.core.agent import AgentGraph, build_agent
 from jackagent.core.events import Event, EventFactory
+from jackagent.core.memory import MemoryService, compose_user_content
 from jackagent.core.model import ModelError, classify_model_error
 from jackagent.core.session import (
     AssistantMessageRecord,
+    MemoryRecallRecord,
+    MemoryRetainRecord,
     Session,
     SessionRecord,
     ToolCallRecord,
@@ -30,6 +34,7 @@ from jackagent.core.session import (
     UserMessageRecord,
 )
 from jackagent.tools.ask_user import create_ask_user_tool
+from jackagent.tools.memory import create_memory_tools
 
 TOOL_RISK_READONLY = "readonly"
 
@@ -79,9 +84,11 @@ def history_from_records(records: Sequence[SessionRecord]) -> list[AnyMessage]:
         elif isinstance(record, ToolCallRecord):
             flush_results()
             pending_calls.append(record)
-        else:
+        elif isinstance(record, ToolResultRecord):
             flush_calls()
             pending_results.append(record)
+        elif isinstance(record, MemoryRecallRecord | MemoryRetainRecord):
+            continue
     flush_calls()
     flush_results()
     return messages
@@ -108,12 +115,14 @@ class SessionRuntime:
         model_name: str,
         model_factory: Callable[[str], BaseChatModel],
         ask: Callable[[str, list[str] | None], str],
+        memory: MemoryService | None,
     ) -> None:
         self._config = config
         self._session = session
         self._model_name = model_name
         self._model_factory = model_factory
         self._ask = ask
+        self._memory = memory
         self._events = EventFactory(session.meta.id)
         self._history = history_from_records(session.records)
         self._agent = self._build_agent()
@@ -139,15 +148,18 @@ class SessionRuntime:
         self._model_name = session.meta.model
         self._events = EventFactory(session.meta.id)
         self._history = history_from_records(session.records)
+        if self._memory is not None:
+            self._memory.rebind(self.workspace)
         self._agent = self._build_agent()
 
     def run_turn(self, user_text: str) -> Iterator[Event]:
         self._session.append_user_message(user_text)
         self._history.append(HumanMessage(content=user_text))
+        memory_block = self._recall_block(user_text)
         state = _TurnState()
         try:
             stream = self._agent.stream(
-                {"messages": list(self._history)},
+                {"messages": self._messages_for_model(user_text, memory_block)},
                 stream_mode=["messages", "updates"],
             )
             for mode, chunk in stream:
@@ -172,13 +184,56 @@ class SessionRuntime:
         usage = (
             {"input": state.usage_input, "output": state.usage_output} if state.has_usage else None
         )
-        self._session.append_assistant_message(_last_assistant_text(state), usage)
+        assistant_text = _last_assistant_text(state)
+        self._session.append_assistant_message(assistant_text, usage)
         yield self._events.turn_end(usage)
+        self._retain_turn(user_text, assistant_text)
+
+    def _recall_block(self, user_text: str) -> str:
+        if self._memory is None or not self._config.memory.auto_recall:
+            return ""
+        recall = self._memory.recall(user_text)
+        if recall is None:
+            return ""
+        self._session.append_memory_recall(
+            bank=recall.bank,
+            query=user_text,
+            hits=recall.hits,
+            injected_chars=recall.injected_chars,
+        )
+        return recall.block
+
+    def _messages_for_model(self, user_text: str, memory_block: str) -> list[AnyMessage]:
+        messages = list(self._history)
+        if memory_block:
+            messages[-1] = HumanMessage(content=compose_user_content(user_text, memory_block))
+        return messages
+
+    def _retain_turn(self, user_text: str, assistant_text: str) -> None:
+        if self._memory is None or not self._config.memory.auto_retain:
+            return
+        retained = self._memory.retain_turn(user_text, assistant_text)
+        if retained is None:
+            return
+        self._session.append_memory_retain(
+            bank=retained.bank,
+            chars=retained.chars,
+            operation_id=retained.operation_id,
+        )
 
     def _build_agent(self) -> AgentGraph:
         model = self._model_factory(self._model_name)
         ask_user_tool = create_ask_user_tool(self._ask)
-        return build_agent(self._config, model, self.workspace, ask_user_tool)
+        memory_tools: list[BaseTool] = (
+            [] if self._memory is None else create_memory_tools(self._memory)
+        )
+        return build_agent(
+            self._config,
+            model,
+            self.workspace,
+            ask_user_tool,
+            memory_tools,
+        )
 
     def _on_messages_chunk(self, chunk: Any, state: _TurnState) -> Event | None:
         message, metadata = chunk

@@ -48,6 +48,7 @@ def _runtime_for(
         model_name=name,
         model_factory=factory,
         ask=non_interactive_ask,
+        memory=None,
     )
 
 

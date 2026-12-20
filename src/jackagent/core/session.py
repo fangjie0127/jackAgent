@@ -106,7 +106,31 @@ class AssistantMessageRecord:
     ts: str
 
 
-SessionRecord = UserMessageRecord | ToolCallRecord | ToolResultRecord | AssistantMessageRecord
+@dataclass(frozen=True)
+class MemoryRecallRecord:
+    bank: str
+    query: str
+    hits: int
+    injected_chars: int
+    ts: str
+
+
+@dataclass(frozen=True)
+class MemoryRetainRecord:
+    bank: str
+    chars: int
+    operation_id: str | None
+    ts: str
+
+
+SessionRecord = (
+    UserMessageRecord
+    | ToolCallRecord
+    | ToolResultRecord
+    | AssistantMessageRecord
+    | MemoryRecallRecord
+    | MemoryRetainRecord
+)
 
 
 @dataclass
@@ -209,6 +233,40 @@ class Session:
         self._append(record)
         return record
 
+    def append_memory_recall(
+        self,
+        *,
+        bank: str,
+        query: str,
+        hits: int,
+        injected_chars: int,
+    ) -> MemoryRecallRecord:
+        record = MemoryRecallRecord(
+            bank=bank,
+            query=query,
+            hits=hits,
+            injected_chars=injected_chars,
+            ts=utc_now_iso(),
+        )
+        self._append(record)
+        return record
+
+    def append_memory_retain(
+        self,
+        *,
+        bank: str,
+        chars: int,
+        operation_id: str | None,
+    ) -> MemoryRetainRecord:
+        record = MemoryRetainRecord(
+            bank=bank,
+            chars=chars,
+            operation_id=operation_id,
+            ts=utc_now_iso(),
+        )
+        self._append(record)
+        return record
+
     def _append(self, record: SessionRecord) -> None:
         with self.path.open("a", encoding="utf-8") as handle:
             handle.write(_dump_line(_record_to_dict(record)))
@@ -286,6 +344,21 @@ def _require_str(data: Mapping[str, Any], key: str) -> str:
     return value
 
 
+def _require_int(data: Mapping[str, Any], key: str, session_id: str, line_number: int) -> int:
+    value = data.get(key)
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise SessionError(f"会话 {session_id} 第 {line_number} 行 {key} 字段类型错误。")
+    return value
+
+
+def _optional_str(value: Any, key: str, session_id: str, line_number: int) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise SessionError(f"会话 {session_id} 第 {line_number} 行 {key} 字段类型错误。")
+    return value
+
+
 def _load_json_line(line: str, session_id: str, line_number: int) -> dict[str, Any]:
     try:
         data = json.loads(line)
@@ -338,6 +411,26 @@ def _parse_record_line(line: str, session_id: str, line_number: int) -> SessionR
             usage=_parse_usage(data.get("usage"), session_id, line_number),
             ts=ts,
         )
+    if record_type == "memory_recall":
+        return MemoryRecallRecord(
+            bank=_require_str(data, "bank"),
+            query=_require_str(data, "query"),
+            hits=_require_int(data, "hits", session_id, line_number),
+            injected_chars=_require_int(data, "injected_chars", session_id, line_number),
+            ts=ts,
+        )
+    if record_type == "memory_retain":
+        return MemoryRetainRecord(
+            bank=_require_str(data, "bank"),
+            chars=_require_int(data, "chars", session_id, line_number),
+            operation_id=_optional_str(
+                data.get("operation_id"),
+                "operation_id",
+                session_id,
+                line_number,
+            ),
+            ts=ts,
+        )
     raise SessionError(f"会话 {session_id} 第 {line_number} 行类型未知：{record_type!r}")
 
 
@@ -376,7 +469,26 @@ def _record_to_dict(record: SessionRecord) -> dict[str, Any]:
             "content": record.content,
             "ts": record.ts,
         }
-    data: dict[str, Any] = {
+    if isinstance(record, MemoryRecallRecord):
+        return {
+            "type": "memory_recall",
+            "bank": record.bank,
+            "query": record.query,
+            "hits": record.hits,
+            "injected_chars": record.injected_chars,
+            "ts": record.ts,
+        }
+    if isinstance(record, MemoryRetainRecord):
+        data: dict[str, Any] = {
+            "type": "memory_retain",
+            "bank": record.bank,
+            "chars": record.chars,
+            "ts": record.ts,
+        }
+        if record.operation_id is not None:
+            data["operation_id"] = record.operation_id
+        return data
+    data = {
         "type": "assistant_message",
         "content": record.content,
         "ts": record.ts,

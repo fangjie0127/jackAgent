@@ -10,6 +10,8 @@ import pytest
 from jackagent.core.session import (
     SESSION_ID_PATTERN,
     AssistantMessageRecord,
+    MemoryRecallRecord,
+    MemoryRetainRecord,
     Session,
     SessionError,
     SessionStore,
@@ -246,3 +248,96 @@ def test_load_corrupt_session_raises_session_error(home_dir: Path, workdir: Path
     path.write_text('{"type":"user_message","content":"x","ts":"t"}\n', encoding="utf-8")
     with pytest.raises(SessionError, match="首行"):
         store.load("20260101-000000-abcdef")
+
+
+def test_session_memory_audit_records_roundtrip(home_dir: Path, workdir: Path) -> None:
+    store = SessionStore()
+    session = store.create(cwd=workdir, workspace_extra_dirs=[], model="m")
+    session.append_user_message("问题")
+    session.append_memory_recall(
+        bank="jackagent-abc",
+        query="问题",
+        hits=2,
+        injected_chars=64,
+    )
+    session.append_assistant_message("回答")
+    session.append_memory_retain(bank="jackagent-abc", chars=12, operation_id="op-1")
+    session.append_memory_retain(bank="jackagent-abc", chars=8, operation_id=None)
+
+    lines = session.path.read_text(encoding="utf-8").splitlines()
+    records = [json.loads(line) for line in lines]
+    assert [record["type"] for record in records] == [
+        "session_meta",
+        "user_message",
+        "memory_recall",
+        "assistant_message",
+        "memory_retain",
+        "memory_retain",
+    ]
+    assert records[2]["bank"] == "jackagent-abc"
+    assert records[2]["query"] == "问题"
+    assert records[2]["hits"] == 2
+    assert records[2]["injected_chars"] == 64
+    assert "ts" in records[2]
+    assert records[4]["bank"] == "jackagent-abc"
+    assert records[4]["chars"] == 12
+    assert records[4]["operation_id"] == "op-1"
+    assert "operation_id" not in records[5]
+
+    loaded = store.load(session.meta.id)
+    assert loaded.records == session.records
+    recall_record = loaded.records[1]
+    assert isinstance(recall_record, MemoryRecallRecord)
+    assert recall_record.hits == 2
+    assert recall_record.injected_chars == 64
+    retain_records = [record for record in loaded.records if isinstance(record, MemoryRetainRecord)]
+    assert retain_records[0].operation_id == "op-1"
+    assert retain_records[1].operation_id is None
+
+
+def test_session_memory_record_invalid_fields_raise_session_error(
+    home_dir: Path, workdir: Path
+) -> None:
+    store = SessionStore()
+    store.directory.mkdir(parents=True, exist_ok=True)
+    path = store.directory / "20260101-000000-abcdef.jsonl"
+    meta_line = (
+        '{"type":"session_meta","id":"20260101-000000-abcdef","cwd":"/x",'
+        '"workspace_extra_dirs":[],"model":"m","created_at":"t"}'
+    )
+    recall_base = {
+        "type": "memory_recall",
+        "bank": "b",
+        "query": "q",
+        "hits": 1,
+        "injected_chars": 2,
+        "ts": "t",
+    }
+    invalid_recalls = [
+        {**recall_base, "hits": "1"},
+        {**recall_base, "hits": True},
+        {**recall_base, "injected_chars": 1.5},
+        {**recall_base, "bank": 3},
+        {key: value for key, value in recall_base.items() if key != "query"},
+    ]
+    for record in invalid_recalls:
+        path.write_text(f"{meta_line}\n{json.dumps(record)}\n", encoding="utf-8")
+        with pytest.raises(SessionError):
+            store.load("20260101-000000-abcdef")
+
+    retain_base = {
+        "type": "memory_retain",
+        "bank": "b",
+        "chars": 4,
+        "ts": "t",
+    }
+    invalid_retains = [
+        {**retain_base, "chars": "4"},
+        {**retain_base, "chars": False},
+        {**retain_base, "operation_id": 7},
+        {key: value for key, value in retain_base.items() if key != "bank"},
+    ]
+    for record in invalid_retains:
+        path.write_text(f"{meta_line}\n{json.dumps(record)}\n", encoding="utf-8")
+        with pytest.raises(SessionError):
+            store.load("20260101-000000-abcdef")
