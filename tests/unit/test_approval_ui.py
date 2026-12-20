@@ -1,0 +1,109 @@
+from __future__ import annotations
+
+import pytest
+
+from jackagent.security.policy import ApprovalChoice, ApprovalRequest, ApprovalUnavailableError
+from jackagent.tools.registry import RiskLevel
+from jackagent.ui.approval import (
+    format_approval_prompt,
+    interactive_approval,
+    make_approval_callback,
+    parse_approval_choice,
+)
+
+
+def _request(
+    *,
+    tool: str = "hindsight_retain",
+    risk: RiskLevel = RiskLevel.WRITE,
+    args: dict[str, object] | None = None,
+    summary: str = "待写入内容：用户偏好 uv",
+    dangerous: bool = False,
+    can_remember: bool = True,
+) -> ApprovalRequest:
+    return ApprovalRequest(
+        call_id="c1",
+        tool=tool,
+        risk=risk,
+        args={} if args is None else args,
+        summary=summary,
+        dangerous=dangerous,
+        can_remember=can_remember,
+    )
+
+
+def test_parse_approval_choice_accepts_numbers_words_and_rejects_remember_when_forbidden() -> None:
+    assert parse_approval_choice("1", True) == ApprovalChoice.ALLOW
+    assert parse_approval_choice("允许", True) == ApprovalChoice.ALLOW
+    assert parse_approval_choice("y", True) == ApprovalChoice.ALLOW
+    assert parse_approval_choice("2", True) == ApprovalChoice.DENY
+    assert parse_approval_choice("拒绝", True) == ApprovalChoice.DENY
+    assert parse_approval_choice("n", True) == ApprovalChoice.DENY
+    assert parse_approval_choice("3", True) == ApprovalChoice.REMEMBER
+    assert parse_approval_choice("记住", True) == ApprovalChoice.REMEMBER
+    assert parse_approval_choice("remember", True) == ApprovalChoice.REMEMBER
+    assert parse_approval_choice("3", False) is None
+    assert parse_approval_choice("记住", False) is None
+    assert parse_approval_choice("bogus", True) is None
+
+
+def test_format_approval_prompt_shows_retain_content_and_options() -> None:
+    prompt = format_approval_prompt(_request(summary="待写入内容：用户偏好 uv；标签：source:model"))
+    assert "hindsight_retain" in prompt
+    assert "write" in prompt
+    assert "待写入内容：用户偏好 uv" in prompt
+    assert "[1] 允许" in prompt
+    assert "[2] 拒绝" in prompt
+    assert "[3] 允许并记住（本会话有效）" in prompt
+
+
+def test_format_approval_prompt_marks_dangerous_and_not_rememberable() -> None:
+    prompt = format_approval_prompt(
+        _request(
+            tool="run_shell",
+            risk=RiskLevel.EXEC,
+            summary="命令：sudo rm -rf /",
+            dangerous=True,
+            can_remember=False,
+        )
+    )
+    assert "高风险" in prompt
+    assert "不可记住" in prompt
+    assert "[3]" not in prompt
+    assert "命令：sudo rm -rf /" in prompt
+
+
+def test_interactive_approval_loops_on_invalid_input_and_returns_choice() -> None:
+    outputs: list[str] = []
+    inputs = iter(["bogus", "3"])
+
+    choice = interactive_approval(
+        _request(),
+        read_line=lambda: next(inputs),
+        write=outputs.append,
+    )
+    assert choice == ApprovalChoice.REMEMBER
+    written = "".join(outputs)
+    assert "输入无效" in written
+    assert "hindsight_retain" in written
+
+
+def test_interactive_approval_eof_denies() -> None:
+    outputs: list[str] = []
+    choice = interactive_approval(_request(), read_line=lambda: "", write=outputs.append)
+    assert choice == ApprovalChoice.DENY
+
+
+def test_make_approval_callback_is_non_interactive_when_not_tty(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
+    callback = make_approval_callback()
+    with pytest.raises(ApprovalUnavailableError):
+        callback(_request())
+
+
+def test_make_approval_callback_interactive_when_tty(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    callback = make_approval_callback()
+    assert callback is interactive_approval
