@@ -276,9 +276,11 @@ def _describe_retain(args: Mapping[str, Any]) -> str:
     return "；".join(parts)
 
 
-def _short(value: Any, limit: int = 200) -> str:
+def _short(value: Any, limit: int | None = None) -> str:
     text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
-    return text if len(text) <= limit else text[:limit] + "…"
+    if limit is None or len(text) <= limit:
+        return text
+    return text[:limit] + "…"
 
 
 def _is_dangerous_exec(risk: RiskLevel, args: Mapping[str, Any]) -> bool:
