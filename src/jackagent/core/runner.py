@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import (
@@ -16,7 +16,10 @@ from langchain_core.messages import (
     ToolCall,
     ToolMessage,
 )
+from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.types import Command
 
 from jackagent.config import Config
 from jackagent.core.agent import AgentGraph, build_agent
@@ -24,6 +27,7 @@ from jackagent.core.events import Event, EventFactory
 from jackagent.core.memory import MemoryService, compose_user_content
 from jackagent.core.model import ModelError, classify_model_error
 from jackagent.core.session import (
+    ApprovalRecord,
     AssistantMessageRecord,
     MemoryRecallRecord,
     MemoryRetainRecord,
@@ -33,10 +37,23 @@ from jackagent.core.session import (
     ToolResultRecord,
     UserMessageRecord,
 )
+from jackagent.security.policy import (
+    MAX_CONSECUTIVE_REJECTIONS,
+    REJECTION_STOP_MESSAGE,
+    ApprovalCallback,
+    ApprovalChoice,
+    ApprovalError,
+    ApprovalPolicy,
+    ApprovalPolicyEngine,
+    ApprovalRequest,
+    RememberedApprovals,
+    describe_tool_call,
+    non_interactive_approval,
+    rejection_message,
+)
 from jackagent.tools.ask_user import create_ask_user_tool
 from jackagent.tools.memory import create_memory_tools
-
-TOOL_RISK_READONLY = "readonly"
+from jackagent.tools.registry import RiskLevel, ToolRegistry
 
 
 def history_from_records(records: Sequence[SessionRecord]) -> list[AnyMessage]:
@@ -87,11 +104,19 @@ def history_from_records(records: Sequence[SessionRecord]) -> list[AnyMessage]:
         elif isinstance(record, ToolResultRecord):
             flush_calls()
             pending_results.append(record)
-        elif isinstance(record, MemoryRecallRecord | MemoryRetainRecord):
+        elif isinstance(record, MemoryRecallRecord | MemoryRetainRecord | ApprovalRecord):
             continue
     flush_calls()
     flush_results()
     return messages
+
+
+@dataclass
+class _PendingCall:
+    call_id: str
+    tool: str
+    args: dict[str, Any]
+    claimed: bool = False
 
 
 @dataclass
@@ -104,6 +129,10 @@ class _TurnState:
     has_usage: bool = False
     tool_started: dict[str, float] = field(default_factory=dict)
     call_counter: int = 0
+    pending_calls: list[_PendingCall] = field(default_factory=list)
+    pending_remember: list[tuple[RiskLevel, str, dict[str, Any]]] = field(default_factory=list)
+    consecutive_rejections: int = 0
+    stop_requested: bool = False
 
 
 class SessionRuntime:
@@ -116,6 +145,7 @@ class SessionRuntime:
         model_factory: Callable[[str], BaseChatModel],
         ask: Callable[[str, list[str] | None], str],
         memory: MemoryService | None,
+        approve: ApprovalCallback | None = None,
     ) -> None:
         self._config = config
         self._session = session
@@ -123,6 +153,13 @@ class SessionRuntime:
         self._model_factory = model_factory
         self._ask = ask
         self._memory = memory
+        self._approve = non_interactive_approval if approve is None else approve
+        self._policy_engine = ApprovalPolicyEngine(
+            ApprovalPolicy(config.agent.approval),
+            RememberedApprovals(),
+        )
+        self._registry = ToolRegistry.resolve(config, memory_available=memory is not None)
+        self._checkpointer = InMemorySaver()
         self._events = EventFactory(session.meta.id)
         self._history = history_from_records(session.records)
         self._agent = self._build_agent()
@@ -148,6 +185,7 @@ class SessionRuntime:
         self._model_name = session.meta.model
         self._events = EventFactory(session.meta.id)
         self._history = history_from_records(session.records)
+        self._policy_engine.remembered.clear()
         if self._memory is not None:
             self._memory.rebind(self.workspace)
         self._agent = self._build_agent()
@@ -157,18 +195,20 @@ class SessionRuntime:
         self._history.append(HumanMessage(content=user_text))
         memory_block = self._recall_block(user_text)
         state = _TurnState()
+        thread_id = self._session.meta.id
+        self._checkpointer.delete_thread(thread_id)
+        run_config: RunnableConfig = {"configurable": {"thread_id": thread_id}}
         try:
             stream = self._agent.stream(
                 {"messages": self._messages_for_model(user_text, memory_block)},
                 stream_mode=["messages", "updates"],
+                config=run_config,
             )
-            for mode, chunk in stream:
-                if mode == "messages":
-                    event = self._on_messages_chunk(chunk, state)
-                    if event is not None:
-                        yield event
-                elif mode == "updates":
-                    yield from self._on_updates(chunk, state)
+            yield from self._run_stream(stream, state, run_config)
+        except ApprovalError as exc:
+            self._history.extend(state.messages)
+            yield self._events.error(exc.code, exc.message)
+            raise
         except Exception as exc:
             model_error = (
                 exc
@@ -188,6 +228,117 @@ class SessionRuntime:
         self._session.append_assistant_message(assistant_text, usage)
         yield self._events.turn_end(usage)
         self._retain_turn(user_text, assistant_text)
+
+    def _run_stream(
+        self,
+        stream: Iterator[Any],
+        state: _TurnState,
+        run_config: RunnableConfig,
+    ) -> Iterator[Event]:
+        for mode, chunk in stream:
+            if state.pending_remember:
+                self._apply_pending_remember(state)
+            if mode == "messages":
+                event = self._on_messages_chunk(chunk, state)
+                if event is not None:
+                    yield event
+            elif mode == "updates":
+                if not isinstance(chunk, Mapping):
+                    continue
+                interrupt_chunk = chunk.get("__interrupt__")
+                if interrupt_chunk is not None:
+                    decisions = yield from self._handle_interrupt(interrupt_chunk, state)
+                    resume_command = cast(Any, Command(resume={"decisions": decisions}))
+                    resume_stream = self._agent.stream(
+                        resume_command,
+                        stream_mode=["messages", "updates"],
+                        config=run_config,
+                    )
+                    yield from self._run_stream(resume_stream, state, run_config)
+                    return
+                yield from self._on_updates(chunk, state)
+                if state.stop_requested and "HumanInTheLoopMiddleware.after_model" in chunk:
+                    yield from self._finish_stop(state)
+                    return
+
+    def _handle_interrupt(
+        self,
+        interrupt_chunk: Any,
+        state: _TurnState,
+    ) -> Generator[Event, None, list[dict[str, Any]]]:
+        decisions: list[dict[str, Any]] = []
+        for name, args in _extract_action_requests(interrupt_chunk):
+            pending = _take_pending_call(state, name, args)
+            call_id = pending.call_id if pending is not None else self._next_call_id(state)
+            if state.stop_requested:
+                decisions.append({"type": "reject", "message": rejection_message(name)})
+                self._session.append_approval(call_id=call_id, decision=ApprovalChoice.DENY.value)
+                continue
+            risk = self._registry.risk(name)
+            dangerous_reason = self._policy_engine.dangerous_reason(risk, name, args)
+            can_remember = self._policy_engine.can_remember(risk, name, args)
+            summary = describe_tool_call(name, args)
+            request = ApprovalRequest(
+                call_id=call_id,
+                tool=name,
+                risk=risk,
+                args=args,
+                summary=summary,
+                dangerous=dangerous_reason is not None,
+                can_remember=can_remember,
+            )
+            yield self._events.approval_required(
+                call_id=call_id,
+                tool=name,
+                args=args,
+                risk=risk.value,
+                message=summary,
+            )
+            try:
+                choice = self._approve(request)
+            except ApprovalError as exc:
+                yield from self._cancel_pending_calls(state, exc.message)
+                raise
+            if choice is ApprovalChoice.REMEMBER and not can_remember:
+                choice = ApprovalChoice.ALLOW
+            self._session.append_approval(call_id=call_id, decision=choice.value)
+            if choice is ApprovalChoice.DENY:
+                decisions.append({"type": "reject", "message": rejection_message(name)})
+                state.consecutive_rejections += 1
+                if state.consecutive_rejections >= MAX_CONSECUTIVE_REJECTIONS:
+                    state.stop_requested = True
+            else:
+                decisions.append({"type": "approve"})
+                state.consecutive_rejections = 0
+                if choice is ApprovalChoice.REMEMBER:
+                    state.pending_remember.append((risk, name, dict(args)))
+        return decisions
+
+    def _apply_pending_remember(self, state: _TurnState) -> None:
+        for risk, tool, args in state.pending_remember:
+            self._policy_engine.remember(risk, tool, args)
+        state.pending_remember.clear()
+
+    def _finish_stop(self, state: _TurnState) -> Iterator[Event]:
+        yield from self._cancel_pending_calls(state, "本轮已自动停止，该工具调用未执行。")
+        state.messages.append(AIMessage(content=REJECTION_STOP_MESSAGE))
+        yield self._events.text_delta(REJECTION_STOP_MESSAGE)
+
+    def _cancel_pending_calls(self, state: _TurnState, message: str) -> Iterator[Event]:
+        while state.pending_calls:
+            pending = state.pending_calls.pop(0)
+            tool_message = ToolMessage(
+                content=message,
+                name=pending.tool,
+                tool_call_id=pending.call_id,
+                status="error",
+            )
+            state.messages.append(tool_message)
+            yield self._finish_tool_call(tool_message, state)
+
+    def _next_call_id(self, state: _TurnState) -> str:
+        state.call_counter += 1
+        return f"call-{state.call_counter}"
 
     def _recall_block(self, user_text: str) -> str:
         if self._memory is None or not self._config.memory.auto_recall:
@@ -223,16 +374,26 @@ class SessionRuntime:
 
     def _build_agent(self) -> AgentGraph:
         model = self._model_factory(self._model_name)
-        ask_user_tool = create_ask_user_tool(self._ask)
-        memory_tools: list[BaseTool] = (
-            [] if self._memory is None else create_memory_tools(self._memory)
+        ask_user_tool = (
+            create_ask_user_tool(self._ask) if self._registry.is_enabled("ask_user") else None
         )
+        memory_tools: list[BaseTool] = []
+        if self._memory is not None:
+            memory_tools = [
+                tool
+                for tool in create_memory_tools(self._memory)
+                if self._registry.is_enabled(tool.name)
+            ]
+        self._checkpointer = InMemorySaver()
         return build_agent(
             self._config,
             model,
             self.workspace,
             ask_user_tool,
             memory_tools,
+            registry=self._registry,
+            policy_engine=self._policy_engine,
+            checkpointer=self._checkpointer,
         )
 
     def _on_messages_chunk(self, chunk: Any, state: _TurnState) -> Event | None:
@@ -265,6 +426,13 @@ class SessionRuntime:
                 state.deltas_since_model_update = 0
                 for call in message.tool_calls:
                     yield self._start_tool_call(call, state)
+        hitl_update = chunk.get("HumanInTheLoopMiddleware.after_model")
+        if isinstance(hitl_update, Mapping):
+            for message in _messages_from_update(hitl_update):
+                if not isinstance(message, ToolMessage):
+                    continue
+                state.messages.append(message)
+                yield self._finish_tool_call(message, state)
         tools_update = chunk.get("tools")
         if isinstance(tools_update, Mapping):
             for message in _messages_from_update(tools_update):
@@ -275,33 +443,34 @@ class SessionRuntime:
 
     def _start_tool_call(self, call: ToolCall, state: _TurnState) -> Event:
         raw_id = call.get("id")
-        if isinstance(raw_id, str) and raw_id:
-            call_id = raw_id
-        else:
-            state.call_counter += 1
-            call_id = f"call-{state.call_counter}"
+        call_id = raw_id if isinstance(raw_id, str) and raw_id else self._next_call_id(state)
         raw_name = call.get("name")
         tool = raw_name if isinstance(raw_name, str) else ""
         raw_args = call.get("args")
         args: dict[str, Any] = raw_args if isinstance(raw_args, dict) else {}
+        risk = self._registry.risk(tool)
         state.tool_started[call_id] = time.monotonic()
+        state.pending_calls.append(_PendingCall(call_id=call_id, tool=tool, args=args))
         self._session.append_tool_call(
             call_id=call_id,
             name=tool,
             args=args,
-            risk=TOOL_RISK_READONLY,
+            risk=risk.value,
         )
         return self._events.tool_call_start(
             call_id=call_id,
             tool=tool,
             args=args,
-            risk=TOOL_RISK_READONLY,
+            risk=risk.value,
         )
 
     def _finish_tool_call(self, message: ToolMessage, state: _TurnState) -> Event:
         call_id = message.tool_call_id
         started = state.tool_started.pop(call_id, None)
         duration_ms = int((time.monotonic() - started) * 1000) if started is not None else 0
+        state.pending_calls = [
+            pending for pending in state.pending_calls if pending.call_id != call_id
+        ]
         tool = message.name or ""
         content = _extract_text(message.content)
         ok = message.status != "error"
@@ -313,6 +482,39 @@ class SessionRuntime:
             text=content,
             duration_ms=duration_ms,
         )
+
+
+def _extract_action_requests(interrupt_chunk: Any) -> list[tuple[str, dict[str, Any]]]:
+    interrupts = interrupt_chunk if isinstance(interrupt_chunk, list | tuple) else [interrupt_chunk]
+    requests: list[tuple[str, dict[str, Any]]] = []
+    for item in interrupts:
+        value = getattr(item, "value", None)
+        if not isinstance(value, Mapping):
+            continue
+        raw_actions = value.get("action_requests")
+        if not isinstance(raw_actions, list):
+            continue
+        for action in raw_actions:
+            if not isinstance(action, Mapping):
+                continue
+            name = action.get("name")
+            raw_args = action.get("args")
+            if isinstance(name, str):
+                args: dict[str, Any] = raw_args if isinstance(raw_args, dict) else {}
+                requests.append((name, args))
+    return requests
+
+
+def _take_pending_call(
+    state: _TurnState,
+    name: str,
+    args: dict[str, Any],
+) -> _PendingCall | None:
+    for pending in state.pending_calls:
+        if not pending.claimed and pending.tool == name and pending.args == args:
+            pending.claimed = True
+            return pending
+    return None
 
 
 def _messages_from_update(update: Mapping[str, Any]) -> list[BaseMessage]:

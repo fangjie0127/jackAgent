@@ -5,7 +5,14 @@ from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-EventType = Literal["text_delta", "tool_call_start", "tool_call_end", "turn_end", "error"]
+EventType = Literal[
+    "text_delta",
+    "tool_call_start",
+    "tool_call_end",
+    "approval_required",
+    "turn_end",
+    "error",
+]
 
 
 def utc_now_iso() -> str:
@@ -72,6 +79,24 @@ class EventFactory:
             ok=ok,
             text=text,
             duration_ms=duration_ms,
+        )
+
+    def approval_required(
+        self,
+        *,
+        call_id: str,
+        tool: str,
+        args: dict[str, Any],
+        risk: str,
+        message: str,
+    ) -> Event:
+        return self._next(
+            "approval_required",
+            call_id=call_id,
+            tool=tool,
+            args=args,
+            risk=risk,
+            message=message,
         )
 
     def turn_end(self, usage: dict[str, int] | None) -> Event:

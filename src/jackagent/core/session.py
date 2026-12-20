@@ -123,6 +123,13 @@ class MemoryRetainRecord:
     ts: str
 
 
+@dataclass(frozen=True)
+class ApprovalRecord:
+    call_id: str
+    decision: str
+    ts: str
+
+
 SessionRecord = (
     UserMessageRecord
     | ToolCallRecord
@@ -130,6 +137,7 @@ SessionRecord = (
     | AssistantMessageRecord
     | MemoryRecallRecord
     | MemoryRetainRecord
+    | ApprovalRecord
 )
 
 
@@ -264,6 +272,11 @@ class Session:
             operation_id=operation_id,
             ts=utc_now_iso(),
         )
+        self._append(record)
+        return record
+
+    def append_approval(self, *, call_id: str, decision: str) -> ApprovalRecord:
+        record = ApprovalRecord(call_id=call_id, decision=decision, ts=utc_now_iso())
         self._append(record)
         return record
 
@@ -431,6 +444,12 @@ def _parse_record_line(line: str, session_id: str, line_number: int) -> SessionR
             ),
             ts=ts,
         )
+    if record_type == "approval":
+        return ApprovalRecord(
+            call_id=_require_str(data, "call_id"),
+            decision=_require_str(data, "decision"),
+            ts=ts,
+        )
     raise SessionError(f"会话 {session_id} 第 {line_number} 行类型未知：{record_type!r}")
 
 
@@ -488,6 +507,13 @@ def _record_to_dict(record: SessionRecord) -> dict[str, Any]:
         if record.operation_id is not None:
             data["operation_id"] = record.operation_id
         return data
+    if isinstance(record, ApprovalRecord):
+        return {
+            "type": "approval",
+            "call_id": record.call_id,
+            "decision": record.decision,
+            "ts": record.ts,
+        }
     data = {
         "type": "assistant_message",
         "content": record.content,
