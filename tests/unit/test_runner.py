@@ -1,0 +1,395 @@
+from __future__ import annotations
+
+import json
+from collections.abc import Callable
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+
+from jackagent.config import Config
+from jackagent.core.events import Event
+from jackagent.core.model import ModelError
+from jackagent.core.runner import SessionRuntime, history_from_records
+from jackagent.core.session import (
+    AssistantMessageRecord,
+    Session,
+    SessionStore,
+    ToolCallRecord,
+    ToolResultRecord,
+    UserMessageRecord,
+)
+from jackagent.tools.ask_user import non_interactive_ask
+from tests.unit.fakes import ScriptedChatModel
+
+
+def _make_runtime(
+    workdir: Path,
+    fake: ScriptedChatModel,
+    *,
+    ask: Callable[[str, list[str] | None], str] = non_interactive_ask,
+    model_name: str = "deepseek-chat",
+) -> tuple[SessionRuntime, Session]:
+    session = SessionStore().create(cwd=workdir, workspace_extra_dirs=[], model=model_name)
+    runtime = SessionRuntime(
+        config=Config(),
+        session=session,
+        model_name=model_name,
+        model_factory=lambda name: fake,
+        ask=ask,
+    )
+    return runtime, session
+
+
+def _read_file_call(call_id: str = "call_1") -> AIMessage:
+    return AIMessage(
+        content="",
+        tool_calls=[
+            {
+                "name": "read_file",
+                "args": {"file_path": "README.md"},
+                "id": call_id,
+                "type": "tool_call",
+            }
+        ],
+    )
+
+
+def test_run_turn_executes_read_file_tool_and_streams_events(workdir: Path) -> None:
+    (workdir / "README.md").write_text("hello world\n", encoding="utf-8")
+    fake = ScriptedChatModel(script=[_read_file_call(), AIMessage(content="总结：hello world")])
+    runtime, session = _make_runtime(workdir, fake)
+
+    events = list(runtime.run_turn("读一下 README 并总结"))
+    assert [event.seq for event in events] == list(range(1, len(events) + 1))
+    assert all(event.session_id == session.meta.id for event in events)
+    assert all(datetime.fromisoformat(event.ts).tzinfo is not None for event in events)
+
+    types = [event.type for event in events]
+    assert types[0] == "tool_call_start"
+    assert types[1] == "tool_call_end"
+    assert types[-1] == "turn_end"
+    assert "text_delta" in types
+
+    start_event = events[0]
+    assert start_event.call_id == "call_1"
+    assert start_event.tool == "read_file"
+    assert start_event.args == {"file_path": "README.md"}
+    assert start_event.risk == "readonly"
+
+    end_event = events[1]
+    assert end_event.call_id == "call_1"
+    assert end_event.tool == "read_file"
+    assert end_event.ok is True
+    assert "hello world" in (end_event.text or "")
+    assert end_event.duration_ms is not None
+    assert end_event.duration_ms >= 0
+
+    deltas = "".join(event.text or "" for event in events if event.type == "text_delta")
+    assert deltas == "总结：hello world"
+    assert events[-1].usage is None
+
+    assert fake.bound_tool_names
+    assert sorted(fake.bound_tool_names[-1]) == ["ask_user", "glob", "grep", "ls", "read_file"]
+
+    second_call_messages = fake.seen_messages[1]
+    tool_messages = [m for m in second_call_messages if isinstance(m, ToolMessage)]
+    assert len(tool_messages) == 1
+    assert tool_messages[0].tool_call_id == "call_1"
+    assert "hello world" in str(tool_messages[0].content)
+
+    records = session.records
+    assert [type(record).__name__ for record in records] == [
+        "UserMessageRecord",
+        "ToolCallRecord",
+        "ToolResultRecord",
+        "AssistantMessageRecord",
+    ]
+    assert isinstance(records[1], ToolCallRecord)
+    tool_result = records[2]
+    assert isinstance(tool_result, ToolResultRecord)
+    assert tool_result.ok is True
+    assert "hello world" in tool_result.content
+    assistant = records[3]
+    assert isinstance(assistant, AssistantMessageRecord)
+    assert assistant.content == "总结：hello world"
+    assert assistant.usage is None
+
+
+def test_run_turn_aggregates_usage_and_passes_history_to_next_turn(workdir: Path) -> None:
+    fake = ScriptedChatModel(
+        script=[
+            AIMessage(
+                content="第一轮回答",
+                usage_metadata={"input_tokens": 10, "output_tokens": 5, "total_tokens": 15},
+            ),
+            AIMessage(content="第二轮回答"),
+        ]
+    )
+    runtime, session = _make_runtime(workdir, fake)
+
+    first_events = list(runtime.run_turn("第一轮"))
+    assert first_events[-1].type == "turn_end"
+    assert first_events[-1].usage == {"input": 10, "output": 5}
+
+    list(runtime.run_turn("第二轮"))
+    second_call_messages = fake.seen_messages[-1]
+    assert [type(message).__name__ for message in second_call_messages] == [
+        "SystemMessage",
+        "HumanMessage",
+        "AIMessage",
+        "HumanMessage",
+    ]
+    assert isinstance(second_call_messages[1], HumanMessage)
+    assert second_call_messages[1].content == "第一轮"
+    assert isinstance(second_call_messages[2], AIMessage)
+    assert second_call_messages[2].content == "第一轮回答"
+    assert isinstance(second_call_messages[3], HumanMessage)
+    assert second_call_messages[3].content == "第二轮"
+
+    records = session.records
+    assert len(records) == 4
+    first_assistant = records[1]
+    assert isinstance(first_assistant, AssistantMessageRecord)
+    assert first_assistant.usage == {"input": 10, "output": 5}
+    second_assistant = records[3]
+    assert isinstance(second_assistant, AssistantMessageRecord)
+    assert second_assistant.content == "第二轮回答"
+
+
+def test_run_turn_ask_user_tool_uses_runtime_callback(workdir: Path) -> None:
+    asked: list[tuple[str, list[str] | None]] = []
+
+    def ask(question: str, options: list[str] | None) -> str:
+        asked.append((question, options))
+        return "选 A"
+
+    fake = ScriptedChatModel(
+        script=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "ask_user",
+                        "args": {"question": "选哪个？", "options": ["A", "B"]},
+                        "id": "call_ask",
+                        "type": "tool_call",
+                    }
+                ],
+            ),
+            AIMessage(content="好的，选 A"),
+        ]
+    )
+    runtime, session = _make_runtime(workdir, fake, ask=ask)
+
+    events = list(runtime.run_turn("帮我确认"))
+    start_event = events[0]
+    end_event = events[1]
+    assert start_event.type == "tool_call_start"
+    assert start_event.tool == "ask_user"
+    assert end_event.type == "tool_call_end"
+    assert end_event.tool == "ask_user"
+    assert end_event.ok is True
+    assert end_event.text == "选 A"
+    assert asked == [("选哪个？", ["A", "B"])]
+    records = session.records
+    ask_result = records[2]
+    assert isinstance(ask_result, ToolResultRecord)
+    assert ask_result.content == "选 A"
+
+
+def test_run_turn_model_error_yields_error_event_and_keeps_user_message(
+    workdir: Path,
+) -> None:
+    fake = ScriptedChatModel(script=[], fail_with="auth")
+    runtime, session = _make_runtime(workdir, fake)
+
+    events: list[Event] = []
+    with pytest.raises(ModelError) as exc_info:
+        for event in runtime.run_turn("你好"):
+            events.append(event)
+
+    assert exc_info.value.code == "auth"
+    assert "DEEPSEEK_API_KEY" in exc_info.value.message
+    assert events[-1].type == "error"
+    assert events[-1].code == "auth"
+    assert "DEEPSEEK_API_KEY" in (events[-1].message or "")
+    records = session.records
+    assert len(records) == 1
+    user_record = records[0]
+    assert isinstance(user_record, UserMessageRecord)
+    assert user_record.content == "你好"
+
+    fake.fail_with = ""
+    fake.script.append(AIMessage(content="恢复回答"))
+    recovery_events = list(runtime.run_turn("再试一次"))
+    assert recovery_events[-1].type == "turn_end"
+    seen_contents = [str(message.content) for message in fake.seen_messages[-1]]
+    assert "你好" in seen_contents
+    assert "再试一次" in seen_contents
+
+
+def test_history_from_records_groups_parallel_and_sequential_tool_calls(
+    home_dir: Path, workdir: Path
+) -> None:
+    session = SessionStore().create(cwd=workdir, workspace_extra_dirs=[], model="m")
+    session.append_user_message("并行调用")
+    session.append_tool_call(
+        call_id="c1", name="read_file", args={"file_path": "a"}, risk="readonly"
+    )
+    session.append_tool_call(call_id="c2", name="ls", args={}, risk="readonly")
+    session.append_tool_result(call_id="c1", name="read_file", ok=True, content="A")
+    session.append_tool_result(call_id="c2", name="ls", ok=False, content="失败")
+    session.append_assistant_message("并行完成")
+    session.append_user_message("顺序调用")
+    session.append_tool_call(
+        call_id="c3", name="read_file", args={"file_path": "b"}, risk="readonly"
+    )
+    session.append_tool_result(call_id="c3", name="read_file", ok=True, content="B")
+    session.append_tool_call(call_id="c4", name="glob", args={"pattern": "*"}, risk="readonly")
+    session.append_tool_result(call_id="c4", name="glob", ok=True, content="b")
+    session.append_assistant_message("顺序完成")
+
+    messages = history_from_records(session.records)
+    assert [type(message).__name__ for message in messages] == [
+        "HumanMessage",
+        "AIMessage",
+        "ToolMessage",
+        "ToolMessage",
+        "AIMessage",
+        "HumanMessage",
+        "AIMessage",
+        "ToolMessage",
+        "AIMessage",
+        "ToolMessage",
+        "AIMessage",
+    ]
+    parallel_ai = messages[1]
+    assert isinstance(parallel_ai, AIMessage)
+    assert [call["id"] for call in parallel_ai.tool_calls] == ["c1", "c2"]
+    first_result = messages[2]
+    assert isinstance(first_result, ToolMessage)
+    assert first_result.tool_call_id == "c1"
+    assert first_result.status == "success"
+    failed_result = messages[3]
+    assert isinstance(failed_result, ToolMessage)
+    assert failed_result.tool_call_id == "c2"
+    assert failed_result.status == "error"
+    sequential_first = messages[6]
+    assert isinstance(sequential_first, AIMessage)
+    assert [call["id"] for call in sequential_first.tool_calls] == ["c3"]
+    assert isinstance(messages[8], AIMessage)
+    assert [call["id"] for call in messages[8].tool_calls] == ["c4"]
+
+
+def test_switch_session_loads_history_and_resets_event_seq(
+    home_dir: Path, tmp_path: Path, workdir: Path
+) -> None:
+    store = SessionStore()
+    other = tmp_path / "other"
+    other.mkdir()
+    session_a = store.create(cwd=workdir, workspace_extra_dirs=[], model="m")
+    session_a.append_user_message("A 的问题")
+    session_a.append_assistant_message("A 的回答")
+    session_b = store.create(cwd=other, workspace_extra_dirs=[], model="m")
+
+    fake = ScriptedChatModel(script=[AIMessage(content="A 的后续")])
+    runtime = SessionRuntime(
+        config=Config(),
+        session=session_b,
+        model_name="m",
+        model_factory=lambda name: fake,
+        ask=non_interactive_ask,
+    )
+    assert runtime.workspace == other.resolve()
+
+    runtime.switch_session(store.load(session_a.meta.id))
+    assert runtime.session.meta.id == session_a.meta.id
+    assert runtime.workspace == workdir.resolve()
+
+    events = list(runtime.run_turn("继续 A"))
+    assert events[0].seq == 1
+    assert all(event.session_id == session_a.meta.id for event in events)
+    seen_contents = [str(message.content) for message in fake.seen_messages[-1]]
+    assert "A 的问题" in seen_contents
+    assert "A 的回答" in seen_contents
+    assert "继续 A" in seen_contents
+
+
+def test_set_model_rebuilds_agent_and_preserves_history(workdir: Path) -> None:
+    created: list[str] = []
+    models: dict[str, ScriptedChatModel] = {
+        "m1": ScriptedChatModel(script=[AIMessage(content="m1 回答")]),
+        "m2": ScriptedChatModel(script=[AIMessage(content="m2 回答")]),
+    }
+
+    def factory(name: str) -> BaseChatModel:
+        created.append(name)
+        return models[name]
+
+    session = SessionStore().create(cwd=workdir, workspace_extra_dirs=[], model="m1")
+    runtime = SessionRuntime(
+        config=Config(),
+        session=session,
+        model_name="m1",
+        model_factory=factory,
+        ask=non_interactive_ask,
+    )
+    assert runtime.model_name == "m1"
+    list(runtime.run_turn("第一轮"))
+
+    runtime.set_model("m2")
+    assert runtime.model_name == "m2"
+    assert created == ["m1", "m2"]
+    events = list(runtime.run_turn("第二轮"))
+    assert events[-1].type == "turn_end"
+    seen_contents = [str(message.content) for message in models["m2"].seen_messages[-1]]
+    assert "第一轮" in seen_contents
+    assert "m1 回答" in seen_contents
+    assert "第二轮" in seen_contents
+
+
+def test_run_turn_handles_content_blocks_with_fallback_text_delta(workdir: Path) -> None:
+    fake = ScriptedChatModel(script=[AIMessage(content=[{"type": "text", "text": "块文本"}])])
+    runtime, session = _make_runtime(workdir, fake)
+
+    events = list(runtime.run_turn("你好"))
+    deltas = "".join(event.text or "" for event in events if event.type == "text_delta")
+    assert deltas == "块文本"
+    records = session.records
+    assistant = records[-1]
+    assert isinstance(assistant, AssistantMessageRecord)
+    assert assistant.content == "块文本"
+
+
+def test_run_turn_ask_user_non_interactive_returns_structured_error(workdir: Path) -> None:
+    fake = ScriptedChatModel(
+        script=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "ask_user",
+                        "args": {"question": "确认吗？"},
+                        "id": "call_ask",
+                        "type": "tool_call",
+                    }
+                ],
+            ),
+            AIMessage(content="无法提问，已停止"),
+        ]
+    )
+    runtime, session = _make_runtime(workdir, fake)
+
+    events = list(runtime.run_turn("做点事"))
+    assert events[0].type == "tool_call_start"
+    end_event = events[1]
+    assert end_event.type == "tool_call_end"
+    payload = json.loads(end_event.text or "")
+    assert payload == {"ok": False, "error": "当前为非交互模式，无法向用户提问"}
+    records = session.records
+    tool_result = records[2]
+    assert isinstance(tool_result, ToolResultRecord)
+    assert json.loads(tool_result.content) == payload

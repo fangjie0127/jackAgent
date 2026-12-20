@@ -1,0 +1,135 @@
+from __future__ import annotations
+
+import sys
+from collections.abc import Callable
+
+from prompt_toolkit import PromptSession
+
+from jackagent.core.model import ModelError
+from jackagent.core.runner import SessionRuntime
+from jackagent.core.session import SessionError, SessionStore, workspace_key
+from jackagent.ui.render import Renderer
+
+HELP_TEXT = """可用命令：
+/help              显示本帮助
+/model             查看当前模型
+/model <name>      临时切换当前会话模型（不写回配置）
+/sessions          列出当前 Workspace 的会话
+/sessions <id>     切换到指定会话
+/exit              退出
+
+直接输入内容并回车即可开始对话。"""
+
+InputFn = Callable[[str], str | None]
+
+
+def run_repl(
+    runtime: SessionRuntime,
+    renderer: Renderer,
+    input_fn: InputFn | None = None,
+    *,
+    use_prompt_toolkit: bool = True,
+) -> None:
+    reader = input_fn if input_fn is not None else _make_input_fn(use_prompt_toolkit)
+    renderer.human("jackAgent 交互式会话（输入 /help 查看命令，/exit 退出）。")
+    while True:
+        line = reader(_prompt(runtime))
+        if line is None:
+            return
+        text = line.strip()
+        if not text:
+            continue
+        if text.startswith("/"):
+            if _handle_command(runtime, renderer, text):
+                return
+            continue
+        try:
+            for event in runtime.run_turn(text):
+                renderer.on_event(event)
+        except ModelError:
+            continue
+
+
+def _prompt(runtime: SessionRuntime) -> str:
+    return f"jackagent ({runtime.model_name})> "
+
+
+def _make_input_fn(use_prompt_toolkit: bool) -> InputFn:
+    if use_prompt_toolkit and sys.stdin.isatty():
+        session: PromptSession[str] = PromptSession()
+
+        def prompt_toolkit_input(prompt: str) -> str | None:
+            try:
+                return session.prompt(prompt)
+            except (EOFError, KeyboardInterrupt):
+                return None
+
+        return prompt_toolkit_input
+
+    def plain_input(prompt: str) -> str | None:
+        sys.stderr.write(prompt)
+        sys.stderr.flush()
+        line = sys.stdin.readline()
+        if line == "":
+            return None
+        return line.rstrip("\n")
+
+    return plain_input
+
+
+def _handle_command(runtime: SessionRuntime, renderer: Renderer, text: str) -> bool:
+    parts = text.split(maxsplit=1)
+    command = parts[0]
+    argument = parts[1].strip() if len(parts) > 1 else ""
+    if command == "/help":
+        renderer.human(HELP_TEXT)
+        return False
+    if command == "/model":
+        if argument:
+            runtime.set_model(argument)
+            renderer.human(f"已切换到模型 {argument}（仅当前会话，不写回配置）。")
+        else:
+            renderer.human(f"当前模型：{runtime.model_name}")
+        return False
+    if command == "/sessions":
+        if argument:
+            _switch_session(runtime, renderer, argument)
+        else:
+            _list_sessions(runtime, renderer)
+        return False
+    if command in {"/exit", "/quit"}:
+        return True
+    renderer.error(f"未知命令：{command}，输入 /help 查看可用命令。")
+    return False
+
+
+def _list_sessions(runtime: SessionRuntime, renderer: Renderer) -> None:
+    meta = runtime.session.meta
+    sessions = SessionStore().list_sessions(
+        workspace=workspace_key(meta.cwd, meta.workspace_extra_dirs)
+    )
+    if not sessions:
+        renderer.human("当前 Workspace 暂无会话。")
+        return
+    lines: list[str] = []
+    for session_meta in sessions:
+        marker = "*" if session_meta.id == meta.id else " "
+        lines.append(f"{marker} {session_meta.id}  {session_meta.model}  {session_meta.created_at}")
+    renderer.human("\n".join(lines))
+
+
+def _switch_session(runtime: SessionRuntime, renderer: Renderer, session_id: str) -> None:
+    try:
+        target = SessionStore().load(session_id)
+    except SessionError as exc:
+        renderer.error(str(exc))
+        return
+    current = runtime.session.meta
+    current_key = workspace_key(current.cwd, current.workspace_extra_dirs)
+    target_key = workspace_key(target.meta.cwd, target.meta.workspace_extra_dirs)
+    if target_key != current_key:
+        renderer.human(
+            f"注意：会话 {target.meta.id} 的 Workspace 为 {target.meta.cwd}，与当前不同。"
+        )
+    runtime.switch_session(target)
+    renderer.human(f"已切换到会话 {target.meta.id}。")

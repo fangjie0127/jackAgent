@@ -8,11 +8,12 @@ import shutil
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
-from enum import IntEnum
+from enum import IntEnum, StrEnum
 from pathlib import Path
-from typing import Annotated, ParamSpec, TypeVar
+from typing import Annotated, Any, ParamSpec, TypeVar
 
 import typer
+from typer.core import TyperGroup
 
 from jackagent import __version__
 from jackagent.config import (
@@ -26,7 +27,18 @@ from jackagent.config import (
     load_config,
     require_model_api_key,
 )
+from jackagent.core.model import (
+    ModelError,
+    build_chat_model,
+    probe_connectivity,
+    probe_tool_calling,
+)
+from jackagent.core.runner import SessionRuntime
+from jackagent.core.session import Session, SessionError, SessionStore
 from jackagent.security.redact import redact_mapping
+from jackagent.tools.ask_user import non_interactive_ask
+from jackagent.ui.render import JsonRenderer, Renderer, TextRenderer
+from jackagent.ui.repl import run_repl
 
 
 class ExitCode(IntEnum):
@@ -34,6 +46,11 @@ class ExitCode(IntEnum):
     ERROR = 1
     USAGE = 2
     INTERRUPTED = 130
+
+
+class OutputFormat(StrEnum):
+    TEXT = "text"
+    JSON = "json"
 
 
 P = ParamSpec("P")
@@ -48,6 +65,9 @@ def _handle_errors(func: Callable[P, T]) -> Callable[P, T]:
         except ConfigError as exc:
             typer.echo(f"配置错误：{exc}", err=True)
             raise typer.Exit(int(ExitCode.USAGE)) from None
+        except SessionError as exc:
+            typer.echo(f"会话错误：{exc}", err=True)
+            raise typer.Exit(int(ExitCode.USAGE)) from None
         except KeyboardInterrupt:
             typer.echo("已中断。", err=True)
             raise typer.Exit(int(ExitCode.INTERRUPTED)) from None
@@ -55,11 +75,46 @@ def _handle_errors(func: Callable[P, T]) -> Callable[P, T]:
     return wrapper
 
 
+_ROOT_VALUE_OPTIONS = frozenset({"--model", "--resume", "--output-format"})
+
+
+def _first_positional(args: list[str]) -> str | None:
+    skip_next = False
+    for arg in args:
+        if skip_next:
+            skip_next = False
+            continue
+        if arg == "--":
+            return None
+        if arg.startswith("-"):
+            if arg in _ROOT_VALUE_OPTIONS:
+                skip_next = True
+            continue
+        return arg
+    return None
+
+
+class RootGroup(TyperGroup):
+    def parse_args(self, ctx: Any, args: list[str]) -> list[str]:
+        first = _first_positional(args)
+        ctx.allow_interspersed_args = first is None or first not in self.commands
+        rest: list[str] = super().parse_args(ctx, args)
+        protected = ctx._protected_args
+        if protected and protected[0] not in self.commands:
+            prompt_args: list[str] = [*protected, *ctx.args]
+            ctx._protected_args = []
+            ctx.args = prompt_args
+            return prompt_args
+        return rest
+
+
 app = typer.Typer(
     name="jackagent",
+    cls=RootGroup,
     help="jackAgent：通用型 CLI Agent，兼顾 coding 与日常办公任务。",
     add_completion=False,
     no_args_is_help=False,
+    subcommand_metavar="[PROMPT] COMMAND [ARGS]...",
 )
 config_app = typer.Typer(help="查看与初始化配置。", add_completion=False)
 app.add_typer(config_app, name="config")
@@ -75,6 +130,22 @@ def _version_callback(value: bool) -> None:
 @_handle_errors
 def root(
     ctx: typer.Context,
+    model: Annotated[
+        str | None,
+        typer.Option("--model", help="临时覆盖模型（仅当前会话，不写回配置）。"),
+    ] = None,
+    resume: Annotated[
+        str | None,
+        typer.Option("--resume", help="恢复指定 Session（沿用会话记录的 Workspace）。"),
+    ] = None,
+    continue_: Annotated[
+        bool,
+        typer.Option("--continue", help="继续当前 Workspace 的最近会话。"),
+    ] = False,
+    output_format: Annotated[
+        OutputFormat,
+        typer.Option("--output-format", help="输出格式：text | json。"),
+    ] = OutputFormat.TEXT,
     version: Annotated[
         bool,
         typer.Option(
@@ -88,9 +159,94 @@ def root(
 ) -> None:
     if ctx.invoked_subcommand is not None:
         return
+    prompt = " ".join(ctx.args) if ctx.args else None
+    if resume is not None and continue_:
+        typer.echo("参数错误：--resume 与 --continue 不能同时使用。", err=True)
+        raise typer.Exit(int(ExitCode.USAGE))
     config = load_config()
-    require_model_api_key(config)
-    typer.echo("jackAgent 已就绪。交互式 REPL 将在 M1 版本提供。")
+    api_key = require_model_api_key(config)
+    renderer: Renderer = JsonRenderer() if output_format is OutputFormat.JSON else TextRenderer()
+    session = _resolve_session(
+        SessionStore(),
+        config,
+        resume=resume,
+        continue_=continue_,
+        new_session_model=model or config.model.name,
+    )
+    effective_model = model or session.meta.model
+    runtime = SessionRuntime(
+        config=config,
+        session=session,
+        model_name=effective_model,
+        model_factory=lambda name: build_chat_model(config.model, api_key, name),
+        ask=_make_ask_callback(),
+    )
+    if prompt is not None:
+        if _run_one_shot(runtime, renderer, prompt) != int(ExitCode.OK):
+            raise typer.Exit(int(ExitCode.ERROR))
+        return
+    run_repl(runtime, renderer, use_prompt_toolkit=output_format is OutputFormat.TEXT)
+
+
+def _resolve_session(
+    store: SessionStore,
+    config: Config,
+    *,
+    resume: str | None,
+    continue_: bool,
+    new_session_model: str,
+) -> Session:
+    current_cwd = Path.cwd().resolve()
+    if resume is not None:
+        session = store.load(resume)
+        if Path(session.meta.cwd) != current_cwd:
+            typer.echo(
+                f"注意：会话 {session.meta.id} 的 Workspace 为 {session.meta.cwd}，"
+                f"当前目录为 {current_cwd}。",
+                err=True,
+            )
+        return session
+    if continue_:
+        latest = store.find_latest(
+            cwd=current_cwd,
+            workspace_extra_dirs=config.agent.workspace_extra_dirs,
+        )
+        if latest is not None:
+            return store.load(latest.id)
+        typer.echo("当前 Workspace 没有可继续的会话，已新建会话。", err=True)
+    return store.create(
+        cwd=current_cwd,
+        workspace_extra_dirs=config.agent.workspace_extra_dirs,
+        model=new_session_model,
+    )
+
+
+def _make_ask_callback() -> Callable[[str, list[str] | None], str]:
+    if not sys.stdin.isatty():
+        return non_interactive_ask
+
+    def ask(question: str, options: list[str] | None) -> str:
+        sys.stderr.write(f"\n[提问] {question}\n")
+        if options:
+            for index, option in enumerate(options, start=1):
+                sys.stderr.write(f"  {index}. {option}\n")
+        sys.stderr.write("> ")
+        sys.stderr.flush()
+        line = sys.stdin.readline()
+        if line == "":
+            return non_interactive_ask(question, options)
+        return line.strip()
+
+    return ask
+
+
+def _run_one_shot(runtime: SessionRuntime, renderer: Renderer, prompt: str) -> int:
+    try:
+        for event in runtime.run_turn(prompt):
+            renderer.on_event(event)
+    except ModelError:
+        return int(ExitCode.ERROR)
+    return int(ExitCode.OK)
 
 
 @config_app.command("init")
@@ -164,6 +320,36 @@ def _check_api_key(config: Config) -> _Check:
     )
 
 
+def _check_model_connectivity(config: Config) -> _Check:
+    env_var = config.model.api_key_env
+    api_key = os.environ.get(env_var, "").strip()
+    if not api_key:
+        return _Check("模型连通性", False, f"环境变量 {env_var} 未设置，无法检查")
+    try:
+        model = build_chat_model(config.model, api_key, config.model.name)
+        probe_connectivity(model, env_var)
+    except (ConfigError, ModelError) as exc:
+        return _Check("模型连通性", False, str(exc))
+    return _Check("模型连通性", True, f"{config.model.provider}/{config.model.name} 可连接")
+
+
+def _check_model_tool_calling(config: Config) -> _Check:
+    env_var = config.model.api_key_env
+    api_key = os.environ.get(env_var, "").strip()
+    if not api_key:
+        return _Check("模型工具调用", False, f"环境变量 {env_var} 未设置，无法检查")
+    try:
+        model = build_chat_model(config.model, api_key, config.model.name)
+        probe_tool_calling(model, env_var)
+    except (ConfigError, ModelError) as exc:
+        return _Check("模型工具调用", False, str(exc))
+    return _Check(
+        "模型工具调用",
+        True,
+        f"{config.model.provider}/{config.model.name} 支持工具调用",
+    )
+
+
 def _check_git() -> _Check:
     git_path = shutil.which("git")
     if git_path is None:
@@ -179,6 +365,8 @@ def doctor() -> None:
         _check_python(),
         _check_config(config),
         _check_api_key(config),
+        _check_model_connectivity(config),
+        _check_model_tool_calling(config),
         _check_git(),
     ]
     for check in checks:

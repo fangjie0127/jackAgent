@@ -1,0 +1,122 @@
+from __future__ import annotations
+
+import json
+import sys
+from typing import Protocol
+
+from rich.console import Console
+from rich.live import Live
+from rich.markdown import Markdown
+
+from jackagent.core.events import Event
+
+
+class Renderer(Protocol):
+    def on_event(self, event: Event) -> None: ...
+
+    def human(self, text: str) -> None: ...
+
+    def error(self, text: str) -> None: ...
+
+
+class TextRenderer:
+    def __init__(self) -> None:
+        self._out = Console()
+        self._err = Console(stderr=True)
+        self._live: Live | None = None
+        self._buffer: list[str] = []
+
+    def on_event(self, event: Event) -> None:
+        if event.type == "text_delta":
+            self._append_text(event.text or "")
+        elif event.type == "tool_call_start":
+            self._finish_text()
+            self._print_tool_call_start(event)
+        elif event.type == "tool_call_end":
+            self._finish_text()
+            self._print_tool_call_end(event)
+        elif event.type == "turn_end":
+            self._finish_text()
+        elif event.type == "error":
+            self._finish_text()
+            self.error(event.message or "未知错误")
+
+    def human(self, text: str) -> None:
+        self._finish_text()
+        self._out.print(text, markup=False, highlight=False, soft_wrap=True)
+
+    def error(self, text: str) -> None:
+        self._finish_text()
+        self._err.print(
+            f"错误：{text}",
+            style="bold red",
+            markup=False,
+            highlight=False,
+            soft_wrap=True,
+        )
+
+    def _append_text(self, text: str) -> None:
+        if not text:
+            return
+        self._buffer.append(text)
+        if self._out.is_terminal:
+            rendered = Markdown("".join(self._buffer))
+            if self._live is None:
+                self._live = Live(rendered, console=self._out, refresh_per_second=8)
+                self._live.start()
+            else:
+                self._live.update(rendered)
+        else:
+            self._out.print(text, end="", markup=False, highlight=False, soft_wrap=True)
+
+    def _finish_text(self) -> None:
+        if self._live is not None:
+            self._live.stop()
+            self._live = None
+            self._out.print()
+        elif self._buffer:
+            self._out.print()
+        self._buffer.clear()
+
+    def _print_tool_call_start(self, event: Event) -> None:
+        detail = json.dumps(event.args or {}, ensure_ascii=False, sort_keys=True)
+        self._out.print(
+            f"→ 工具调用 {event.tool} {detail}",
+            style="cyan",
+            markup=False,
+            highlight=False,
+            soft_wrap=True,
+        )
+
+    def _print_tool_call_end(self, event: Event) -> None:
+        status = "成功" if event.ok else "失败"
+        duration = "" if event.duration_ms is None else f" · {event.duration_ms}ms"
+        style = "green" if event.ok else "red"
+        self._out.print(
+            f"← 工具结果 {event.tool} {status}{duration}",
+            style=style,
+            markup=False,
+            highlight=False,
+            soft_wrap=True,
+        )
+        if not event.ok and event.text:
+            self._out.print(event.text, style="red", markup=False, highlight=False, soft_wrap=True)
+
+
+class JsonRenderer:
+    def on_event(self, event: Event) -> None:
+        sys.stdout.write(json.dumps(event.to_dict(), ensure_ascii=False) + "\n")
+        sys.stdout.flush()
+        if event.type == "error":
+            self.error(event.message or "未知错误")
+
+    def human(self, text: str) -> None:
+        _write_stderr(text)
+
+    def error(self, text: str) -> None:
+        _write_stderr(f"错误：{text}")
+
+
+def _write_stderr(text: str) -> None:
+    sys.stderr.write(text + "\n")
+    sys.stderr.flush()

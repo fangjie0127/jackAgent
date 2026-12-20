@@ -4,13 +4,19 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
+from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import AIMessage
 from typer.testing import CliRunner
 
 from jackagent import __version__
+from jackagent import cli as cli_module
 from jackagent.cli import app
-from jackagent.config import Config, global_config_path, load_config
+from jackagent.config import Config, ModelConfig, global_config_path, load_config
+from jackagent.core.model import ModelError
+from tests.unit.fakes import ScriptedChatModel
 
 runner = CliRunner()
 
@@ -19,6 +25,63 @@ def _write(path: Path, text: str) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
     return path
+
+
+def _patch_model(
+    monkeypatch: pytest.MonkeyPatch,
+    fake: ScriptedChatModel,
+    recorded: list[str] | None = None,
+) -> None:
+    def fake_build(model_config: ModelConfig, api_key: str, model_name: str) -> BaseChatModel:
+        if recorded is not None:
+            recorded.append(model_name)
+        return fake
+
+    monkeypatch.setattr(cli_module, "build_chat_model", fake_build)
+
+
+def _patch_probes(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    connectivity: Any = None,
+    tool_calling: Any = None,
+) -> None:
+    def ok_probe(model: BaseChatModel, env_var: str) -> None:
+        return None
+
+    monkeypatch.setattr(
+        cli_module,
+        "probe_connectivity",
+        ok_probe if connectivity is None else connectivity,
+    )
+    monkeypatch.setattr(
+        cli_module,
+        "probe_tool_calling",
+        ok_probe if tool_calling is None else tool_calling,
+    )
+
+
+def _read_file_call(call_id: str = "call_1") -> AIMessage:
+    return AIMessage(
+        content="",
+        tool_calls=[
+            {
+                "name": "read_file",
+                "args": {"file_path": "README.md"},
+                "id": call_id,
+                "type": "tool_call",
+            }
+        ],
+    )
+
+
+def _session_files(home_dir: Path) -> list[Path]:
+    sessions_dir = home_dir / ".jackagent" / "sessions"
+    return sorted(sessions_dir.glob("*.jsonl"))
+
+
+def _session_lines(path: Path) -> list[dict[str, Any]]:
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
 
 
 def test_version_flag(workdir: Path) -> None:
@@ -159,22 +222,385 @@ def test_root_without_api_key_exits_2(workdir: Path) -> None:
     assert "已就绪" not in result.stdout
 
 
-def test_root_with_api_key_exits_0(monkeypatch: pytest.MonkeyPatch, workdir: Path) -> None:
+def test_root_repl_help_then_exit(monkeypatch: pytest.MonkeyPatch, workdir: Path) -> None:
     monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
-    result = runner.invoke(app, [])
+    _patch_model(monkeypatch, ScriptedChatModel(script=[]))
+    result = runner.invoke(app, [], input="/help\n/exit\n")
     assert result.exit_code == 0
-    assert "REPL" in result.stdout
+    assert "jackAgent 交互式会话" in result.stdout
+    assert "/sessions" in result.stdout
+    assert "jackagent (deepseek-chat)> " in result.stderr
+
+
+def test_root_repl_json_mode_keeps_stdout_clean(
+    monkeypatch: pytest.MonkeyPatch, workdir: Path
+) -> None:
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    _patch_model(monkeypatch, ScriptedChatModel(script=[]))
+    result = runner.invoke(app, ["--output-format", "json"], input="/help\n/exit\n")
+    assert result.exit_code == 0
+    assert result.stdout == ""
+    assert "可用命令" in result.stderr
+    assert "jackagent (deepseek-chat)> " in result.stderr
+
+
+def test_cli_one_shot_streams_answer(monkeypatch: pytest.MonkeyPatch, workdir: Path) -> None:
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    fake = ScriptedChatModel(script=[AIMessage(content="你好，我是 jackAgent")])
+    _patch_model(monkeypatch, fake)
+    result = runner.invoke(app, ["打个招呼"])
+    assert result.exit_code == 0
+    assert "你好，我是 jackAgent" in result.stdout
+    assert result.stderr == ""
+    files = _session_files(Path.home())
+    assert len(files) == 1
+    assert [record["type"] for record in _session_lines(files[0])] == [
+        "session_meta",
+        "user_message",
+        "assistant_message",
+    ]
+
+
+def test_cli_one_shot_calls_read_only_file_tools(
+    monkeypatch: pytest.MonkeyPatch, workdir: Path
+) -> None:
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    (workdir / "README.md").write_text("hello world\n", encoding="utf-8")
+    fake = ScriptedChatModel(script=[_read_file_call(), AIMessage(content="总结：hello world")])
+    _patch_model(monkeypatch, fake)
+    result = runner.invoke(app, ["读一下 README 并总结"])
+    assert result.exit_code == 0
+    assert "工具调用 read_file" in result.stdout
+    assert "README.md" in result.stdout
+    assert "工具结果 read_file 成功" in result.stdout
+    assert "总结：hello world" in result.stdout
+    assert fake.bound_tool_names
+    assert sorted(fake.bound_tool_names[-1]) == ["ask_user", "glob", "grep", "ls", "read_file"]
+    files = _session_files(Path.home())
+    assert len(files) == 1
+    records = _session_lines(files[0])
+    assert [record["type"] for record in records] == [
+        "session_meta",
+        "user_message",
+        "tool_call",
+        "tool_result",
+        "assistant_message",
+    ]
+    assert records[2]["name"] == "read_file"
+    assert records[2]["risk"] == "readonly"
+    assert records[3]["ok"] is True
+    assert "hello world" in records[3]["content"]
+
+
+def test_cli_json_output_is_pure_jsonl_on_stdout(
+    monkeypatch: pytest.MonkeyPatch, workdir: Path
+) -> None:
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    (workdir / "README.md").write_text("hello world\n", encoding="utf-8")
+    fake = ScriptedChatModel(script=[_read_file_call(), AIMessage(content="总结：hello world")])
+    _patch_model(monkeypatch, fake)
+    result = runner.invoke(app, ["读一下 README 并总结", "--output-format", "json"])
+    assert result.exit_code == 0
+    assert result.stderr == ""
+    lines = result.stdout.splitlines()
+    assert lines
+    events = [json.loads(line) for line in lines]
+    for event in events:
+        assert {"type", "seq", "ts", "session_id"} <= set(event)
+    assert [event["seq"] for event in events] == list(range(1, len(events) + 1))
+    types = [event["type"] for event in events]
+    assert "tool_call_start" in types
+    assert "tool_call_end" in types
+    assert "text_delta" in types
+    assert types[-1] == "turn_end"
+    session_ids = {event["session_id"] for event in events}
+    assert len(session_ids) == 1
+    files = _session_files(Path.home())
+    assert len(files) == 1
+    assert files[0].stem == next(iter(session_ids))
+    records = _session_lines(files[0])
+    assert [record["type"] for record in records] == [
+        "session_meta",
+        "user_message",
+        "tool_call",
+        "tool_result",
+        "assistant_message",
+    ]
+
+
+def test_cli_text_model_error_prints_once_and_exits_1(
+    monkeypatch: pytest.MonkeyPatch, workdir: Path
+) -> None:
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    _patch_model(monkeypatch, ScriptedChatModel(script=[], fail_with="auth"))
+    result = runner.invoke(app, ["你好"])
+    assert result.exit_code == 1
+    assert result.stdout == ""
+    assert result.stderr.count("模型鉴权失败") == 1
+    assert "DEEPSEEK_API_KEY" in result.stderr
+    files = _session_files(Path.home())
+    assert len(files) == 1
+    assert [record["type"] for record in _session_lines(files[0])] == [
+        "session_meta",
+        "user_message",
+    ]
+
+
+def test_cli_json_model_error_event_on_stdout_and_message_on_stderr(
+    monkeypatch: pytest.MonkeyPatch, workdir: Path
+) -> None:
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    _patch_model(monkeypatch, ScriptedChatModel(script=[], fail_with="auth"))
+    result = runner.invoke(app, ["你好", "--output-format", "json"])
+    assert result.exit_code == 1
+    events = [json.loads(line) for line in result.stdout.splitlines()]
+    assert len(events) == 1
+    assert events[0]["type"] == "error"
+    assert events[0]["code"] == "auth"
+    assert "DEEPSEEK_API_KEY" in events[0]["message"]
+    assert "模型鉴权失败" in result.stderr
+    assert result.stderr.count("模型鉴权失败") == 1
+
+
+def test_cli_resume_appends_same_session_and_restores_history(
+    monkeypatch: pytest.MonkeyPatch, workdir: Path
+) -> None:
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    fake = ScriptedChatModel(
+        script=[AIMessage(content="第一轮回答"), AIMessage(content="第二轮回答")]
+    )
+    _patch_model(monkeypatch, fake)
+
+    first = runner.invoke(app, ["第一轮问题"])
+    assert first.exit_code == 0
+    assert "第一轮回答" in first.stdout
+    files = _session_files(Path.home())
+    assert len(files) == 1
+    session_file = files[0]
+    session_id = session_file.stem
+
+    second = runner.invoke(app, ["--resume", session_id, "第二轮问题"])
+    assert second.exit_code == 0
+    assert "第二轮回答" in second.stdout
+    assert _session_files(Path.home()) == files
+    records = _session_lines(session_file)
+    assert [record["type"] for record in records] == [
+        "session_meta",
+        "user_message",
+        "assistant_message",
+        "user_message",
+        "assistant_message",
+    ]
+    assert records[1]["content"] == "第一轮问题"
+    assert records[2]["content"] == "第一轮回答"
+    assert records[3]["content"] == "第二轮问题"
+    assert records[4]["content"] == "第二轮回答"
+    assert len(fake.seen_messages) == 2
+    second_call_contents = [str(message.content) for message in fake.seen_messages[1]]
+    assert "第一轮问题" in second_call_contents
+    assert "第一轮回答" in second_call_contents
+    assert "第二轮问题" in second_call_contents
+
+
+def test_cli_resume_uses_session_workspace_and_notices_cwd_difference(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, workdir: Path
+) -> None:
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    (workdir / "README.md").write_text("work1 content\n", encoding="utf-8")
+    fake = ScriptedChatModel(script=[_read_file_call(), AIMessage(content="第一轮完成")])
+    _patch_model(monkeypatch, fake)
+
+    first = runner.invoke(app, ["读一下 README"])
+    assert first.exit_code == 0
+    files = _session_files(Path.home())
+    assert len(files) == 1
+    session_file = files[0]
+    session_id = session_file.stem
+
+    work2 = tmp_path / "work2"
+    work2.mkdir()
+    monkeypatch.chdir(work2)
+    fake.script.extend([_read_file_call(), AIMessage(content="第二轮完成")])
+
+    second = runner.invoke(app, ["--resume", session_id, "再读一次"])
+    assert second.exit_code == 0
+    assert "第二轮完成" in second.stdout
+    assert "Workspace" in second.stderr
+    assert str(workdir.resolve()) in second.stderr
+    assert len(_session_files(Path.home())) == 1
+    tool_results = [
+        record for record in _session_lines(session_file) if record["type"] == "tool_result"
+    ]
+    assert len(tool_results) == 2
+    assert all(record["ok"] is True for record in tool_results)
+    assert all("work1 content" in record["content"] for record in tool_results)
+
+
+def test_cli_resume_missing_or_invalid_session_exits_2(
+    monkeypatch: pytest.MonkeyPatch, workdir: Path
+) -> None:
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    _patch_model(monkeypatch, ScriptedChatModel(script=[]))
+
+    missing = runner.invoke(app, ["--resume", "20260101-000000-abcdef", "问题"])
+    assert missing.exit_code == 2
+    assert "未找到会话" in missing.stderr
+    assert missing.stdout == ""
+
+    invalid = runner.invoke(app, ["--resume", "bad-id", "问题"])
+    assert invalid.exit_code == 2
+    assert "会话 ID 无效" in invalid.stderr
+    assert invalid.stdout == ""
+
+
+def test_cli_resume_and_continue_are_mutually_exclusive(
+    monkeypatch: pytest.MonkeyPatch, workdir: Path
+) -> None:
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    _patch_model(monkeypatch, ScriptedChatModel(script=[]))
+    result = runner.invoke(
+        app,
+        ["--resume", "20260101-000000-abcdef", "--continue", "问题"],
+    )
+    assert result.exit_code == 2
+    assert "--resume" in result.stderr
+    assert "--continue" in result.stderr
+    assert not (Path.home() / ".jackagent" / "sessions").exists()
+
+
+def test_cli_continue_matches_only_current_workspace(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, workdir: Path
+) -> None:
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    fake = ScriptedChatModel(
+        script=[
+            AIMessage(content="回答1"),
+            AIMessage(content="回答2"),
+            AIMessage(content="回答3"),
+        ]
+    )
+    _patch_model(monkeypatch, fake)
+
+    first = runner.invoke(app, ["问题1"])
+    assert first.exit_code == 0
+    files = _session_files(Path.home())
+    assert len(files) == 1
+    session_a = files[0]
+
+    work2 = tmp_path / "work2"
+    work2.mkdir()
+    monkeypatch.chdir(work2)
+    second = runner.invoke(app, ["--continue", "问题2"])
+    assert second.exit_code == 0
+    assert "没有可继续的会话" in second.stderr
+    files = _session_files(Path.home())
+    assert len(files) == 2
+    session_b = next(path for path in files if path != session_a)
+    records_b = _session_lines(session_b)
+    assert [record["type"] for record in records_b] == [
+        "session_meta",
+        "user_message",
+        "assistant_message",
+    ]
+    assert records_b[1]["content"] == "问题2"
+
+    monkeypatch.chdir(workdir)
+    third = runner.invoke(app, ["--continue", "问题3"])
+    assert third.exit_code == 0
+    assert len(_session_files(Path.home())) == 2
+    records_a = _session_lines(session_a)
+    assert [record["type"] for record in records_a] == [
+        "session_meta",
+        "user_message",
+        "assistant_message",
+        "user_message",
+        "assistant_message",
+    ]
+    assert records_a[1]["content"] == "问题1"
+    assert records_a[3]["content"] == "问题3"
+    third_call_contents = [str(message.content) for message in fake.seen_messages[2]]
+    assert "问题1" in third_call_contents
+    assert "回答1" in third_call_contents
+    assert "问题3" in third_call_contents
+    assert "问题2" not in third_call_contents
+
+
+def test_cli_model_override_is_temporary(monkeypatch: pytest.MonkeyPatch, workdir: Path) -> None:
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    recorded: list[str] = []
+    fake = ScriptedChatModel(script=[AIMessage(content="回答1"), AIMessage(content="回答2")])
+    _patch_model(monkeypatch, fake, recorded)
+
+    first = runner.invoke(app, ["问题1", "--model", "custom-model"])
+    assert first.exit_code == 0
+    assert recorded == ["custom-model"]
+    files = _session_files(Path.home())
+    assert len(files) == 1
+    assert _session_lines(files[0])[0]["model"] == "custom-model"
+    assert not (Path.home() / ".jackagent" / "config.toml").exists()
+    assert load_config().model.name == "deepseek-chat"
+
+    second = runner.invoke(app, ["问题2"])
+    assert second.exit_code == 0
+    assert recorded == ["custom-model", "deepseek-chat"]
+    files = _session_files(Path.home())
+    assert len(files) == 2
+    models = sorted(_session_lines(path)[0]["model"] for path in files)
+    assert models == ["custom-model", "deepseek-chat"]
+
+
+def test_cli_resume_uses_session_model_unless_overridden(
+    monkeypatch: pytest.MonkeyPatch, workdir: Path
+) -> None:
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    recorded: list[str] = []
+    fake = ScriptedChatModel(
+        script=[AIMessage(content="回答1"), AIMessage(content="回答2"), AIMessage(content="回答3")]
+    )
+    _patch_model(monkeypatch, fake, recorded)
+
+    first = runner.invoke(app, ["问题1", "--model", "custom-model"])
+    assert first.exit_code == 0
+    session_id = _session_files(Path.home())[0].stem
+
+    second = runner.invoke(app, ["--resume", session_id, "问题2"])
+    assert second.exit_code == 0
+    assert recorded == ["custom-model", "custom-model"]
+
+    third = runner.invoke(app, ["--resume", session_id, "--model", "other", "问题3"])
+    assert third.exit_code == 0
+    assert recorded == ["custom-model", "custom-model", "other"]
+
+
+def test_cli_invalid_output_format_exits_2(monkeypatch: pytest.MonkeyPatch, workdir: Path) -> None:
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    result = runner.invoke(app, ["问题", "--output-format", "xml"])
+    assert result.exit_code == 2
+    assert result.stdout == ""
 
 
 def test_doctor_all_checks_pass(monkeypatch: pytest.MonkeyPatch, workdir: Path) -> None:
     monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    _patch_model(monkeypatch, ScriptedChatModel(script=[]))
+    calls: list[str] = []
+
+    def connectivity(model: BaseChatModel, env_var: str) -> None:
+        calls.append("connectivity")
+
+    def tool_calling(model: BaseChatModel, env_var: str) -> None:
+        calls.append("tool_calling")
+
+    _patch_probes(monkeypatch, connectivity=connectivity, tool_calling=tool_calling)
     result = runner.invoke(app, ["doctor"])
     assert result.exit_code == 0
     assert "[OK] Python" in result.stdout
     assert "[OK] 配置" in result.stdout
     assert "[OK] 模型 API Key" in result.stdout
+    assert "[OK] 模型连通性" in result.stdout
+    assert "[OK] 模型工具调用" in result.stdout
     assert "[OK] git" in result.stdout
     assert "[FAIL]" not in result.stdout
+    assert calls == ["connectivity", "tool_calling"]
 
 
 def test_doctor_missing_api_key_fails(workdir: Path) -> None:
@@ -182,14 +608,54 @@ def test_doctor_missing_api_key_fails(workdir: Path) -> None:
     assert result.exit_code == 1
     assert "[FAIL] 模型 API Key" in result.stdout
     assert "export DEEPSEEK_API_KEY=" in result.stdout
+    assert "[FAIL] 模型连通性" in result.stdout
+    assert "[FAIL] 模型工具调用" in result.stdout
 
 
 def test_doctor_missing_git_fails(monkeypatch: pytest.MonkeyPatch, workdir: Path) -> None:
     monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    _patch_model(monkeypatch, ScriptedChatModel(script=[]))
+    _patch_probes(monkeypatch)
     monkeypatch.setenv("PATH", "")
     result = runner.invoke(app, ["doctor"])
     assert result.exit_code == 1
     assert "[FAIL] git" in result.stdout
+    assert "[OK] 模型连通性" in result.stdout
+    assert "[OK] 模型工具调用" in result.stdout
+
+
+def test_doctor_reports_model_connectivity_failure(
+    monkeypatch: pytest.MonkeyPatch, workdir: Path
+) -> None:
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    _patch_model(monkeypatch, ScriptedChatModel(script=[]))
+
+    def fail_connectivity(model: BaseChatModel, env_var: str) -> None:
+        raise ModelError("auth", "模型鉴权失败：请检查环境变量 DEEPSEEK_API_KEY。")
+
+    _patch_probes(monkeypatch, connectivity=fail_connectivity)
+    result = runner.invoke(app, ["doctor"])
+    assert result.exit_code == 1
+    assert "[FAIL] 模型连通性" in result.stdout
+    assert "模型鉴权失败" in result.stdout
+    assert "[OK] 模型工具调用" in result.stdout
+
+
+def test_doctor_reports_tool_calling_failure(
+    monkeypatch: pytest.MonkeyPatch, workdir: Path
+) -> None:
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    _patch_model(monkeypatch, ScriptedChatModel(script=[]))
+
+    def fail_tool_calling(model: BaseChatModel, env_var: str) -> None:
+        raise ModelError("tool_calling", "模型未返回工具调用：当前模型可能不支持工具调用。")
+
+    _patch_probes(monkeypatch, tool_calling=fail_tool_calling)
+    result = runner.invoke(app, ["doctor"])
+    assert result.exit_code == 1
+    assert "[FAIL] 模型工具调用" in result.stdout
+    assert "模型未返回工具调用" in result.stdout
+    assert "[OK] 模型连通性" in result.stdout
 
 
 def test_doctor_invalid_config_exits_2(workdir: Path) -> None:
@@ -202,3 +668,88 @@ def test_doctor_invalid_config_exits_2(workdir: Path) -> None:
 def test_unknown_option_exits_2(workdir: Path) -> None:
     result = runner.invoke(app, ["--unknown-option"])
     assert result.exit_code == 2
+
+
+def test_cli_continue_matches_workspace_extra_dirs(
+    monkeypatch: pytest.MonkeyPatch, workdir: Path
+) -> None:
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    fake = ScriptedChatModel(
+        script=[
+            AIMessage(content="回答1"),
+            AIMessage(content="回答2"),
+            AIMessage(content="回答3"),
+        ]
+    )
+    _patch_model(monkeypatch, fake)
+
+    first = runner.invoke(app, ["问题1"])
+    assert first.exit_code == 0
+    files = _session_files(Path.home())
+    assert len(files) == 1
+    old_session = files[0]
+
+    _write(
+        workdir / ".jackagent" / "config.toml",
+        '[agent]\nworkspace_extra_dirs = ["extra"]\n',
+    )
+    second = runner.invoke(app, ["--continue", "问题2"])
+    assert second.exit_code == 0
+    assert "没有可继续的会话" in second.stderr
+    files = _session_files(Path.home())
+    assert len(files) == 2
+    new_session = next(path for path in files if path != old_session)
+    meta = _session_lines(new_session)[0]
+    assert meta["workspace_extra_dirs"] == [str((workdir / "extra").resolve())]
+
+    third = runner.invoke(app, ["--continue", "问题3"])
+    assert third.exit_code == 0
+    assert len(_session_files(Path.home())) == 2
+    assert [record["type"] for record in _session_lines(new_session)] == [
+        "session_meta",
+        "user_message",
+        "assistant_message",
+        "user_message",
+        "assistant_message",
+    ]
+
+
+def test_root_repl_json_mode_emits_events_to_stdout(
+    monkeypatch: pytest.MonkeyPatch, workdir: Path
+) -> None:
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    _patch_model(monkeypatch, ScriptedChatModel(script=[AIMessage(content="你好")]))
+    result = runner.invoke(app, ["--output-format", "json"], input="打个招呼\n/exit\n")
+    assert result.exit_code == 0
+    events = [json.loads(line) for line in result.stdout.splitlines()]
+    types = [event["type"] for event in events]
+    assert "text_delta" in types
+    assert types[-1] == "turn_end"
+    for event in events:
+        assert {"type", "seq", "ts", "session_id"} <= set(event)
+    assert "jackAgent 交互式会话" in result.stderr
+    assert "jackagent (deepseek-chat)> " in result.stderr
+    assert len(_session_files(Path.home())) == 1
+
+
+def test_cli_options_before_prompt_and_unquoted_prompt(
+    monkeypatch: pytest.MonkeyPatch, workdir: Path
+) -> None:
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    recorded: list[str] = []
+    fake = ScriptedChatModel(script=[AIMessage(content="回答")])
+    _patch_model(monkeypatch, fake, recorded)
+    result = runner.invoke(
+        app,
+        ["--model", "custom-model", "--output-format", "json", "读一下", "README"],
+    )
+    assert result.exit_code == 0
+    assert recorded == ["custom-model"]
+    events = [json.loads(line) for line in result.stdout.splitlines()]
+    assert events[-1]["type"] == "turn_end"
+    files = _session_files(Path.home())
+    assert len(files) == 1
+    records = _session_lines(files[0])
+    assert records[1]["content"] == "读一下 README"
+    seen = [str(message.content) for message in fake.seen_messages[-1]]
+    assert "读一下 README" in seen
