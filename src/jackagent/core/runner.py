@@ -394,6 +394,7 @@ class SessionRuntime:
             registry=self._registry,
             policy_engine=self._policy_engine,
             checkpointer=self._checkpointer,
+            workspace_extra_dirs=self._session.meta.workspace_extra_dirs,
         )
 
     def _on_messages_chunk(self, chunk: Any, state: _TurnState) -> Event | None:

@@ -9,6 +9,11 @@ from langchain_core.messages import ToolMessage
 from langgraph.prebuilt.tool_node import ToolCallRequest
 from langgraph.types import Command
 
+from jackagent.security.paths import (
+    FS_PATH_ARGS,
+    WorkspaceBoundary,
+    WorkspaceBoundaryError,
+)
 from jackagent.security.policy import ApprovalAction, ApprovalPolicyEngine
 from jackagent.tools.registry import ToolRegistry
 
@@ -42,3 +47,80 @@ class PolicyGuardMiddleware(AgentMiddleware):
                 status="error",
             )
         return handler(request)
+
+
+class WorkspaceGuardMiddleware(AgentMiddleware):
+    def __init__(self, boundary: WorkspaceBoundary) -> None:
+        self._boundary = boundary
+
+    def wrap_tool_call(
+        self,
+        request: ToolCallRequest,
+        handler: Callable[[ToolCallRequest], ToolMessage | Command[Any]],
+    ) -> ToolMessage | Command[Any]:
+        call = request.tool_call
+        raw_name = call.get("name")
+        tool = raw_name if isinstance(raw_name, str) else ""
+        arg_name = FS_PATH_ARGS.get(tool)
+        if arg_name is None:
+            return handler(request)
+        raw_args = call.get("args")
+        args: dict[str, Any] = dict(raw_args) if isinstance(raw_args, dict) else {}
+        try:
+            resolved = self._boundary.resolve_tool_path(tool, args.get(arg_name))
+        except WorkspaceBoundaryError as exc:
+            content = json.dumps(
+                {
+                    "ok": False,
+                    "error": "工具调用被拒绝",
+                    "reason": str(exc),
+                    "allowed_dirs": list(self._boundary.allowed_dirs),
+                },
+                ensure_ascii=False,
+            )
+            return ToolMessage(
+                content=content,
+                name=tool,
+                tool_call_id=str(call.get("id") or ""),
+                status="error",
+            )
+        args[arg_name] = str(resolved)
+        return handler(request.override(tool_call={**call, "args": args}))
+
+
+class ToolVisibilityMiddleware(AgentMiddleware):
+    def __init__(self, hidden_tools: frozenset[str]) -> None:
+        self._hidden_tools = hidden_tools
+
+    def wrap_model_call(
+        self,
+        request: Any,
+        handler: Callable[[Any], Any],
+    ) -> Any:
+        if not self._hidden_tools:
+            return handler(request)
+        filtered = [tool for tool in request.tools if _tool_name(tool) not in self._hidden_tools]
+        return handler(request.override(tools=filtered))
+
+    def wrap_tool_call(
+        self,
+        request: ToolCallRequest,
+        handler: Callable[[ToolCallRequest], ToolMessage | Command[Any]],
+    ) -> ToolMessage | Command[Any]:
+        raw_name = request.tool_call.get("name")
+        if isinstance(raw_name, str) and raw_name in self._hidden_tools:
+            return ToolMessage(
+                content=f"Error: {raw_name} is not available.",
+                name=raw_name,
+                tool_call_id=str(request.tool_call.get("id") or ""),
+                status="error",
+            )
+        return handler(request)
+
+
+def _tool_name(tool: Any) -> str | None:
+    if isinstance(tool, dict):
+        name = tool.get("name")
+        return name if isinstance(name, str) else None
+    name = getattr(tool, "name", None)
+    return name if isinstance(name, str) else None

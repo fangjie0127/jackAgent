@@ -8,6 +8,9 @@ def test_catalog_order_and_risks() -> None:
     assert [(meta.group, meta.name, meta.risk) for meta in TOOL_CATALOG] == [
         ("fs", "ls", RiskLevel.READONLY),
         ("fs", "read_file", RiskLevel.READONLY),
+        ("fs", "write_file", RiskLevel.WRITE),
+        ("fs", "edit_file", RiskLevel.WRITE),
+        ("fs", "delete", RiskLevel.WRITE),
         ("fs", "glob", RiskLevel.READONLY),
         ("fs", "grep", RiskLevel.READONLY),
         ("ask_user", "ask_user", RiskLevel.READONLY),
@@ -49,11 +52,22 @@ def test_resolve_readonly_policy_hides_write_tool() -> None:
     assert registry.is_enabled("hindsight_recall") is True
     assert registry.enabled_names("memory") == ["hindsight_recall", "hindsight_reflect"]
     assert "hindsight_retain" not in registry.enabled_names()
+    assert registry.enabled_names("fs") == ["ls", "read_file", "glob", "grep"]
+    for name in ("write_file", "edit_file", "delete"):
+        assert registry.is_enabled(name) is False
 
 
 def test_enabled_names_filters_by_group() -> None:
     registry = ToolRegistry.resolve(Config(), memory_available=True)
-    assert registry.enabled_names("fs") == ["ls", "read_file", "glob", "grep"]
+    assert registry.enabled_names("fs") == [
+        "ls",
+        "read_file",
+        "write_file",
+        "edit_file",
+        "delete",
+        "glob",
+        "grep",
+    ]
     assert registry.enabled_names("ask_user") == ["ask_user"]
     assert registry.enabled_names("missing") == []
 

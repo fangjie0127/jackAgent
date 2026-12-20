@@ -31,6 +31,9 @@ class ToolEntry:
 TOOL_CATALOG: tuple[ToolMeta, ...] = (
     ToolMeta("ls", "fs", RiskLevel.READONLY, "列出工作区目录内容"),
     ToolMeta("read_file", "fs", RiskLevel.READONLY, "读取工作区文件内容"),
+    ToolMeta("write_file", "fs", RiskLevel.WRITE, "写入工作区文件"),
+    ToolMeta("edit_file", "fs", RiskLevel.WRITE, "编辑工作区文件"),
+    ToolMeta("delete", "fs", RiskLevel.WRITE, "删除工作区文件"),
     ToolMeta("glob", "fs", RiskLevel.READONLY, "按模式查找工作区文件"),
     ToolMeta("grep", "fs", RiskLevel.READONLY, "在工作区文件中搜索文本"),
     ToolMeta("ask_user", "ask_user", RiskLevel.READONLY, "向用户提出澄清问题"),

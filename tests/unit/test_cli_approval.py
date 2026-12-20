@@ -108,6 +108,9 @@ def test_tools_command_lists_groups_tools_risk_and_enabled_state(workdir: Path) 
     for name in (
         "ls",
         "read_file",
+        "write_file",
+        "edit_file",
+        "delete",
         "glob",
         "grep",
         "ask_user",
@@ -121,6 +124,12 @@ def test_tools_command_lists_groups_tools_risk_and_enabled_state(workdir: Path) 
     assert "write" in retain_line
     assert "启用" in retain_line
     assert "未启用" not in retain_line
+    for name in ("write_file", "edit_file", "delete"):
+        line = _line_for(result.stdout, name)
+        assert "fs" in line
+        assert "write" in line
+        assert "启用" in line
+        assert "未启用" not in line
 
 
 def test_tools_command_reflects_disabled_memory_group(workdir: Path) -> None:
@@ -141,6 +150,10 @@ def test_tools_command_reflects_readonly_policy(workdir: Path) -> None:
     assert "未启用" in retain_line
     recall_line = _line_for(result.stdout, "hindsight_recall")
     assert "未启用" not in recall_line
+    for name in ("write_file", "edit_file", "delete"):
+        assert "未启用" in _line_for(result.stdout, name)
+    read_line = _line_for(result.stdout, "read_file")
+    assert "未启用" not in read_line
 
 
 def test_cli_ask_non_tty_with_write_call_fails_with_alternatives(

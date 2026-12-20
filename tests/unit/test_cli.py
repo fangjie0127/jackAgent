@@ -334,7 +334,16 @@ def test_cli_one_shot_calls_read_only_file_tools(
     assert "工具结果 read_file 成功" in result.stdout
     assert "总结：hello world" in result.stdout
     assert fake.bound_tool_names
-    assert sorted(fake.bound_tool_names[-1]) == ["ask_user", "glob", "grep", "ls", "read_file"]
+    assert sorted(fake.bound_tool_names[-1]) == [
+        "ask_user",
+        "delete",
+        "edit_file",
+        "glob",
+        "grep",
+        "ls",
+        "read_file",
+        "write_file",
+    ]
     files = _session_files(Path.home())
     assert len(files) == 1
     records = _session_lines(files[0])

@@ -98,7 +98,16 @@ def test_run_turn_executes_read_file_tool_and_streams_events(workdir: Path) -> N
     assert events[-1].usage is None
 
     assert fake.bound_tool_names
-    assert sorted(fake.bound_tool_names[-1]) == ["ask_user", "glob", "grep", "ls", "read_file"]
+    assert sorted(fake.bound_tool_names[-1]) == [
+        "ask_user",
+        "delete",
+        "edit_file",
+        "glob",
+        "grep",
+        "ls",
+        "read_file",
+        "write_file",
+    ]
 
     second_call_messages = fake.seen_messages[1]
     tool_messages = [m for m in second_call_messages if isinstance(m, ToolMessage)]
