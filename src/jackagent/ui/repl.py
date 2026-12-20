@@ -8,6 +8,7 @@ from prompt_toolkit import PromptSession
 from jackagent.core.model import ModelError
 from jackagent.core.runner import SessionRuntime
 from jackagent.core.session import SessionError, SessionStore, workspace_key
+from jackagent.security.policy import ApprovalError
 from jackagent.ui.render import Renderer
 
 HELP_TEXT = """可用命令：
@@ -46,7 +47,7 @@ def run_repl(
         try:
             for event in runtime.run_turn(text):
                 renderer.on_event(event)
-        except ModelError:
+        except (ModelError, ApprovalError):
             continue
 
 

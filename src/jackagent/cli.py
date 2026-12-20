@@ -13,6 +13,8 @@ from pathlib import Path
 from typing import Annotated, Any, ParamSpec, TypeVar
 
 import typer
+from rich.console import Console
+from rich.table import Table
 from typer.core import TyperGroup
 
 from jackagent import __version__
@@ -36,8 +38,11 @@ from jackagent.core.model import (
 )
 from jackagent.core.runner import SessionRuntime
 from jackagent.core.session import Session, SessionError, SessionStore
+from jackagent.security.policy import ApprovalCallback, ApprovalError, ApprovalPolicy
 from jackagent.security.redact import redact_mapping
 from jackagent.tools.ask_user import non_interactive_ask
+from jackagent.tools.registry import ToolRegistry
+from jackagent.ui.approval import make_approval_callback
 from jackagent.ui.render import JsonRenderer, Renderer, TextRenderer
 from jackagent.ui.repl import run_repl
 
@@ -76,7 +81,7 @@ def _handle_errors(func: Callable[P, T]) -> Callable[P, T]:
     return wrapper
 
 
-_ROOT_VALUE_OPTIONS = frozenset({"--model", "--resume", "--output-format"})
+_ROOT_VALUE_OPTIONS = frozenset({"--model", "--resume", "--output-format", "--approval"})
 
 
 def _first_positional(args: list[str]) -> str | None:
@@ -149,6 +154,10 @@ def root(
         OutputFormat,
         typer.Option("--output-format", help="输出格式：text | json。"),
     ] = OutputFormat.TEXT,
+    approval: Annotated[
+        ApprovalPolicy | None,
+        typer.Option("--approval", help="审批策略：auto | ask | readonly（覆盖配置）。"),
+    ] = None,
     no_memory: Annotated[
         bool,
         typer.Option(
@@ -173,7 +182,8 @@ def root(
     if resume is not None and continue_:
         typer.echo("参数错误：--resume 与 --continue 不能同时使用。", err=True)
         raise typer.Exit(int(ExitCode.USAGE))
-    config = load_config()
+    overrides = {"agent": {"approval": approval.value}} if approval is not None else None
+    config = load_config(cli_overrides=overrides)
     api_key = require_model_api_key(config)
     renderer: Renderer = JsonRenderer() if output_format is OutputFormat.JSON else TextRenderer()
     session = _resolve_session(
@@ -193,6 +203,7 @@ def root(
             model_factory=lambda name: build_chat_model(config.model, api_key, name),
             ask=_make_ask_callback(),
             memory=memory,
+            approve=_make_approval_callback(),
         )
         if prompt is not None:
             if _run_one_shot(runtime, renderer, prompt) != int(ExitCode.OK):
@@ -270,13 +281,37 @@ def _make_ask_callback() -> Callable[[str, list[str] | None], str]:
     return ask
 
 
+def _make_approval_callback() -> ApprovalCallback:
+    return make_approval_callback()
+
+
 def _run_one_shot(runtime: SessionRuntime, renderer: Renderer, prompt: str) -> int:
     try:
         for event in runtime.run_turn(prompt):
             renderer.on_event(event)
-    except ModelError:
+    except (ModelError, ApprovalError):
         return int(ExitCode.ERROR)
     return int(ExitCode.OK)
+
+
+@app.command("tools")
+@_handle_errors
+def tools_command() -> None:
+    config = load_config()
+    registry = ToolRegistry.resolve(config, memory_available=memory_enabled(config.memory))
+    table = Table(title="工具列表")
+    table.add_column("分组")
+    table.add_column("工具")
+    table.add_column("风险等级")
+    table.add_column("启用状态")
+    for entry in registry.entries():
+        table.add_row(
+            entry.meta.group,
+            entry.meta.name,
+            entry.meta.risk.value,
+            "启用" if entry.enabled else "未启用",
+        )
+    Console(width=120).print(table)
 
 
 @config_app.command("init")
