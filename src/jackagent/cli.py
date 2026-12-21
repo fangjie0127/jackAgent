@@ -532,6 +532,19 @@ def _check_officecli() -> _Check:
     return _Check("officecli", True, f"{info.path}（版本 {info.version}）")
 
 
+def _check_headless_browser() -> _Check:
+    browser = office_tools.detect_headless_browser()
+    if browser is None:
+        return _Check(
+            "headless 浏览器",
+            False,
+            "未找到 Chrome/Chromium 等浏览器；office_render 的 PNG 渲染会降级为 HTML，"
+            "其余能力不受影响",
+            warn=True,
+        )
+    return _Check("headless 浏览器", True, f"{browser}（支持 office_render PNG 渲染）")
+
+
 def _check_git() -> _Check:
     git_path = shutil.which("git")
     if git_path is None:
@@ -589,6 +602,7 @@ def doctor() -> None:
         _check_model_tool_calling(config),
         _check_memory(config),
         _check_officecli(),
+        _check_headless_browser(),
         _check_git(),
     ]
     for check in checks:

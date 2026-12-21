@@ -47,6 +47,9 @@ TOOL_CATALOG: tuple[ToolMeta, ...] = (
         "将 Office 文档渲染为 HTML 并写入会话临时目录",
     ),
     ToolMeta("office_help", "office", RiskLevel.READONLY, "查询 OfficeCLI 命令用法与参数说明"),
+    ToolMeta("office_create", "office", RiskLevel.WRITE, "在工作区创建空白 Office 文档"),
+    ToolMeta("office_edit", "office", RiskLevel.WRITE, "按白名单子命令编辑 Office 文档"),
+    ToolMeta("view_image", "image", RiskLevel.READONLY, "查看本地图片以进行视觉检查"),
     ToolMeta("write_todos", "todo", RiskLevel.READONLY, "维护任务清单并展示进度"),
     ToolMeta("ask_user", "ask_user", RiskLevel.READONLY, "向用户提出澄清问题"),
     ToolMeta("hindsight_recall", "memory", RiskLevel.READONLY, "检索长期记忆"),
@@ -77,6 +80,7 @@ class ToolRegistry:
                 and (not readonly_only or meta.risk == RiskLevel.READONLY)
                 and (meta.group != "memory" or memory_available)
                 and (meta.group != "office" or office_available)
+                and (meta.group != "image" or config.model.supports_vision)
             )
             entries.append(ToolEntry(meta=meta, enabled=enabled))
         return cls(entries)

@@ -70,6 +70,7 @@ from jackagent.security.policy import (
 )
 from jackagent.tools import office as office_tools_module
 from jackagent.tools.ask_user import create_ask_user_tool
+from jackagent.tools.image import ImageSettings, create_image_tools
 from jackagent.tools.memory import create_memory_tools
 from jackagent.tools.registry import RiskLevel, ToolRegistry
 from jackagent.tools.shell import ShellSettings, create_run_shell_tool
@@ -550,6 +551,13 @@ class SessionRuntime:
                 )
                 if self._registry.is_enabled(tool.name)
             ]
+        image_tools: list[BaseTool] = []
+        if self._registry.is_enabled("view_image"):
+            image_tools = [
+                tool
+                for tool in create_image_tools(ImageSettings(boundary=boundary))
+                if self._registry.is_enabled(tool.name)
+            ]
         self._checkpointer = InMemorySaver()
         return build_agent(
             self._config,
@@ -563,6 +571,7 @@ class SessionRuntime:
             registry=self._registry,
             policy_engine=self._policy_engine,
             checkpointer=self._checkpointer,
+            image_tools=image_tools,
             system_prompt=build_system_prompt(
                 SYSTEM_PROMPT,
                 self._context,

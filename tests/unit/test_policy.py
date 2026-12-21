@@ -189,6 +189,17 @@ def test_describe_tool_call_shows_command_paths_and_json_fallback() -> None:
     assert describe_tool_call("glob", {"pattern": "*.py"}) == '{"pattern": "*.py"}'
 
 
+def test_describe_tool_call_shows_office_write_tools() -> None:
+    assert describe_tool_call("office_create", {"path": "out/new.pptx"}) == "路径：out/new.pptx"
+    summary = describe_tool_call(
+        "office_edit",
+        {"command": "batch", "args": ["report.docx", "--commands", "x" * 500]},
+    )
+    assert summary.startswith("命令：batch；参数：")
+    assert summary.endswith("…")
+    assert len(summary) < 260
+
+
 def test_non_interactive_approval_raises_unavailable_with_both_flags() -> None:
     request = ApprovalRequest(
         call_id="c1",

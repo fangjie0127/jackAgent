@@ -82,6 +82,29 @@ def test_office_skill_prompt_covers_input_output_and_preservation() -> None:
     assert "ask_user" in prompt
 
 
+def test_office_skill_prompt_covers_write_flow_and_visual_check_loop() -> None:
+    prompt = load_skill_prompt(SkillName.OFFICE)
+    for name in (
+        "office_view",
+        "office_query",
+        "office_validate",
+        "office_render",
+        "office_help",
+        "office_create",
+        "office_edit",
+        "view_image",
+    ):
+        assert name in prompt
+    for subcommand in ("add", "set", "remove", "batch", "merge", "raw-set"):
+        assert subcommand in prompt
+    assert "PDF" in prompt
+    assert "issues" in prompt
+    assert "stats" in prompt
+    assert "PNG" in prompt
+    assert "降级" in prompt
+    assert "不得声称已进行视觉检查" in prompt
+
+
 def test_build_system_prompt_injects_skill_between_base_and_project_instructions() -> None:
     context = ProjectContext(
         instructions="项目约定",

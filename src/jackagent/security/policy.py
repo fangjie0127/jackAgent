@@ -51,6 +51,7 @@ POLICY_MATRIX: dict[ApprovalPolicy, dict[RiskLevel, ApprovalAction]] = {
 
 MAX_CONSECUTIVE_REJECTIONS = 3
 REJECTION_STOP_MESSAGE = "已连续拒绝 3 次工具调用，已自动停止。请告诉我下一步如何处理。"
+OFFICE_EDIT_ARGS_SUMMARY_LIMIT = 200
 
 
 @dataclass(frozen=True)
@@ -245,6 +246,10 @@ def rejection_message(tool: str) -> str:
 def describe_tool_call(tool: str, args: Mapping[str, Any]) -> str:
     if tool == "hindsight_retain":
         return _describe_retain(args)
+    if tool == "office_create":
+        return f"路径：{_short(args.get('path'))}"
+    if tool == "office_edit":
+        return _describe_office_edit(args)
     if "command" in args:
         return f"命令：{_short(args.get('command'))}"
     path = args.get("file_path") or args.get("path")
@@ -274,6 +279,13 @@ def _describe_retain(args: Mapping[str, Any]) -> str:
     if isinstance(tags, list) and tags:
         parts.append("标签：" + "、".join(str(tag) for tag in tags))
     return "；".join(parts)
+
+
+def _describe_office_edit(args: Mapping[str, Any]) -> str:
+    command = args.get("command")
+    raw_args = args.get("args")
+    args_text = _short(raw_args, limit=OFFICE_EDIT_ARGS_SUMMARY_LIMIT)
+    return f"命令：{_short(command)}；参数：{args_text}"
 
 
 def _short(value: Any, limit: int | None = None) -> str:

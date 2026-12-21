@@ -19,6 +19,9 @@ def test_catalog_order_and_risks() -> None:
         ("office", "office_validate", RiskLevel.READONLY),
         ("office", "office_render", RiskLevel.READONLY),
         ("office", "office_help", RiskLevel.READONLY),
+        ("office", "office_create", RiskLevel.WRITE),
+        ("office", "office_edit", RiskLevel.WRITE),
+        ("image", "view_image", RiskLevel.READONLY),
         ("todo", "write_todos", RiskLevel.READONLY),
         ("ask_user", "ask_user", RiskLevel.READONLY),
         ("memory", "hindsight_recall", RiskLevel.READONLY),
@@ -29,8 +32,32 @@ def test_catalog_order_and_risks() -> None:
 
 def test_resolve_default_config_enables_all_catalog_tools() -> None:
     registry = ToolRegistry.resolve(Config(), memory_available=True, office_available=True)
+    assert registry.enabled_names() == [
+        meta.name for meta in TOOL_CATALOG if meta.name != "view_image"
+    ]
+    assert registry.is_enabled("view_image") is False
+    assert all(
+        entry.enabled for entry in registry.entries() if entry.meta.name != "view_image"
+    )
+
+
+def test_resolve_gates_view_image_on_supports_vision() -> None:
+    vision_config = Config.model_validate({"model": {"supports_vision": True}})
+    registry = ToolRegistry.resolve(vision_config, memory_available=True, office_available=True)
     assert registry.enabled_names() == [meta.name for meta in TOOL_CATALOG]
-    assert all(entry.enabled for entry in registry.entries())
+    assert registry.enabled_names("image") == ["view_image"]
+    assert registry.is_enabled("view_image") is True
+    assert registry.risk("view_image") == RiskLevel.READONLY
+
+    readonly_config = Config.model_validate(
+        {"model": {"supports_vision": True}, "agent": {"approval": "readonly"}}
+    )
+    readonly_registry = ToolRegistry.resolve(
+        readonly_config,
+        memory_available=True,
+        office_available=True,
+    )
+    assert readonly_registry.is_enabled("view_image") is True
 
 
 def test_resolve_disables_memory_group_when_memory_unavailable() -> None:
@@ -59,7 +86,11 @@ def test_resolve_enables_office_group_when_office_available() -> None:
         "office_validate",
         "office_render",
         "office_help",
+        "office_create",
+        "office_edit",
     ]
+    assert registry.risk("office_create") == RiskLevel.WRITE
+    assert registry.risk("office_edit") == RiskLevel.WRITE
     assert registry.is_enabled("hindsight_recall") is False
 
 
@@ -88,7 +119,7 @@ def test_resolve_readonly_policy_hides_write_tool() -> None:
         "office_render",
         "office_help",
     ]
-    for name in ("write_file", "edit_file", "delete", "run_shell"):
+    for name in ("write_file", "edit_file", "delete", "run_shell", "office_create", "office_edit"):
         assert registry.is_enabled(name) is False
 
 

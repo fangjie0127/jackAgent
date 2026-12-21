@@ -69,6 +69,7 @@ def build_agent(
     registry: ToolRegistry,
     policy_engine: ApprovalPolicyEngine,
     checkpointer: InMemorySaver,
+    image_tools: Sequence[BaseTool] = (),
     system_prompt: str | None = None,
 ) -> AgentGraph:
     fs_tools = [cast(FsToolName, name) for name in registry.enabled_names("fs")]
@@ -91,6 +92,7 @@ def build_agent(
     if shell_tool is not None:
         tools.append(shell_tool)
     tools.extend(office_tools)
+    tools.extend(image_tools)
     interrupt_on = (
         _build_interrupt_on(registry, policy_engine, boundary)
         if policy_engine.policy is ApprovalPolicy.ASK

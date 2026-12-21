@@ -134,6 +134,13 @@ def _patch_officecli(
     monkeypatch.setattr(office_module, "detect_officecli", lambda: info)
 
 
+def _patch_browser(
+    monkeypatch: pytest.MonkeyPatch,
+    path: str | None = "/usr/bin/google-chrome",
+) -> None:
+    monkeypatch.setattr(office_module, "detect_headless_browser", lambda: path)
+
+
 def _read_file_call(call_id: str = "call_1") -> AIMessage:
     return AIMessage(
         content="",
@@ -676,6 +683,7 @@ def test_doctor_all_checks_pass(monkeypatch: pytest.MonkeyPatch, workdir: Path) 
 
     _patch_probes(monkeypatch, connectivity=connectivity, tool_calling=tool_calling)
     _patch_officecli(monkeypatch)
+    _patch_browser(monkeypatch)
     result = runner.invoke(app, ["doctor"])
     assert result.exit_code == 0
     assert "[OK] Python" in result.stdout
@@ -684,6 +692,10 @@ def test_doctor_all_checks_pass(monkeypatch: pytest.MonkeyPatch, workdir: Path) 
     assert "[OK] 模型连通性" in result.stdout
     assert "[OK] 模型工具调用" in result.stdout
     assert "[OK] officecli：/usr/bin/officecli（版本 1.0.137）" in result.stdout
+    assert (
+        "[OK] headless 浏览器：/usr/bin/google-chrome（支持 office_render PNG 渲染）"
+        in result.stdout
+    )
     assert "[OK] git" in result.stdout
     assert "[FAIL]" not in result.stdout
     assert calls == ["connectivity", "tool_calling"]
@@ -695,6 +707,7 @@ def test_doctor_missing_officecli_warns_without_failing(
     monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
     _patch_model(monkeypatch, ScriptedChatModel(script=[]))
     _patch_probes(monkeypatch)
+    _patch_browser(monkeypatch)
     _write(workdir / ".jackagent" / "config.toml", "[memory]\nenabled = false\n")
     result = runner.invoke(app, ["doctor"])
     assert result.exit_code == 0
@@ -711,6 +724,7 @@ def test_doctor_old_officecli_version_warns_without_failing(
     monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
     _patch_model(monkeypatch, ScriptedChatModel(script=[]))
     _patch_probes(monkeypatch)
+    _patch_browser(monkeypatch)
     _write(workdir / ".jackagent" / "config.toml", "[memory]\nenabled = false\n")
     _patch_officecli(monkeypatch, supported=False, version="1.0.100")
     result = runner.invoke(app, ["doctor"])
@@ -729,11 +743,31 @@ def test_doctor_supported_officecli_reports_ok(
     monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
     _patch_model(monkeypatch, ScriptedChatModel(script=[]))
     _patch_probes(monkeypatch)
+    _patch_browser(monkeypatch)
     _write(workdir / ".jackagent" / "config.toml", "[memory]\nenabled = false\n")
     _patch_officecli(monkeypatch, supported=True, version="1.2.3", path="/opt/bin/officecli")
     result = runner.invoke(app, ["doctor"])
     assert result.exit_code == 0
     assert "[OK] officecli：/opt/bin/officecli（版本 1.2.3）" in result.stdout
+
+
+def test_doctor_missing_headless_browser_warns_without_failing(
+    monkeypatch: pytest.MonkeyPatch, workdir: Path
+) -> None:
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    _patch_model(monkeypatch, ScriptedChatModel(script=[]))
+    _patch_probes(monkeypatch)
+    _patch_officecli(monkeypatch)
+    _patch_browser(monkeypatch, None)
+    _write(workdir / ".jackagent" / "config.toml", "[memory]\nenabled = false\n")
+    result = runner.invoke(app, ["doctor"])
+    assert result.exit_code == 0
+    expected = (
+        "[WARN] headless 浏览器：未找到 Chrome/Chromium 等浏览器；"
+        "office_render 的 PNG 渲染会降级为 HTML，其余能力不受影响"
+    )
+    assert expected in result.stdout
+    assert "[FAIL]" not in result.stdout
 
 
 def test_doctor_missing_api_key_fails(workdir: Path) -> None:
@@ -749,6 +783,7 @@ def test_doctor_missing_git_fails(monkeypatch: pytest.MonkeyPatch, workdir: Path
     monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
     _patch_model(monkeypatch, ScriptedChatModel(script=[]))
     _patch_probes(monkeypatch)
+    _patch_browser(monkeypatch)
     monkeypatch.setenv("PATH", "")
     result = runner.invoke(app, ["doctor"])
     assert result.exit_code == 1
@@ -762,6 +797,7 @@ def test_doctor_reports_model_connectivity_failure(
 ) -> None:
     monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
     _patch_model(monkeypatch, ScriptedChatModel(script=[]))
+    _patch_browser(monkeypatch)
 
     def fail_connectivity(model: BaseChatModel, env_var: str) -> None:
         raise ModelError("auth", "模型鉴权失败：请检查环境变量 DEEPSEEK_API_KEY。")
@@ -779,6 +815,7 @@ def test_doctor_reports_tool_calling_failure(
 ) -> None:
     monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
     _patch_model(monkeypatch, ScriptedChatModel(script=[]))
+    _patch_browser(monkeypatch)
 
     def fail_tool_calling(model: BaseChatModel, env_var: str) -> None:
         raise ModelError("tool_calling", "模型未返回工具调用：当前模型可能不支持工具调用。")
@@ -906,6 +943,8 @@ def test_cli_binds_office_tools_when_officecli_available(
         "office_validate",
         "office_render",
         "office_help",
+        "office_create",
+        "office_edit",
     } <= bound
 
 
@@ -1130,6 +1169,7 @@ def test_doctor_memory_connected_with_bank(monkeypatch: pytest.MonkeyPatch, work
     fake_client.version = "1.2.3"
     _patch_memory(monkeypatch, fake_client)
     _patch_officecli(monkeypatch)
+    _patch_browser(monkeypatch)
     result = runner.invoke(app, ["doctor"])
     assert result.exit_code == 0
     bank = resolve_bank("auto", workdir)
@@ -1148,6 +1188,7 @@ def test_doctor_memory_connected_bank_missing(
     fake_client = FakeHindsightClient()
     fake_client.bank_config = None
     _patch_memory(monkeypatch, fake_client)
+    _patch_browser(monkeypatch)
     result = runner.invoke(app, ["doctor"])
     assert result.exit_code == 0
     bank = resolve_bank("auto", workdir)
@@ -1164,6 +1205,7 @@ def test_doctor_memory_unreachable_warns_without_failing(
     fake_client = FakeHindsightClient()
     fake_client.fail_version = RuntimeError("connection refused")
     _patch_memory(monkeypatch, fake_client)
+    _patch_browser(monkeypatch)
     result = runner.invoke(app, ["doctor"])
     assert result.exit_code == 0
     expected = (
@@ -1181,6 +1223,7 @@ def test_doctor_memory_disabled_reports_not_enabled(
     _patch_model(monkeypatch, ScriptedChatModel(script=[]))
     _patch_probes(monkeypatch)
     _patch_officecli(monkeypatch)
+    _patch_browser(monkeypatch)
     _write(workdir / ".jackagent" / "config.toml", "[memory]\nenabled = false\n")
     result = runner.invoke(app, ["doctor"])
     assert result.exit_code == 0

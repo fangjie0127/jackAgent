@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -12,6 +13,7 @@ from typing import Annotated, Any
 
 from langchain_core.messages import ToolMessage
 from langchain_core.tools import BaseTool, InjectedToolCallId, tool
+from pydantic import BaseModel, Field
 from pypdf import PdfReader
 
 from jackagent.core.session import session_tmp_dir
@@ -21,14 +23,49 @@ MIN_OFFICECLI_VERSION = (1, 0, 137)
 MIN_OFFICECLI_VERSION_TEXT = "1.0.137"
 OFFICECLI_TIMEOUT_S = 120
 OFFICECLI_VERSION_TIMEOUT_S = 10
+OFFICECLI_ENV = {
+    "OFFICECLI_RESIDENT_FLUSH": "each",
+    "OFFICECLI_SKIP_UPDATE": "1",
+}
 SUPPORTED_INPUT_SUFFIXES = frozenset({".docx", ".xlsx", ".pptx", ".pdf"})
+OFFICE_WRITE_SUFFIXES = frozenset({".docx", ".xlsx", ".pptx"})
+EDIT_SUBCOMMANDS = frozenset({"add", "set", "remove", "batch", "merge", "raw-set"})
 OFFICE_VIEW_MODES = frozenset({"outline", "text", "annotated", "stats", "issues"})
 PDF_VIEW_MODES = frozenset({"text", "stats"})
-OFFICE_RENDER_FORMATS = frozenset({"html"})
+OFFICE_RENDER_FORMATS = frozenset({"html", "png"})
+HEADLESS_BROWSER_NAMES = (
+    "google-chrome",
+    "google-chrome-stable",
+    "chromium",
+    "chromium-browser",
+    "chrome",
+    "msedge",
+    "microsoft-edge",
+    "brave-browser",
+)
+HEADLESS_BROWSER_PATHS = (
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    "/Applications/Chromium.app/Contents/MacOS/Chromium",
+    "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+    "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+    "~/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    "~/Applications/Chromium.app/Contents/MacOS/Chromium",
+    "~/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+    "~/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+    "/usr/bin/google-chrome",
+    "/usr/bin/google-chrome-stable",
+    "/usr/bin/chromium",
+    "/usr/bin/chromium-browser",
+    "/usr/bin/microsoft-edge",
+    "/usr/bin/brave-browser",
+    "/snap/bin/chromium",
+)
 DEFAULT_SUGGESTION = "检查文件路径与格式，或调用 office_help 查看命令用法。"
 PDF_READONLY_SUGGESTION = "PDF 仅支持通过 office_view 读取（mode=text 或 stats）"
 OUTPUT_NAME_SUGGESTION = "output 只能是文件名，不能包含路径分隔符；渲染产物固定写入会话临时目录"
 STDERR_SUMMARY_LIMIT = 2000
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+PNG_IEND_TAIL_SIZE = 12
 _PARSE_FAILED = object()
 _VERSION_PATTERN = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 
@@ -47,6 +84,14 @@ class OfficeSettings:
     view_max_rows: int
 
 
+class OfficeEditInput(BaseModel):
+    command: str = Field(description="白名单子命令：add、set、remove、batch、merge、raw-set")
+    args: list[str] = Field(
+        default_factory=list,
+        description="传给子命令的参数列表，args[0] 为文档路径；merge 时 args[1] 为输出路径",
+    )
+
+
 def parse_version(text: str) -> tuple[int, int, int] | None:
     match = _VERSION_PATTERN.search(text)
     if match is None:
@@ -59,13 +104,27 @@ def _officecli_path() -> str | None:
 
 
 def _run_process(args: list[str], timeout: int) -> subprocess.CompletedProcess[str]:
+    env = {**os.environ, **OFFICECLI_ENV}
     return subprocess.run(
         args,
         capture_output=True,
         text=True,
         timeout=timeout,
         check=False,
+        env=env,
     )
+
+
+def detect_headless_browser() -> str | None:
+    for name in HEADLESS_BROWSER_NAMES:
+        found = shutil.which(name)
+        if found is not None:
+            return found
+    for raw in HEADLESS_BROWSER_PATHS:
+        candidate = Path(raw).expanduser()
+        if candidate.is_file():
+            return str(candidate)
+    return None
 
 
 def detect_officecli() -> OfficeCliInfo | None:
@@ -197,11 +256,13 @@ def create_office_tools(settings: OfficeSettings) -> list[BaseTool]:
         path: str,
         format: str = "html",
         output: str | None = None,
+        page: str | None = None,
         tool_call_id: Annotated[str, InjectedToolCallId] = "",
     ) -> ToolMessage:
-        """把 docx/xlsx/pptx 渲染为 HTML，产物写入会话临时目录的 render 子目录。
+        """把 docx/xlsx/pptx 渲染为 HTML 或 PNG，产物写入会话临时目录的 render 子目录。
 
-        format 当前仅支持 html；output 只能是文件名，省略时使用源文件名加 .html。
+        format 支持 html 与 png；png 需要本机 headless 浏览器，缺失时降级为 html。
+        output 只能是文件名，省略时使用源文件名；page 仅用于 png（如 "1" 或 "1-3"）。
         """
         call_id = tool_call_id or uuid.uuid4().hex
         result = _resolve_input(settings, path)
@@ -212,32 +273,68 @@ def create_office_tools(settings: OfficeSettings) -> list[BaseTool]:
         if pdf_error is not None:
             return _tool_message(pdf_error, "office_render", call_id)
         if format not in OFFICE_RENDER_FORMATS:
-            payload = _error_payload("format 参数无效", "invalid_value", "当前仅支持 html 格式")
-            return _tool_message(payload, "office_render", call_id)
-        filename = _render_filename(output, resolved.stem)
-        if isinstance(filename, dict):
-            return _tool_message(filename, "office_render", call_id)
-        render_dir = session_tmp_dir(settings.session_id) / "render"
-        out_path = (render_dir / filename).resolve()
-        if not out_path.is_relative_to(render_dir.resolve()):
-            payload = _error_payload("output 参数无效", "invalid_value", OUTPUT_NAME_SUGGESTION)
-            return _tool_message(payload, "office_render", call_id)
-        render_dir.mkdir(parents=True, exist_ok=True)
-        payload = _run_officecli(
-            ["view", str(resolved), "html", "-o", str(out_path)],
-            OFFICECLI_TIMEOUT_S,
-        )
-        if payload.get("ok") is not True:
-            return _tool_message(payload, "office_render", call_id)
-        if not out_path.is_file():
             payload = _error_payload(
-                "渲染产物未生成",
-                "render_failed",
-                "检查文件是否有效，或使用 office_validate 与 office_view issues 排查",
+                "format 参数无效",
+                "invalid_value",
+                "当前支持 html 或 png 格式",
             )
             return _tool_message(payload, "office_render", call_id)
+        page_text: str | None = None
+        if page is not None:
+            if not isinstance(page, str) or not page.strip():
+                payload = _error_payload(
+                    "page 参数无效",
+                    "invalid_value",
+                    'page 需为非空字符串，例如 "1" 或 "1-3"',
+                )
+                return _tool_message(payload, "office_render", call_id)
+            page_text = page.strip()
+        if format == "png" and detect_headless_browser() is not None:
+            out_path = _render_target(settings, output, resolved.stem, "png")
+            if isinstance(out_path, dict):
+                return _tool_message(out_path, "office_render", call_id)
+            args = ["view", str(resolved), "screenshot", "-o", str(out_path)]
+            if page_text is not None:
+                args.extend(["--page", page_text])
+            out_path.unlink(missing_ok=True)
+            payload = _render_artifact(out_path, args)
+            # Why: officecli 的 Chrome teardown watchdog 会在写完完整 PNG 后异常退出并报
+            # no_screenshot_backend，此时以真实产物为准，不看退出码
+            if (
+                payload.get("ok") is not True
+                and payload.get("code") == "no_screenshot_backend"
+                and _is_complete_png(out_path)
+            ):
+                accepted: dict[str, Any] = {
+                    "ok": True,
+                    "format": "png",
+                    "output_path": str(out_path),
+                    "warning": (
+                        "officecli 的 Chrome teardown watchdog 异常退出（no_screenshot_backend），"
+                        "但已生成完整 PNG 产物"
+                    ),
+                }
+                if "data" in payload:
+                    accepted["data"] = payload["data"]
+                payload = accepted
+            if payload.get("ok") is not True:
+                return _tool_message(payload, "office_render", call_id)
+            payload["format"] = "png"
+            return _tool_message(payload, "office_render", call_id)
+        out_path = _render_target(settings, output, resolved.stem, "html")
+        if isinstance(out_path, dict):
+            return _tool_message(out_path, "office_render", call_id)
+        payload = _render_artifact(out_path, ["view", str(resolved), "html", "-o", str(out_path)])
+        if payload.get("ok") is not True:
+            return _tool_message(payload, "office_render", call_id)
         payload["format"] = "html"
-        payload["output_path"] = str(out_path)
+        if format == "png":
+            payload["requested_format"] = "png"
+            payload["degraded"] = True
+            payload["suggestion"] = (
+                "未检测到 headless 浏览器（Chrome/Chromium 等），PNG 渲染已降级为 HTML；"
+                "请使用 HTML 产物，或改用 office_validate 与 office_view issues/stats 做结构检查"
+            )
         return _tool_message(payload, "office_render", call_id)
 
     @tool
@@ -289,7 +386,99 @@ def create_office_tools(settings: OfficeSettings) -> list[BaseTool]:
             call_id,
         )
 
-    return [office_view, office_query, office_validate, office_render, office_help]
+    @tool
+    def office_create(
+        path: str,
+        tool_call_id: Annotated[str, InjectedToolCallId] = "",
+    ) -> ToolMessage:
+        """在工作区内创建空白 docx/xlsx/pptx 文档，类型由扩展名决定。"""
+        call_id = tool_call_id or uuid.uuid4().hex
+        result = _resolve_office_path(settings, path)
+        if isinstance(result, dict):
+            return _tool_message(result, "office_create", call_id)
+        resolved = result
+        try:
+            resolved.parent.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            payload = _error_payload(
+                "无法创建目标目录",
+                "create_failed",
+                "确认目标目录位于工作区内且可写",
+                reason=_short_exception(exc),
+            )
+            return _tool_message(payload, "office_create", call_id)
+        payload = _run_officecli(["create", str(resolved)], OFFICECLI_TIMEOUT_S)
+        if payload.get("ok") is True:
+            payload["path"] = str(resolved)
+        return _tool_message(payload, "office_create", call_id)
+
+    @tool(args_schema=OfficeEditInput)
+    def office_edit(
+        command: str,
+        args: list[str],
+        tool_call_id: Annotated[str, InjectedToolCallId] = "",
+    ) -> ToolMessage:
+        """按白名单子命令编辑 docx/xlsx/pptx 文档。
+
+        允许的子命令：add、set、remove、batch、merge、raw-set。
+        args 为传给子命令的参数列表，args[0] 必须是文档路径；
+        merge 时 args[0] 为模板路径、args[1] 为输出路径。
+        复杂属性先调用 office_help 查询用法。
+        """
+        call_id = tool_call_id or uuid.uuid4().hex
+        if not isinstance(command, str) or command not in EDIT_SUBCOMMANDS:
+            allowed = "、".join(sorted(EDIT_SUBCOMMANDS))
+            payload = _error_payload(
+                f"不允许的子命令：{command}",
+                "command_not_allowed",
+                f"office_edit 仅支持以下子命令：{allowed}",
+            )
+            return _tool_message(payload, "office_edit", call_id)
+        if (
+            not isinstance(args, list)
+            or not args
+            or not all(isinstance(arg, str) and arg.strip() for arg in args)
+        ):
+            payload = _error_payload(
+                "args 参数无效",
+                "invalid_value",
+                "args 必须是非空字符串数组，args[0] 为文档路径",
+            )
+            return _tool_message(payload, "office_edit", call_id)
+        normalized_args = list(args)
+        if command == "merge":
+            if len(normalized_args) < 2:
+                payload = _error_payload(
+                    "args 参数无效",
+                    "invalid_value",
+                    "merge 需要 args[0] 为模板文档路径、args[1] 为输出文档路径",
+                )
+                return _tool_message(payload, "office_edit", call_id)
+            template = _resolve_office_path(settings, normalized_args[0], readable=True)
+            if isinstance(template, dict):
+                return _tool_message(template, "office_edit", call_id)
+            output = _resolve_office_path(settings, normalized_args[1])
+            if isinstance(output, dict):
+                return _tool_message(output, "office_edit", call_id)
+            normalized_args[0] = str(template)
+            normalized_args[1] = str(output)
+        else:
+            document = _resolve_office_path(settings, normalized_args[0])
+            if isinstance(document, dict):
+                return _tool_message(document, "office_edit", call_id)
+            normalized_args[0] = str(document)
+        payload = _run_officecli([command, *normalized_args], OFFICECLI_TIMEOUT_S)
+        return _tool_message(payload, "office_edit", call_id)
+
+    return [
+        office_view,
+        office_query,
+        office_validate,
+        office_render,
+        office_help,
+        office_create,
+        office_edit,
+    ]
 
 
 def _run_officecli(args: Sequence[str], timeout_s: int) -> dict[str, Any]:
@@ -421,6 +610,86 @@ def _resolve_input(settings: OfficeSettings, raw: str) -> Path | dict[str, Any]:
     return resolved
 
 
+def _resolve_office_path(
+    settings: OfficeSettings,
+    raw: object,
+    *,
+    readable: bool = False,
+) -> Path | dict[str, Any]:
+    if not isinstance(raw, str) or not raw.strip():
+        return _error_payload("路径参数无效", "invalid_value", "请传入工作区内的非空文件路径")
+    resolver = settings.boundary.resolve_readable if readable else settings.boundary.resolve
+    try:
+        resolved = resolver(raw)
+    except WorkspaceBoundaryError as exc:
+        suggestion = (
+            "只能读取工作区允许目录内的文件"
+            if readable
+            else "只能写入工作区允许目录内的文件"
+        )
+        return _error_payload(
+            "工具调用被拒绝",
+            "path_outside_workspace",
+            suggestion,
+            reason=str(exc),
+            allowed_dirs=list(settings.boundary.allowed_dirs),
+        )
+    if resolved.suffix.lower() not in OFFICE_WRITE_SUFFIXES:
+        return _error_payload(
+            "不支持的文件类型",
+            "unsupported_type",
+            "支持 docx、xlsx、pptx 文件",
+        )
+    return resolved
+
+
+def _render_target(
+    settings: OfficeSettings,
+    output: str | None,
+    stem: str,
+    extension: str,
+) -> Path | dict[str, Any]:
+    filename = _render_filename(output, stem, extension)
+    if isinstance(filename, dict):
+        return filename
+    render_dir = (session_tmp_dir(settings.session_id) / "render").resolve()
+    out_path = (render_dir / filename).resolve()
+    if not out_path.is_relative_to(render_dir):
+        return _error_payload("output 参数无效", "invalid_value", OUTPUT_NAME_SUGGESTION)
+    return out_path
+
+
+def _render_artifact(out_path: Path, args: list[str]) -> dict[str, Any]:
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    payload = _run_officecli(args, OFFICECLI_TIMEOUT_S)
+    if payload.get("ok") is not True:
+        return payload
+    if not out_path.is_file():
+        return _error_payload(
+            "渲染产物未生成",
+            "render_failed",
+            "检查文件是否有效，或使用 office_validate 与 office_view issues 排查",
+        )
+    payload["output_path"] = str(out_path)
+    return payload
+
+
+def _is_complete_png(path: Path) -> bool:
+    if not path.is_file():
+        return False
+    try:
+        size = path.stat().st_size
+        if size < len(PNG_SIGNATURE) + PNG_IEND_TAIL_SIZE:
+            return False
+        with path.open("rb") as handle:
+            head = handle.read(len(PNG_SIGNATURE))
+            handle.seek(size - PNG_IEND_TAIL_SIZE)
+            tail = handle.read(PNG_IEND_TAIL_SIZE)
+    except OSError:
+        return False
+    return head == PNG_SIGNATURE and tail[4:8] == b"IEND"
+
+
 def _reject_pdf(resolved: Path) -> dict[str, Any] | None:
     if resolved.suffix.lower() == ".pdf":
         return _error_payload("不支持的文件类型", "unsupported_type", PDF_READONLY_SUGGESTION)
@@ -506,18 +775,24 @@ def _short_exception(exc: Exception) -> str:
     return f"{type(exc).__name__}: {exc}"[:200]
 
 
-def _render_filename(output: str | None, stem: str) -> str | dict[str, Any]:
+def _render_filename(output: str | None, stem: str, extension: str) -> str | dict[str, Any]:
     if output is None:
-        return f"{stem}.html"
+        return f"{stem}.{extension}"
     invalid = _error_payload("output 参数无效", "invalid_value", OUTPUT_NAME_SUGGESTION)
     if not isinstance(output, str) or not output.strip():
         return invalid
     name = output.strip()
     if name in {".", ".."} or "/" in name or "\\" in name or "\x00" in name:
         return invalid
-    if not name.lower().endswith(".html"):
-        name = f"{name}.html"
-    return name
+    suffix = f".{extension}"
+    lower = name.lower()
+    if lower.endswith(suffix):
+        return name
+    for known in ("html", "png"):
+        known_suffix = f".{known}"
+        if lower.endswith(known_suffix):
+            return f"{name[: -len(known_suffix)]}{suffix}"
+    return f"{name}{suffix}"
 
 
 def _optional_text(value: str | None, name: str) -> tuple[str | None, dict[str, Any] | None]:

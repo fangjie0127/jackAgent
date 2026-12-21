@@ -14,6 +14,7 @@ from jackagent.config import Config
 from jackagent.core.runner import SessionRuntime
 from jackagent.core.session import SessionStore, session_tmp_dir
 from jackagent.security.paths import WorkspaceBoundary
+from jackagent.security.policy import ApprovalChoice, ApprovalRequest
 from jackagent.tools import office as office_module
 from jackagent.tools.ask_user import non_interactive_ask
 from jackagent.tools.office import (
@@ -197,6 +198,220 @@ def test_office_view_docx_builds_args_and_returns_success(
         "ok": True,
         "data": {"success": True, "data": {"content": "正文"}},
     }
+
+
+def test_office_create_builds_args_and_returns_path(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    process = _FakeProcess([_completed('{"success": true, "data": "Created"}')])
+    monkeypatch.setattr(office_module, "_run_process", process)
+    tools = _tools(workdir)
+
+    message = _call_tool(tools["office_create"], {"path": "outputs/new.pptx"})
+
+    target = (workdir / "outputs" / "new.pptx").resolve()
+    assert process.calls == [(["officecli", "create", str(target), "--json"], 120)]
+    assert target.parent.is_dir()
+    assert message.name == "office_create"
+    assert message.status == "success"
+    payload = _payload(message)
+    assert payload["ok"] is True
+    assert payload["path"] == str(target)
+
+
+def test_office_create_rejects_invalid_outside_and_non_office_paths(
+    tmp_path: Path, workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    process = _FakeProcess([])
+    monkeypatch.setattr(office_module, "_run_process", process)
+    tools = _tools(workdir)
+    outside = tmp_path / "escape.docx"
+
+    outside_payload = _payload(_call_tool(tools["office_create"], {"path": str(outside)}))
+    empty_payload = _payload(_call_tool(tools["office_create"], {"path": "  "}))
+    pdf_payload = _payload(_call_tool(tools["office_create"], {"path": "doc.pdf"}))
+
+    assert process.calls == []
+    assert outside_payload["code"] == "path_outside_workspace"
+    assert outside_payload["suggestion"] == "只能写入工作区允许目录内的文件"
+    assert empty_payload["code"] == "invalid_value"
+    assert pdf_payload["code"] == "unsupported_type"
+
+
+def test_office_create_propagates_officecli_error_without_path(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    envelope = {"success": False, "error": {"error": "文件已存在", "code": "file_exists"}}
+    process = _FakeProcess([_completed(json.dumps(envelope, ensure_ascii=False), "", 1)])
+    monkeypatch.setattr(office_module, "_run_process", process)
+    tools = _tools(workdir)
+
+    message = _call_tool(tools["office_create"], {"path": "exists.docx"})
+
+    assert message.status == "error"
+    payload = _payload(message)
+    assert payload["ok"] is False
+    assert payload["code"] == "file_exists"
+    assert "path" not in payload
+
+
+@pytest.mark.parametrize("command", ["view", "delete", "raw", "move", "", "ADD"])
+def test_office_edit_rejects_non_whitelisted_command(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    process = _FakeProcess([])
+    monkeypatch.setattr(office_module, "_run_process", process)
+    tools = _tools(workdir)
+
+    message = _call_tool(
+        tools["office_edit"],
+        {"command": command, "args": ["report.docx"]},
+    )
+
+    assert process.calls == []
+    assert message.status == "error"
+    payload = _payload(message)
+    assert payload["code"] == "command_not_allowed"
+    for allowed in ("add", "set", "remove", "batch", "merge", "raw-set"):
+        assert allowed in payload["suggestion"]
+
+
+@pytest.mark.parametrize("args", [[], ["  "], ["report.docx", " "]])
+def test_office_edit_rejects_invalid_args(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch, args: list[str]
+) -> None:
+    process = _FakeProcess([])
+    monkeypatch.setattr(office_module, "_run_process", process)
+    tools = _tools(workdir)
+
+    payload = _payload(_call_tool(tools["office_edit"], {"command": "set", "args": args}))
+
+    assert process.calls == []
+    assert payload["code"] == "invalid_value"
+
+
+def test_office_edit_batch_absolutizes_document_path(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = _docx(workdir)
+    process = _FakeProcess([_completed('{"success": true, "data": {"results": []}}')])
+    monkeypatch.setattr(office_module, "_run_process", process)
+    tools = _tools(workdir)
+    commands = '[{"command":"set","path":"/body/p[1]","props":{"text":"你好"}}]'
+
+    message = _call_tool(
+        tools["office_edit"],
+        {"command": "batch", "args": ["report.docx", "--commands", commands]},
+    )
+
+    assert process.calls == [
+        (
+            [
+                "officecli",
+                "batch",
+                str(source.resolve()),
+                "--commands",
+                commands,
+                "--json",
+            ],
+            120,
+        )
+    ]
+    assert message.name == "office_edit"
+    assert message.status == "success"
+
+
+def test_office_edit_rejects_outside_path_and_pdf(
+    tmp_path: Path, workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    process = _FakeProcess([])
+    monkeypatch.setattr(office_module, "_run_process", process)
+    tools = _tools(workdir)
+    outside = tmp_path / "escape.docx"
+
+    outside_payload = _payload(
+        _call_tool(tools["office_edit"], {"command": "set", "args": [str(outside)]})
+    )
+    pdf_payload = _payload(
+        _call_tool(tools["office_edit"], {"command": "set", "args": ["doc.pdf"]})
+    )
+
+    assert process.calls == []
+    assert outside_payload["code"] == "path_outside_workspace"
+    assert outside_payload["suggestion"] == "只能写入工作区允许目录内的文件"
+    assert pdf_payload["code"] == "unsupported_type"
+
+
+def test_office_edit_merge_resolves_template_and_output(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    template = _docx(workdir, "template.docx")
+    process = _FakeProcess([_completed('{"success": true}')])
+    monkeypatch.setattr(office_module, "_run_process", process)
+    tools = _tools(workdir)
+    data = '{"name":"jack"}'
+
+    message = _call_tool(
+        tools["office_edit"],
+        {
+            "command": "merge",
+            "args": ["template.docx", "outputs/merged.docx", "--data", data],
+        },
+    )
+
+    output = (workdir / "outputs" / "merged.docx").resolve()
+    assert process.calls == [
+        (
+            [
+                "officecli",
+                "merge",
+                str(template.resolve()),
+                str(output),
+                "--data",
+                data,
+                "--json",
+            ],
+            120,
+        )
+    ]
+    assert message.status == "success"
+
+
+def test_office_edit_merge_requires_output_argument(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    process = _FakeProcess([])
+    monkeypatch.setattr(office_module, "_run_process", process)
+    tools = _tools(workdir)
+
+    payload = _payload(
+        _call_tool(tools["office_edit"], {"command": "merge", "args": ["template.docx"]})
+    )
+
+    assert process.calls == []
+    assert payload["code"] == "invalid_value"
+    assert "merge" in payload["suggestion"]
+
+
+def test_office_edit_merge_allows_template_in_readonly_dir(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    readonly_dir = session_tmp_dir(SESSION_ID)
+    readonly_dir.mkdir(parents=True, exist_ok=True)
+    template = readonly_dir / "template.docx"
+    template.write_text("placeholder", encoding="utf-8")
+    process = _FakeProcess([_completed('{"success": true}')])
+    monkeypatch.setattr(office_module, "_run_process", process)
+    tools = _tools(workdir)
+
+    message = _call_tool(
+        tools["office_edit"],
+        {"command": "merge", "args": [str(template), "merged.docx", "--data", "{}"]},
+    )
+
+    assert message.status == "success"
+    assert process.calls[0][0][2] == str(template.resolve())
+    assert process.calls[0][0][3] == str((workdir / "merged.docx").resolve())
 
 
 def test_office_view_outline_and_page_flags(workdir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -657,11 +872,11 @@ def test_office_render_rejects_unsupported_format(
     monkeypatch.setattr(office_module, "_run_process", _render_process(calls))
     tools = _tools(workdir)
 
-    payload = _payload(_call_tool(tools["office_render"], {"path": "report.docx", "format": "png"}))
+    payload = _payload(_call_tool(tools["office_render"], {"path": "report.docx", "format": "svg"}))
 
     assert calls == []
     assert payload["code"] == "invalid_value"
-    assert payload["suggestion"] == "当前仅支持 html 格式"
+    assert payload["suggestion"] == "当前支持 html 或 png 格式"
 
 
 def test_office_render_missing_output_file_returns_render_failed(
@@ -676,6 +891,282 @@ def test_office_render_missing_output_file_returns_render_failed(
 
     assert payload["code"] == "render_failed"
     assert "office_validate" in payload["suggestion"]
+
+
+def _png_render_process(
+    calls: list[list[str]],
+    *,
+    create: bool = True,
+) -> Callable[[list[str], int], subprocess.CompletedProcess[str]]:
+    def run(args: list[str], timeout: int) -> subprocess.CompletedProcess[str]:
+        calls.append(list(args))
+        if create:
+            out_path = Path(args[args.index("-o") + 1])
+            out_path.write_bytes(b"\x89PNG\r\n\x1a\n")
+        return _completed('{"success": true}')
+
+    return run
+
+
+def test_office_render_png_with_browser_and_page_flag(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = _docx(workdir)
+    calls: list[list[str]] = []
+    monkeypatch.setattr(office_module, "_run_process", _png_render_process(calls))
+    monkeypatch.setattr(office_module, "detect_headless_browser", lambda: "/usr/bin/google-chrome")
+    tools = _tools(workdir)
+
+    message = _call_tool(
+        tools["office_render"],
+        {"path": "report.docx", "format": "png", "page": "1-2"},
+    )
+
+    expected = session_tmp_dir(SESSION_ID) / "render" / "report.png"
+    assert message.status == "success"
+    payload = _payload(message)
+    assert payload["ok"] is True
+    assert payload["format"] == "png"
+    assert payload["output_path"] == str(expected.resolve())
+    assert "degraded" not in payload
+    assert expected.is_file()
+    assert calls[0] == [
+        "officecli",
+        "view",
+        str(source.resolve()),
+        "screenshot",
+        "-o",
+        str(expected.resolve()),
+        "--page",
+        "1-2",
+        "--json",
+    ]
+
+
+def test_office_render_png_appends_png_suffix_for_custom_output(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _docx(workdir)
+    calls: list[list[str]] = []
+    monkeypatch.setattr(office_module, "_run_process", _png_render_process(calls))
+    monkeypatch.setattr(office_module, "detect_headless_browser", lambda: "/usr/bin/chromium")
+    tools = _tools(workdir)
+
+    payload = _payload(
+        _call_tool(
+            tools["office_render"],
+            {"path": "report.docx", "format": "png", "output": "preview"},
+        )
+    )
+
+    expected = session_tmp_dir(SESSION_ID) / "render" / "preview.png"
+    assert payload["format"] == "png"
+    assert payload["output_path"] == str(expected.resolve())
+    assert expected.is_file()
+    assert calls[0][:5] == [
+        "officecli",
+        "view",
+        str((workdir / "report.docx").resolve()),
+        "screenshot",
+        "-o",
+    ]
+
+
+def test_office_render_png_degrades_to_html_without_browser(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = _docx(workdir)
+    calls: list[list[str]] = []
+    monkeypatch.setattr(office_module, "_run_process", _render_process(calls))
+    monkeypatch.setattr(office_module, "detect_headless_browser", lambda: None)
+    tools = _tools(workdir)
+
+    message = _call_tool(
+        tools["office_render"],
+        {"path": "report.docx", "format": "png", "output": "slide.png"},
+    )
+
+    expected = session_tmp_dir(SESSION_ID) / "render" / "slide.html"
+    assert message.status == "success"
+    payload = _payload(message)
+    assert payload["ok"] is True
+    assert payload["format"] == "html"
+    assert payload["requested_format"] == "png"
+    assert payload["degraded"] is True
+    assert payload["output_path"] == str(expected.resolve())
+    assert "headless 浏览器" in payload["suggestion"]
+    assert expected.is_file()
+    assert calls[0] == [
+        "officecli",
+        "view",
+        str(source.resolve()),
+        "html",
+        "-o",
+        str(expected.resolve()),
+        "--json",
+    ]
+
+
+def test_office_render_png_missing_output_file_returns_render_failed(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _docx(workdir)
+    calls: list[list[str]] = []
+    monkeypatch.setattr(office_module, "_run_process", _png_render_process(calls, create=False))
+    monkeypatch.setattr(office_module, "detect_headless_browser", lambda: "/usr/bin/google-chrome")
+    tools = _tools(workdir)
+
+    payload = _payload(
+        _call_tool(tools["office_render"], {"path": "report.docx", "format": "png"})
+    )
+
+    assert payload["code"] == "render_failed"
+
+
+PNG_COMPLETE = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16 + b"\x00\x00\x00\x00IEND\xaeB`\x82"
+
+
+def _png_screenshot_failure_process(
+    calls: list[list[str]],
+    png_bytes: bytes | None,
+) -> Callable[[list[str], int], subprocess.CompletedProcess[str]]:
+    envelope = json.dumps(
+        {
+            "success": False,
+            "error": {
+                "error": "chrome: Teardown watchdog expired; recording dump and terminating.",
+                "code": "no_screenshot_backend",
+            },
+        }
+    )
+
+    def run(args: list[str], timeout: int) -> subprocess.CompletedProcess[str]:
+        calls.append(list(args))
+        if png_bytes is not None:
+            out_path = Path(args[args.index("-o") + 1])
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_bytes(png_bytes)
+        return _completed(envelope, "", 1)
+
+    return run
+
+
+def test_office_render_png_accepts_complete_png_after_no_screenshot_backend(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _docx(workdir)
+    calls: list[list[str]] = []
+    monkeypatch.setattr(
+        office_module,
+        "_run_process",
+        _png_screenshot_failure_process(calls, PNG_COMPLETE),
+    )
+    monkeypatch.setattr(office_module, "detect_headless_browser", lambda: "/usr/bin/google-chrome")
+    tools = _tools(workdir)
+
+    message = _call_tool(tools["office_render"], {"path": "report.docx", "format": "png"})
+
+    expected = session_tmp_dir(SESSION_ID) / "render" / "report.png"
+    assert len(calls) == 1
+    assert message.status == "success"
+    payload = _payload(message)
+    assert payload["ok"] is True
+    assert payload["format"] == "png"
+    assert payload["output_path"] == str(expected.resolve())
+    assert "teardown watchdog" in payload["warning"]
+    assert "no_screenshot_backend" in payload["warning"]
+    assert expected.read_bytes() == PNG_COMPLETE
+
+
+def test_office_render_png_failure_without_output_returns_error(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _docx(workdir)
+    calls: list[list[str]] = []
+    monkeypatch.setattr(
+        office_module,
+        "_run_process",
+        _png_screenshot_failure_process(calls, None),
+    )
+    monkeypatch.setattr(office_module, "detect_headless_browser", lambda: "/usr/bin/google-chrome")
+    tools = _tools(workdir)
+
+    message = _call_tool(tools["office_render"], {"path": "report.docx", "format": "png"})
+
+    assert message.status == "error"
+    payload = _payload(message)
+    assert payload["ok"] is False
+    assert payload["code"] == "no_screenshot_backend"
+    assert "output_path" not in payload
+
+
+@pytest.mark.parametrize(
+    "png_bytes",
+    [
+        PNG_COMPLETE[:-12],
+        b"\x00" * 8 + PNG_COMPLETE[-12:],
+        PNG_COMPLETE[:12],
+    ],
+)
+def test_office_render_png_rejects_incomplete_artifact(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch, png_bytes: bytes
+) -> None:
+    _docx(workdir)
+    calls: list[list[str]] = []
+    monkeypatch.setattr(
+        office_module,
+        "_run_process",
+        _png_screenshot_failure_process(calls, png_bytes),
+    )
+    monkeypatch.setattr(office_module, "detect_headless_browser", lambda: "/usr/bin/google-chrome")
+    tools = _tools(workdir)
+
+    message = _call_tool(tools["office_render"], {"path": "report.docx", "format": "png"})
+
+    assert message.status == "error"
+    payload = _payload(message)
+    assert payload["ok"] is False
+    assert payload["code"] == "no_screenshot_backend"
+
+
+def test_office_render_png_removes_stale_output_before_screenshot(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _docx(workdir)
+    stale = session_tmp_dir(SESSION_ID) / "render" / "report.png"
+    stale.parent.mkdir(parents=True, exist_ok=True)
+    stale.write_bytes(PNG_COMPLETE)
+    calls: list[list[str]] = []
+    monkeypatch.setattr(
+        office_module,
+        "_run_process",
+        _png_screenshot_failure_process(calls, None),
+    )
+    monkeypatch.setattr(office_module, "detect_headless_browser", lambda: "/usr/bin/google-chrome")
+    tools = _tools(workdir)
+
+    message = _call_tool(tools["office_render"], {"path": "report.docx", "format": "png"})
+
+    assert message.status == "error"
+    payload = _payload(message)
+    assert payload["ok"] is False
+    assert payload["code"] == "no_screenshot_backend"
+    assert not stale.exists()
+
+
+def test_office_render_rejects_empty_page(workdir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _docx(workdir)
+    calls: list[list[str]] = []
+    monkeypatch.setattr(office_module, "_run_process", _render_process(calls))
+    monkeypatch.setattr(office_module, "detect_headless_browser", lambda: "/usr/bin/google-chrome")
+    tools = _tools(workdir)
+
+    payload = _payload(
+        _call_tool(tools["office_render"], {"path": "report.docx", "format": "png", "page": " "})
+    )
+
+    assert calls == []
+    assert payload["code"] == "invalid_value"
 
 
 def test_office_help_builds_args_and_returns_text_output(
@@ -945,6 +1436,8 @@ def test_runtime_binds_office_tools_when_officecli_available(
         "office_validate",
         "office_render",
         "office_help",
+        "office_create",
+        "office_edit",
     } <= bound
 
 
@@ -1027,3 +1520,127 @@ def test_runtime_office_view_error_then_retry_succeeds(
     assert second_payload["ok"] is True
     assert second_payload["data"]["data"]["content"] == "合同正文"
     assert [call[1] for call in process.calls] == [120, 120]
+
+
+def _approval_runtime(
+    workdir: Path,
+    fake: ScriptedChatModel,
+    approve: Callable[[ApprovalRequest], ApprovalChoice],
+) -> SessionRuntime:
+    config = Config.model_validate(
+        {
+            "agent": {"approval": "ask"},
+            "memory": {"auto_recall": False, "auto_retain": False},
+        }
+    )
+    session = SessionStore().create(cwd=workdir, workspace_extra_dirs=[], model="m")
+    return SessionRuntime(
+        config=config,
+        session=session,
+        model_name="m",
+        model_factory=lambda name: fake,
+        ask=non_interactive_ask,
+        memory=None,
+        approve=approve,
+    )
+
+
+def test_office_write_tools_trigger_ask_approval(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _patch_officecli_supported(monkeypatch)
+    _docx(workdir)
+    process = _FakeProcess(
+        [
+            _completed('{"success": true, "data": "Created"}'),
+            _completed('{"success": true, "data": {"results": []}}'),
+        ]
+    )
+    monkeypatch.setattr(office_module, "_run_process", process)
+    fake = ScriptedChatModel(
+        script=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "office_create",
+                        "args": {"path": "out.docx"},
+                        "id": "c1",
+                        "type": "tool_call",
+                    }
+                ],
+            ),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "office_edit",
+                        "args": {
+                            "command": "set",
+                            "args": ["report.docx", "/body/p[1]", "--prop", "text=你好"],
+                        },
+                        "id": "c2",
+                        "type": "tool_call",
+                    }
+                ],
+            ),
+            AIMessage(content="完成"),
+        ]
+    )
+    asked: list[ApprovalRequest] = []
+
+    def approve(request: ApprovalRequest) -> ApprovalChoice:
+        asked.append(request)
+        return ApprovalChoice.ALLOW
+
+    runtime = _approval_runtime(workdir, fake, approve)
+
+    events = list(runtime.run_turn("写文档"))
+
+    approvals = [event for event in events if event.type == "approval_required"]
+    assert [event.tool for event in approvals] == ["office_create", "office_edit"]
+    assert [event.risk for event in approvals] == ["write", "write"]
+    assert "路径：out.docx" in (approvals[0].message or "")
+    assert "命令：set" in (approvals[1].message or "")
+    assert "参数：" in (approvals[1].message or "")
+    assert [request.tool for request in asked] == ["office_create", "office_edit"]
+    assert all(request.can_remember for request in asked)
+    ends = [event for event in events if event.type == "tool_call_end"]
+    assert [event.ok for event in ends] == [True, True]
+    assert process.calls[0][0][:2] == ["officecli", "create"]
+    assert process.calls[1][0][:2] == ["officecli", "set"]
+
+
+def test_runtime_readonly_hides_office_write_tools(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _patch_officecli_supported(monkeypatch)
+    fake = ScriptedChatModel(script=[AIMessage(content="回答")])
+    config = Config.model_validate(
+        {
+            "agent": {"approval": "readonly"},
+            "memory": {"auto_recall": False, "auto_retain": False},
+        }
+    )
+    session = SessionStore().create(cwd=workdir, workspace_extra_dirs=[], model="m")
+    runtime = SessionRuntime(
+        config=config,
+        session=session,
+        model_name="m",
+        model_factory=lambda name: fake,
+        ask=non_interactive_ask,
+        memory=None,
+    )
+
+    list(runtime.run_turn("你好"))
+
+    bound = set(fake.bound_tool_names[-1])
+    assert "office_create" not in bound
+    assert "office_edit" not in bound
+    assert {
+        "office_view",
+        "office_query",
+        "office_validate",
+        "office_render",
+        "office_help",
+    } <= bound
