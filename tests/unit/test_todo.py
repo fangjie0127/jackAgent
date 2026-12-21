@@ -33,13 +33,13 @@ def _make_runtime(
 
 
 def test_registry_enables_write_todos_by_default_and_disables_with_todo_group() -> None:
-    registry = ToolRegistry.resolve(Config(), memory_available=True)
+    registry = ToolRegistry.resolve(Config(), memory_available=True, office_available=True)
     assert registry.is_enabled("write_todos") is True
     assert registry.meta("write_todos") is not None
     assert registry.enabled_names("todo") == ["write_todos"]
 
     disabled = Config.model_validate({"tools": {"enabled": ["fs", "shell"]}})
-    disabled_registry = ToolRegistry.resolve(disabled, memory_available=True)
+    disabled_registry = ToolRegistry.resolve(disabled, memory_available=True, office_available=True)
     assert disabled_registry.is_enabled("write_todos") is False
     assert disabled_registry.enabled_names("todo") == []
 

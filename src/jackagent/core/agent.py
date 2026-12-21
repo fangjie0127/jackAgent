@@ -63,6 +63,7 @@ def build_agent(
     ask_user_tool: BaseTool | None,
     memory_tools: Sequence[BaseTool],
     shell_tool: BaseTool | None,
+    office_tools: Sequence[BaseTool],
     *,
     boundary: WorkspaceBoundary,
     registry: ToolRegistry,
@@ -89,6 +90,7 @@ def build_agent(
         tools.insert(0, ask_user_tool)
     if shell_tool is not None:
         tools.append(shell_tool)
+    tools.extend(office_tools)
     interrupt_on = (
         _build_interrupt_on(registry, policy_engine, boundary)
         if policy_engine.policy is ApprovalPolicy.ASK

@@ -14,6 +14,11 @@ def test_catalog_order_and_risks() -> None:
         ("fs", "glob", RiskLevel.READONLY),
         ("fs", "grep", RiskLevel.READONLY),
         ("shell", "run_shell", RiskLevel.EXEC),
+        ("office", "office_view", RiskLevel.READONLY),
+        ("office", "office_query", RiskLevel.READONLY),
+        ("office", "office_validate", RiskLevel.READONLY),
+        ("office", "office_render", RiskLevel.READONLY),
+        ("office", "office_help", RiskLevel.READONLY),
         ("todo", "write_todos", RiskLevel.READONLY),
         ("ask_user", "ask_user", RiskLevel.READONLY),
         ("memory", "hindsight_recall", RiskLevel.READONLY),
@@ -23,13 +28,13 @@ def test_catalog_order_and_risks() -> None:
 
 
 def test_resolve_default_config_enables_all_catalog_tools() -> None:
-    registry = ToolRegistry.resolve(Config(), memory_available=True)
+    registry = ToolRegistry.resolve(Config(), memory_available=True, office_available=True)
     assert registry.enabled_names() == [meta.name for meta in TOOL_CATALOG]
     assert all(entry.enabled for entry in registry.entries())
 
 
 def test_resolve_disables_memory_group_when_memory_unavailable() -> None:
-    registry = ToolRegistry.resolve(Config(), memory_available=False)
+    registry = ToolRegistry.resolve(Config(), memory_available=False, office_available=True)
     assert registry.enabled_names("memory") == []
     assert registry.is_enabled("hindsight_recall") is False
     assert registry.is_enabled("hindsight_retain") is False
@@ -37,9 +42,30 @@ def test_resolve_disables_memory_group_when_memory_unavailable() -> None:
     assert registry.risk("hindsight_retain") == RiskLevel.WRITE
 
 
+def test_resolve_disables_office_group_when_office_unavailable() -> None:
+    registry = ToolRegistry.resolve(Config(), memory_available=True, office_available=False)
+    assert registry.enabled_names("office") == []
+    assert registry.is_enabled("office_view") is False
+    assert registry.is_enabled("office_help") is False
+    assert registry.is_enabled("read_file") is True
+    assert registry.is_enabled("hindsight_recall") is True
+
+
+def test_resolve_enables_office_group_when_office_available() -> None:
+    registry = ToolRegistry.resolve(Config(), memory_available=False, office_available=True)
+    assert registry.enabled_names("office") == [
+        "office_view",
+        "office_query",
+        "office_validate",
+        "office_render",
+        "office_help",
+    ]
+    assert registry.is_enabled("hindsight_recall") is False
+
+
 def test_resolve_respects_disabled_groups_and_keeps_disabled_entries() -> None:
     config = Config.model_validate({"tools": {"enabled": ["ask_user"]}})
-    registry = ToolRegistry.resolve(config, memory_available=True)
+    registry = ToolRegistry.resolve(config, memory_available=True, office_available=True)
     assert registry.enabled_names() == ["ask_user"]
     assert registry.enabled_names("fs") == []
     assert registry.is_enabled("ls") is False
@@ -49,18 +75,25 @@ def test_resolve_respects_disabled_groups_and_keeps_disabled_entries() -> None:
 
 def test_resolve_readonly_policy_hides_write_tool() -> None:
     config = Config.model_validate({"agent": {"approval": "readonly"}})
-    registry = ToolRegistry.resolve(config, memory_available=True)
+    registry = ToolRegistry.resolve(config, memory_available=True, office_available=True)
     assert registry.is_enabled("hindsight_retain") is False
     assert registry.is_enabled("hindsight_recall") is True
     assert registry.enabled_names("memory") == ["hindsight_recall", "hindsight_reflect"]
     assert "hindsight_retain" not in registry.enabled_names()
     assert registry.enabled_names("fs") == ["ls", "read_file", "glob", "grep"]
+    assert registry.enabled_names("office") == [
+        "office_view",
+        "office_query",
+        "office_validate",
+        "office_render",
+        "office_help",
+    ]
     for name in ("write_file", "edit_file", "delete", "run_shell"):
         assert registry.is_enabled(name) is False
 
 
 def test_enabled_names_filters_by_group() -> None:
-    registry = ToolRegistry.resolve(Config(), memory_available=True)
+    registry = ToolRegistry.resolve(Config(), memory_available=True, office_available=True)
     assert registry.enabled_names("fs") == [
         "ls",
         "read_file",
@@ -75,7 +108,7 @@ def test_enabled_names_filters_by_group() -> None:
 
 
 def test_unknown_tool_defaults_to_readonly_and_disabled() -> None:
-    registry = ToolRegistry.resolve(Config(), memory_available=True)
+    registry = ToolRegistry.resolve(Config(), memory_available=True, office_available=True)
     assert registry.meta("unknown") is None
     assert registry.risk("unknown") == RiskLevel.READONLY
     assert registry.is_enabled("unknown") is False

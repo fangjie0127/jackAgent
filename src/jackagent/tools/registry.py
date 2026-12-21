@@ -37,6 +37,16 @@ TOOL_CATALOG: tuple[ToolMeta, ...] = (
     ToolMeta("glob", "fs", RiskLevel.READONLY, "按模式查找工作区文件"),
     ToolMeta("grep", "fs", RiskLevel.READONLY, "在工作区文件中搜索文本"),
     ToolMeta("run_shell", "shell", RiskLevel.EXEC, "在工作区执行 shell 命令"),
+    ToolMeta("office_view", "office", RiskLevel.READONLY, "读取 Office 文档或 PDF 内容"),
+    ToolMeta("office_query", "office", RiskLevel.READONLY, "按路径或选择器精确查询 Office 文档"),
+    ToolMeta("office_validate", "office", RiskLevel.READONLY, "校验 Office 文档合法性"),
+    ToolMeta(
+        "office_render",
+        "office",
+        RiskLevel.READONLY,
+        "将 Office 文档渲染为 HTML 并写入会话临时目录",
+    ),
+    ToolMeta("office_help", "office", RiskLevel.READONLY, "查询 OfficeCLI 命令用法与参数说明"),
     ToolMeta("write_todos", "todo", RiskLevel.READONLY, "维护任务清单并展示进度"),
     ToolMeta("ask_user", "ask_user", RiskLevel.READONLY, "向用户提出澄清问题"),
     ToolMeta("hindsight_recall", "memory", RiskLevel.READONLY, "检索长期记忆"),
@@ -51,7 +61,13 @@ class ToolRegistry:
         self._by_name = {entry.meta.name: entry for entry in self._entries}
 
     @classmethod
-    def resolve(cls, config: Config, *, memory_available: bool) -> ToolRegistry:
+    def resolve(
+        cls,
+        config: Config,
+        *,
+        memory_available: bool,
+        office_available: bool,
+    ) -> ToolRegistry:
         enabled_groups = set(config.tools.enabled)
         readonly_only = config.agent.approval == "readonly"
         entries: list[ToolEntry] = []
@@ -60,6 +76,7 @@ class ToolRegistry:
                 meta.group in enabled_groups
                 and (not readonly_only or meta.risk == RiskLevel.READONLY)
                 and (meta.group != "memory" or memory_available)
+                and (meta.group != "office" or office_available)
             )
             entries.append(ToolEntry(meta=meta, enabled=enabled))
         return cls(entries)

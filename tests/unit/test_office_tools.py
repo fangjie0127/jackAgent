@@ -1,0 +1,992 @@
+from __future__ import annotations
+
+import json
+import subprocess
+from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
+import pytest
+from langchain_core.messages import AIMessage, ToolMessage
+from langchain_core.tools import BaseTool
+
+from jackagent.config import Config
+from jackagent.core.runner import SessionRuntime
+from jackagent.core.session import SessionStore, session_tmp_dir
+from jackagent.security.paths import WorkspaceBoundary
+from jackagent.tools import office as office_module
+from jackagent.tools.ask_user import non_interactive_ask
+from jackagent.tools.office import (
+    OfficeCliInfo,
+    OfficeSettings,
+    create_office_tools,
+    parse_version,
+)
+from tests.unit.fakes import ScriptedChatModel
+
+SESSION_ID = "20260101-000000-abcdef"
+REAL_DETECT_OFFICECLI = office_module.detect_officecli
+
+
+def _completed(
+    stdout: str = "",
+    stderr: str = "",
+    returncode: int = 0,
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.CompletedProcess(
+        args=["officecli"],
+        returncode=returncode,
+        stdout=stdout,
+        stderr=stderr,
+    )
+
+
+class _FakeProcess:
+    def __init__(self, responses: Sequence[subprocess.CompletedProcess[str] | Exception]) -> None:
+        self._responses = list(responses)
+        self.calls: list[tuple[list[str], int]] = []
+
+    def __call__(self, args: list[str], timeout: int) -> subprocess.CompletedProcess[str]:
+        self.calls.append((list(args), timeout))
+        response = self._responses.pop(0)
+        if isinstance(response, Exception):
+            raise response
+        return response
+
+
+def _tools(workdir: Path, *, view_max_rows: int = 500) -> dict[str, BaseTool]:
+    boundary = WorkspaceBoundary.from_paths(
+        workdir,
+        readonly_dirs=(session_tmp_dir(SESSION_ID),),
+    )
+    settings = OfficeSettings(
+        boundary=boundary,
+        session_id=SESSION_ID,
+        view_max_rows=view_max_rows,
+    )
+    return {tool.name: tool for tool in create_office_tools(settings)}
+
+
+def _call_tool(
+    tool: BaseTool,
+    args: dict[str, Any],
+    call_id: str = "call_1",
+) -> ToolMessage:
+    result = tool.invoke(
+        {
+            "name": tool.name,
+            "args": args,
+            "id": call_id,
+            "type": "tool_call",
+        }
+    )
+    assert isinstance(result, ToolMessage)
+    return result
+
+
+def _payload(message: ToolMessage) -> dict[str, Any]:
+    parsed: Any = json.loads(str(message.content))
+    assert isinstance(parsed, dict)
+    return parsed
+
+
+def _patch_officecli_supported(monkeypatch: pytest.MonkeyPatch) -> None:
+    info = OfficeCliInfo(path="/usr/bin/officecli", version="1.0.137", supported=True)
+    monkeypatch.setattr(office_module, "detect_officecli", lambda: info)
+
+
+def _docx(workdir: Path, name: str = "report.docx") -> Path:
+    path = workdir / name
+    path.write_text("placeholder", encoding="utf-8")
+    return path
+
+
+def _build_pdf(
+    page_lines: Sequence[Sequence[str]],
+    metadata: Mapping[str, str] | None = None,
+) -> bytes:
+    objects: list[bytes] = []
+    page_count = len(page_lines)
+    font_id = 3 + page_count * 2
+    info_id = font_id + 1
+    kids = " ".join(f"{3 + index * 2} 0 R" for index in range(page_count))
+    objects.append(b"<< /Type /Catalog /Pages 2 0 R >>")
+    objects.append(f"<< /Type /Pages /Kids [{kids}] /Count {page_count} >>".encode())
+    for index, lines in enumerate(page_lines):
+        page_id = 3 + index * 2
+        content_id = page_id + 1
+        objects.append(
+            f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] "
+            f"/Contents {content_id} 0 R "
+            f"/Resources << /Font << /F1 {font_id} 0 R >> >> >>".encode()
+        )
+        operations = " ".join(f"({line}) Tj T*" for line in lines)
+        stream = f"BT /F1 12 Tf 10 180 Td 14 TL {operations} ET".encode()
+        objects.append(f"<< /Length {len(stream)} >>\nstream\n".encode() + stream + b"\nendstream")
+    objects.append(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+    trailer_info = ""
+    if metadata is not None:
+        entries = " ".join(f"/{key} ({value})" for key, value in metadata.items())
+        objects.append(f"<< {entries} >>".encode())
+        trailer_info = f" /Info {info_id} 0 R"
+    out = bytearray(b"%PDF-1.4\n")
+    offsets: list[int] = []
+    for number, body in enumerate(objects, start=1):
+        offsets.append(len(out))
+        out.extend(f"{number} 0 obj\n".encode())
+        out.extend(body)
+        out.extend(b"\nendobj\n")
+    xref_offset = len(out)
+    out.extend(f"xref\n0 {len(objects) + 1}\n".encode())
+    out.extend(b"0000000000 65535 f \n")
+    for offset in offsets:
+        out.extend(f"{offset:010d} 00000 n \n".encode())
+    out.extend(
+        f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R{trailer_info} >>\n"
+        f"startxref\n{xref_offset}\n%%EOF\n".encode()
+    )
+    return bytes(out)
+
+
+def _runtime(workdir: Path, fake: ScriptedChatModel) -> SessionRuntime:
+    config = Config.model_validate(
+        {
+            "agent": {"approval": "auto"},
+            "memory": {"auto_recall": False, "auto_retain": False},
+        }
+    )
+    session = SessionStore().create(cwd=workdir, workspace_extra_dirs=[], model="m")
+    return SessionRuntime(
+        config=config,
+        session=session,
+        model_name="m",
+        model_factory=lambda name: fake,
+        ask=non_interactive_ask,
+        memory=None,
+    )
+
+
+def test_office_view_docx_builds_args_and_returns_success(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = _docx(workdir)
+    process = _FakeProcess([_completed('{"success": true, "data": {"content": "正文"}}')])
+    monkeypatch.setattr(office_module, "_run_process", process)
+    tools = _tools(workdir)
+
+    message = _call_tool(tools["office_view"], {"path": "report.docx", "mode": "text"})
+
+    assert process.calls == [
+        (
+            [
+                "officecli",
+                "view",
+                str(source.resolve()),
+                "text",
+                "--max-lines",
+                "500",
+                "--json",
+            ],
+            120,
+        )
+    ]
+    assert message.name == "office_view"
+    assert message.tool_call_id == "call_1"
+    assert message.status == "success"
+    assert _payload(message) == {
+        "ok": True,
+        "data": {"success": True, "data": {"content": "正文"}},
+    }
+
+
+def test_office_view_outline_and_page_flags(workdir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    source = _docx(workdir)
+    process = _FakeProcess([_completed('{"success": true}'), _completed('{"success": true}')])
+    monkeypatch.setattr(office_module, "_run_process", process)
+    tools = _tools(workdir)
+
+    _call_tool(tools["office_view"], {"path": "report.docx", "mode": "outline"})
+    _call_tool(tools["office_view"], {"path": "report.docx", "mode": "text", "page": "2"})
+
+    assert process.calls[0][0] == [
+        "officecli",
+        "view",
+        str(source.resolve()),
+        "outline",
+        "--json",
+    ]
+    assert process.calls[1][0] == [
+        "officecli",
+        "view",
+        str(source.resolve()),
+        "text",
+        "--page",
+        "2",
+        "--max-lines",
+        "500",
+        "--json",
+    ]
+
+
+def test_office_view_json_error_envelope_returns_structured_error(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _docx(workdir)
+    envelope = {
+        "success": False,
+        "error": {
+            "error": "无法打开文件",
+            "code": "invalid_document",
+            "suggestion": "先运行 office_validate",
+        },
+        "warnings": ["兼容模式"],
+    }
+    process = _FakeProcess(
+        [_completed(json.dumps(envelope, ensure_ascii=False), "detail: broken xml", 1)]
+    )
+    monkeypatch.setattr(office_module, "_run_process", process)
+    tools = _tools(workdir)
+
+    message = _call_tool(tools["office_view"], {"path": "report.docx", "mode": "text"})
+
+    assert message.status == "error"
+    assert _payload(message) == {
+        "ok": False,
+        "error": "无法打开文件",
+        "code": "invalid_document",
+        "suggestion": "先运行 office_validate",
+        "exit_code": 1,
+        "stderr_summary": "detail: broken xml",
+        "warnings": ["兼容模式"],
+    }
+
+
+def test_office_view_json_error_string_envelope_uses_defaults(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _docx(workdir)
+    process = _FakeProcess([_completed('{"success": false, "error": "内部错误"}', "", 2)])
+    monkeypatch.setattr(office_module, "_run_process", process)
+    tools = _tools(workdir)
+
+    payload = _payload(_call_tool(tools["office_view"], {"path": "report.docx", "mode": "text"}))
+
+    assert payload["ok"] is False
+    assert payload["error"] == "内部错误"
+    assert payload["suggestion"] == "检查文件路径与格式，或调用 office_help 查看命令用法。"
+    assert payload["exit_code"] == 2
+    assert "code" not in payload
+    assert "stderr_summary" not in payload
+
+
+def test_office_view_non_json_failure_returns_stderr_summary(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _docx(workdir)
+    process = _FakeProcess([_completed("some text", "fatal: broken file", 2)])
+    monkeypatch.setattr(office_module, "_run_process", process)
+    tools = _tools(workdir)
+
+    payload = _payload(_call_tool(tools["office_view"], {"path": "report.docx", "mode": "text"}))
+
+    assert payload["ok"] is False
+    assert payload["error"] == "officecli 调用失败"
+    assert payload["code"] == "officecli_failed"
+    assert payload["suggestion"] == "检查文件路径与格式，或调用 office_help 查看命令用法。"
+    assert payload["exit_code"] == 2
+    assert payload["stderr_summary"] == "fatal: broken file"
+
+
+def test_office_view_non_json_failure_falls_back_to_stdout_tail(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _docx(workdir)
+    process = _FakeProcess([_completed("stdout failure detail", "", 1)])
+    monkeypatch.setattr(office_module, "_run_process", process)
+    tools = _tools(workdir)
+
+    payload = _payload(_call_tool(tools["office_view"], {"path": "report.docx", "mode": "text"}))
+
+    assert payload["stderr_summary"] == "stdout failure detail"
+
+
+def test_office_view_non_json_success_returns_output(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _docx(workdir)
+    process = _FakeProcess([_completed("plain output")])
+    monkeypatch.setattr(office_module, "_run_process", process)
+    tools = _tools(workdir)
+
+    message = _call_tool(tools["office_view"], {"path": "report.docx", "mode": "text"})
+
+    assert message.status == "success"
+    assert _payload(message) == {"ok": True, "data": {"output": "plain output"}}
+
+
+def test_office_view_timeout_returns_structured_error(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _docx(workdir)
+    process = _FakeProcess([subprocess.TimeoutExpired(cmd="officecli", timeout=120)])
+    monkeypatch.setattr(office_module, "_run_process", process)
+    tools = _tools(workdir)
+
+    message = _call_tool(tools["office_view"], {"path": "report.docx", "mode": "text"})
+
+    assert message.status == "error"
+    payload = _payload(message)
+    assert payload["ok"] is False
+    assert payload["error"] == "officecli 执行超时"
+    assert payload["code"] == "timeout"
+    assert payload["suggestion"] == "检查文件是否过大或损坏，或缩小查询范围"
+
+
+def test_office_view_missing_binary_returns_structured_error(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _docx(workdir)
+    process = _FakeProcess([FileNotFoundError("officecli")])
+    monkeypatch.setattr(office_module, "_run_process", process)
+    tools = _tools(workdir)
+
+    message = _call_tool(tools["office_view"], {"path": "report.docx", "mode": "text"})
+
+    assert message.status == "error"
+    payload = _payload(message)
+    assert payload["ok"] is False
+    assert payload["error"] == "officecli 不可用"
+    assert payload["code"] == "officecli_missing"
+    assert "PATH" in payload["suggestion"]
+
+
+def test_office_view_rejects_path_outside_workspace_without_subprocess(
+    tmp_path: Path, workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    outside = tmp_path / "secret.docx"
+    outside.write_text("secret", encoding="utf-8")
+    process = _FakeProcess([])
+    monkeypatch.setattr(office_module, "_run_process", process)
+    tools = _tools(workdir)
+
+    message = _call_tool(tools["office_view"], {"path": str(outside), "mode": "text"})
+
+    assert process.calls == []
+    assert message.status == "error"
+    payload = _payload(message)
+    assert payload["ok"] is False
+    assert payload["error"] == "工具调用被拒绝"
+    assert payload["code"] == "path_outside_workspace"
+    assert "路径越界" in payload["reason"]
+    assert str(workdir.resolve()) in payload["allowed_dirs"]
+    assert payload["suggestion"] == "只能读取工作区允许目录内的文件"
+
+
+def test_office_view_missing_file_returns_error(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    process = _FakeProcess([])
+    monkeypatch.setattr(office_module, "_run_process", process)
+    tools = _tools(workdir)
+
+    payload = _payload(_call_tool(tools["office_view"], {"path": "missing.docx", "mode": "text"}))
+
+    assert process.calls == []
+    assert payload["code"] == "file_not_found"
+    assert "missing.docx" in payload["suggestion"]
+
+
+def test_office_view_empty_path_returns_invalid_value(workdir: Path) -> None:
+    tools = _tools(workdir)
+
+    payload = _payload(_call_tool(tools["office_view"], {"path": "  ", "mode": "text"}))
+
+    assert payload["code"] == "invalid_value"
+
+
+def test_office_view_invalid_mode_returns_error(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _docx(workdir)
+    process = _FakeProcess([])
+    monkeypatch.setattr(office_module, "_run_process", process)
+    tools = _tools(workdir)
+
+    payload = _payload(_call_tool(tools["office_view"], {"path": "report.docx", "mode": "bogus"}))
+
+    assert process.calls == []
+    assert payload["code"] == "invalid_value"
+    assert "outline" in payload["suggestion"]
+
+
+def test_office_view_unsupported_extension_returns_error(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (workdir / "notes.txt").write_text("text", encoding="utf-8")
+    process = _FakeProcess([])
+    monkeypatch.setattr(office_module, "_run_process", process)
+    tools = _tools(workdir)
+
+    payload = _payload(_call_tool(tools["office_view"], {"path": "notes.txt", "mode": "text"}))
+
+    assert process.calls == []
+    assert payload["code"] == "unsupported_type"
+    assert payload["suggestion"] == "支持 docx、xlsx、pptx 与 pdf 文件"
+
+
+def test_office_query_get_and_query_build_expected_args(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = _docx(workdir)
+    process = _FakeProcess([_completed('{"success": true}'), _completed('{"success": true}')])
+    monkeypatch.setattr(office_module, "_run_process", process)
+    tools = _tools(workdir)
+
+    _call_tool(
+        tools["office_query"],
+        {"path": "report.docx", "selector": "/body/tbl[1]", "depth": 2},
+    )
+    _call_tool(
+        tools["office_query"],
+        {"path": "report.docx", "selector": "table", "find": True},
+    )
+
+    assert process.calls[0][0] == [
+        "officecli",
+        "get",
+        str(source.resolve()),
+        "/body/tbl[1]",
+        "--depth",
+        "2",
+        "--json",
+    ]
+    assert process.calls[1][0] == [
+        "officecli",
+        "query",
+        str(source.resolve()),
+        "table",
+        "--find",
+        "--json",
+    ]
+
+
+def test_office_query_rejects_invalid_depth_and_empty_selector(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _docx(workdir)
+    process = _FakeProcess([])
+    monkeypatch.setattr(office_module, "_run_process", process)
+    tools = _tools(workdir)
+
+    bad_depth = _payload(
+        _call_tool(
+            tools["office_query"],
+            {"path": "report.docx", "selector": "/body", "depth": 0},
+        )
+    )
+    empty_selector = _payload(
+        _call_tool(tools["office_query"], {"path": "report.docx", "selector": " "})
+    )
+
+    assert process.calls == []
+    assert bad_depth["code"] == "invalid_value"
+    assert empty_selector["code"] == "invalid_value"
+
+
+def test_office_query_and_validate_reject_pdf(workdir: Path) -> None:
+    (workdir / "doc.pdf").write_bytes(_build_pdf([["Page one"]]))
+    tools = _tools(workdir)
+
+    query_payload = _payload(
+        _call_tool(tools["office_query"], {"path": "doc.pdf", "selector": "/body"})
+    )
+    validate_payload = _payload(_call_tool(tools["office_validate"], {"path": "doc.pdf"}))
+
+    for payload in (query_payload, validate_payload):
+        assert payload["code"] == "unsupported_type"
+        assert payload["suggestion"] == "PDF 仅支持通过 office_view 读取（mode=text 或 stats）"
+
+
+def test_office_validate_builds_expected_args(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = _docx(workdir)
+    process = _FakeProcess([_completed('{"success": true, "data": {"issues": []}}')])
+    monkeypatch.setattr(office_module, "_run_process", process)
+    tools = _tools(workdir)
+
+    message = _call_tool(tools["office_validate"], {"path": "report.docx"})
+
+    assert process.calls[0][0] == [
+        "officecli",
+        "validate",
+        str(source.resolve()),
+        "--json",
+    ]
+    assert message.status == "success"
+    assert _payload(message)["ok"] is True
+
+
+def _render_process(
+    calls: list[list[str]],
+    *,
+    create: bool = True,
+) -> Callable[[list[str], int], subprocess.CompletedProcess[str]]:
+    def run(args: list[str], timeout: int) -> subprocess.CompletedProcess[str]:
+        calls.append(list(args))
+        if create:
+            out_path = Path(args[args.index("-o") + 1])
+            out_path.write_text("<html></html>", encoding="utf-8")
+        return _completed('{"success": true}')
+
+    return run
+
+
+def test_office_render_writes_html_to_session_tmp_dir(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = _docx(workdir)
+    calls: list[list[str]] = []
+    monkeypatch.setattr(office_module, "_run_process", _render_process(calls))
+    tools = _tools(workdir)
+
+    message = _call_tool(tools["office_render"], {"path": "report.docx"})
+
+    expected = session_tmp_dir(SESSION_ID) / "render" / "report.html"
+    assert message.status == "success"
+    payload = _payload(message)
+    assert payload["ok"] is True
+    assert payload["format"] == "html"
+    assert payload["output_path"] == str(expected.resolve())
+    assert expected.is_file()
+    assert not (workdir / "report.html").exists()
+    assert calls[0] == [
+        "officecli",
+        "view",
+        str(source.resolve()),
+        "html",
+        "-o",
+        str(expected.resolve()),
+        "--json",
+    ]
+
+
+def test_office_render_appends_html_suffix_for_custom_output(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _docx(workdir)
+    calls: list[list[str]] = []
+    monkeypatch.setattr(office_module, "_run_process", _render_process(calls))
+    tools = _tools(workdir)
+
+    payload = _payload(
+        _call_tool(tools["office_render"], {"path": "report.docx", "output": "preview"})
+    )
+
+    expected = session_tmp_dir(SESSION_ID) / "render" / "preview.html"
+    assert payload["output_path"] == str(expected.resolve())
+    assert expected.is_file()
+
+
+@pytest.mark.parametrize(
+    "output",
+    ["../evil.html", "sub/evil.html", "sub\\evil.html", "..", ".", "bad\x00.html", " "],
+)
+def test_office_render_rejects_output_with_path_or_invalid_name(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch, output: str
+) -> None:
+    _docx(workdir)
+    calls: list[list[str]] = []
+    monkeypatch.setattr(office_module, "_run_process", _render_process(calls))
+    tools = _tools(workdir)
+
+    payload = _payload(
+        _call_tool(tools["office_render"], {"path": "report.docx", "output": output})
+    )
+
+    assert calls == []
+    assert payload["code"] == "invalid_value"
+    assert (
+        payload["suggestion"]
+        == "output 只能是文件名，不能包含路径分隔符；渲染产物固定写入会话临时目录"
+    )
+
+
+def test_office_render_rejects_unsupported_format(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _docx(workdir)
+    calls: list[list[str]] = []
+    monkeypatch.setattr(office_module, "_run_process", _render_process(calls))
+    tools = _tools(workdir)
+
+    payload = _payload(_call_tool(tools["office_render"], {"path": "report.docx", "format": "png"}))
+
+    assert calls == []
+    assert payload["code"] == "invalid_value"
+    assert payload["suggestion"] == "当前仅支持 html 格式"
+
+
+def test_office_render_missing_output_file_returns_render_failed(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _docx(workdir)
+    calls: list[list[str]] = []
+    monkeypatch.setattr(office_module, "_run_process", _render_process(calls, create=False))
+    tools = _tools(workdir)
+
+    payload = _payload(_call_tool(tools["office_render"], {"path": "report.docx"}))
+
+    assert payload["code"] == "render_failed"
+    assert "office_validate" in payload["suggestion"]
+
+
+def test_office_help_builds_args_and_returns_text_output(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    process = _FakeProcess(
+        [
+            _completed("Usage: officecli help"),
+            _completed('{"success": true, "data": {"usage": "view docx paragraph"}}'),
+        ]
+    )
+    monkeypatch.setattr(office_module, "_run_process", process)
+    tools = _tools(workdir)
+
+    first = _call_tool(tools["office_help"], {})
+    second = _call_tool(
+        tools["office_help"],
+        {"format": " docx ", "verb": "view", "type": "paragraph"},
+    )
+
+    assert process.calls[0][0] == ["officecli", "help", "--json"]
+    assert _payload(first) == {"ok": True, "data": {"output": "Usage: officecli help"}}
+    assert process.calls[1][0] == [
+        "officecli",
+        "help",
+        "docx",
+        "view",
+        "paragraph",
+        "--json",
+    ]
+    assert _payload(second)["ok"] is True
+
+
+def test_office_help_rejects_invalid_combinations(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    process = _FakeProcess([])
+    monkeypatch.setattr(office_module, "_run_process", process)
+    tools = _tools(workdir)
+
+    type_without_verb = _payload(
+        _call_tool(tools["office_help"], {"format": "docx", "type": "paragraph"})
+    )
+    verb_without_format = _payload(_call_tool(tools["office_help"], {"verb": "view"}))
+    empty_format = _payload(_call_tool(tools["office_help"], {"format": ""}))
+
+    assert process.calls == []
+    for payload in (type_without_verb, verb_without_format, empty_format):
+        assert payload["code"] == "invalid_value"
+
+
+def test_office_view_pdf_reads_all_pages(workdir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pdf_path = workdir / "doc.pdf"
+    pdf_path.write_bytes(_build_pdf([["Hello page one"], ["Hello page two"]]))
+    process = _FakeProcess([])
+    monkeypatch.setattr(office_module, "_run_process", process)
+    tools = _tools(workdir)
+
+    message = _call_tool(tools["office_view"], {"path": "doc.pdf", "mode": "text"})
+
+    assert process.calls == []
+    assert message.status == "success"
+    payload = _payload(message)
+    assert payload["ok"] is True
+    data = payload["data"]
+    assert data["page_count"] == 2
+    assert data["pages"] == [
+        {"page": 1, "text": "Hello page one", "truncated": False},
+        {"page": 2, "text": "Hello page two", "truncated": False},
+    ]
+
+
+def test_office_view_pdf_page_selection(workdir: Path) -> None:
+    (workdir / "doc.pdf").write_bytes(_build_pdf([["Page one"], ["Page two"]]))
+    tools = _tools(workdir)
+
+    single = _payload(
+        _call_tool(tools["office_view"], {"path": "doc.pdf", "mode": "text", "page": "1"})
+    )
+    ranged = _payload(
+        _call_tool(tools["office_view"], {"path": "doc.pdf", "mode": "text", "page": "1-2"})
+    )
+
+    assert [page["page"] for page in single["data"]["pages"]] == [1]
+    assert single["data"]["pages"][0]["text"] == "Page one"
+    assert [page["page"] for page in ranged["data"]["pages"]] == [1, 2]
+
+
+def test_office_view_pdf_stats_returns_page_count_and_metadata(workdir: Path) -> None:
+    (workdir / "doc.pdf").write_bytes(
+        _build_pdf([["Page one"], ["Page two"]], metadata={"Title": "Test Doc"})
+    )
+    tools = _tools(workdir)
+
+    payload = _payload(_call_tool(tools["office_view"], {"path": "doc.pdf", "mode": "stats"}))
+
+    assert payload["ok"] is True
+    assert payload["data"]["page_count"] == 2
+    assert payload["data"]["metadata"]["/Title"] == "Test Doc"
+    assert all(
+        isinstance(key, str) and isinstance(value, str)
+        for key, value in payload["data"]["metadata"].items()
+    )
+
+
+def test_office_view_pdf_truncates_lines_over_max_rows(workdir: Path) -> None:
+    (workdir / "doc.pdf").write_bytes(_build_pdf([["Line one", "Line two", "Line three"]]))
+    tools = _tools(workdir, view_max_rows=2)
+
+    payload = _payload(_call_tool(tools["office_view"], {"path": "doc.pdf", "mode": "text"}))
+
+    page = payload["data"]["pages"][0]
+    assert page["truncated"] is True
+    assert page["text"] == "Line one\nLine two\n...（本页超过 2 行，已截断）..."
+    assert "Line three" not in page["text"]
+
+
+@pytest.mark.parametrize("page", ["3", "0", "2-1", "abc", "1-3", ""])
+def test_office_view_pdf_invalid_page_selection(workdir: Path, page: str) -> None:
+    (workdir / "doc.pdf").write_bytes(_build_pdf([["Page one"], ["Page two"]]))
+    tools = _tools(workdir)
+
+    payload = _payload(
+        _call_tool(tools["office_view"], {"path": "doc.pdf", "mode": "text", "page": page})
+    )
+
+    assert payload["code"] == "invalid_value"
+    assert "1-2" in payload["suggestion"]
+
+
+def test_office_view_pdf_invalid_file_returns_invalid_pdf(workdir: Path) -> None:
+    (workdir / "broken.pdf").write_bytes(b"not a pdf")
+    tools = _tools(workdir)
+
+    payload = _payload(_call_tool(tools["office_view"], {"path": "broken.pdf", "mode": "text"}))
+
+    assert payload["code"] == "invalid_pdf"
+    assert payload["reason"]
+    assert payload["suggestion"] == "确认文件是有效的 PDF 文件"
+
+
+def test_office_view_pdf_unsupported_mode_returns_error(workdir: Path) -> None:
+    (workdir / "doc.pdf").write_bytes(_build_pdf([["Page one"]]))
+    tools = _tools(workdir)
+
+    payload = _payload(_call_tool(tools["office_view"], {"path": "doc.pdf", "mode": "outline"}))
+
+    assert payload["code"] == "invalid_value"
+    assert payload["suggestion"] == "PDF 支持 text 或 stats 模式"
+
+
+def test_office_view_pdf_zero_pages_returns_error(workdir: Path) -> None:
+    (workdir / "empty.pdf").write_bytes(_build_pdf([]))
+    tools = _tools(workdir)
+
+    payload = _payload(_call_tool(tools["office_view"], {"path": "empty.pdf", "mode": "text"}))
+
+    assert payload["code"] == "invalid_value"
+
+
+def test_parse_version_extracts_first_semver() -> None:
+    assert parse_version("officecli 1.0.137") == (1, 0, 137)
+    assert parse_version("v2.3.4-beta") == (2, 3, 4)
+    assert parse_version("no version here") is None
+    assert parse_version("1.2") is None
+
+
+def test_detect_officecli_returns_none_when_binary_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(office_module, "_officecli_path", lambda: None)
+
+    assert REAL_DETECT_OFFICECLI() is None
+
+
+def test_detect_officecli_reports_supported_version(monkeypatch: pytest.MonkeyPatch) -> None:
+    process = _FakeProcess([_completed("officecli 1.0.137\n")])
+    monkeypatch.setattr(office_module, "_officecli_path", lambda: "/usr/bin/officecli")
+    monkeypatch.setattr(office_module, "_run_process", process)
+
+    info = REAL_DETECT_OFFICECLI()
+
+    assert info == OfficeCliInfo(path="/usr/bin/officecli", version="1.0.137", supported=True)
+    assert process.calls == [(["/usr/bin/officecli", "--version"], 10)]
+
+
+def test_detect_officecli_reports_old_version(monkeypatch: pytest.MonkeyPatch) -> None:
+    process = _FakeProcess([_completed("officecli 1.0.136\n")])
+    monkeypatch.setattr(office_module, "_officecli_path", lambda: "/usr/bin/officecli")
+    monkeypatch.setattr(office_module, "_run_process", process)
+
+    info = REAL_DETECT_OFFICECLI()
+
+    assert info == OfficeCliInfo(path="/usr/bin/officecli", version="1.0.136", supported=False)
+
+
+def test_detect_officecli_handles_unparsable_or_failing_version(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(office_module, "_officecli_path", lambda: "/usr/bin/officecli")
+    monkeypatch.setattr(
+        office_module,
+        "_run_process",
+        _FakeProcess([_completed("dev build")]),
+    )
+    unparsable = REAL_DETECT_OFFICECLI()
+    monkeypatch.setattr(
+        office_module,
+        "_run_process",
+        _FakeProcess([_completed("1.0.200", "", 1)]),
+    )
+    failing = REAL_DETECT_OFFICECLI()
+
+    assert unparsable == OfficeCliInfo(path="/usr/bin/officecli", version=None, supported=False)
+    assert failing == OfficeCliInfo(path="/usr/bin/officecli", version=None, supported=False)
+
+
+def test_detect_officecli_handles_process_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(office_module, "_officecli_path", lambda: "/usr/bin/officecli")
+    monkeypatch.setattr(
+        office_module,
+        "_run_process",
+        _FakeProcess([FileNotFoundError("officecli")]),
+    )
+
+    assert REAL_DETECT_OFFICECLI() == OfficeCliInfo(
+        path="/usr/bin/officecli",
+        version=None,
+        supported=False,
+    )
+
+
+def test_office_tools_available_requires_supported_version(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        office_module,
+        "detect_officecli",
+        lambda: OfficeCliInfo(path="/x", version="1.0.137", supported=True),
+    )
+    assert office_module.office_tools_available() is True
+
+    monkeypatch.setattr(
+        office_module,
+        "detect_officecli",
+        lambda: OfficeCliInfo(path="/x", version="1.0.100", supported=False),
+    )
+    assert office_module.office_tools_available() is False
+
+    monkeypatch.setattr(office_module, "detect_officecli", lambda: None)
+    assert office_module.office_tools_available() is False
+
+
+def test_runtime_binds_office_tools_when_officecli_available(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _patch_officecli_supported(monkeypatch)
+    fake = ScriptedChatModel(script=[AIMessage(content="回答")])
+    runtime = _runtime(workdir, fake)
+
+    list(runtime.run_turn("你好"))
+
+    bound = set(fake.bound_tool_names[-1])
+    assert {
+        "office_view",
+        "office_query",
+        "office_validate",
+        "office_render",
+        "office_help",
+    } <= bound
+
+
+def test_runtime_omits_office_tools_when_officecli_missing(workdir: Path) -> None:
+    fake = ScriptedChatModel(script=[AIMessage(content="回答")])
+    runtime = _runtime(workdir, fake)
+
+    list(runtime.run_turn("你好"))
+
+    bound = set(fake.bound_tool_names[-1])
+    assert not any(name.startswith("office_") for name in bound)
+    assert "read_file" in bound
+
+
+def test_runtime_office_view_error_then_retry_succeeds(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _patch_officecli_supported(monkeypatch)
+    _docx(workdir)
+    error_envelope = {
+        "success": False,
+        "error": {
+            "error": "文件损坏",
+            "code": "invalid_document",
+            "suggestion": "先运行 office_validate",
+        },
+    }
+    process = _FakeProcess(
+        [
+            _completed(json.dumps(error_envelope, ensure_ascii=False), "detail: broken xml", 1),
+            _completed('{"success": true, "data": {"content": "合同正文"}}'),
+        ]
+    )
+    monkeypatch.setattr(office_module, "_run_process", process)
+    fake = ScriptedChatModel(
+        script=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "office_view",
+                        "args": {"path": "report.docx", "mode": "text"},
+                        "id": "call_1",
+                        "type": "tool_call",
+                    }
+                ],
+            ),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "office_view",
+                        "args": {"path": "report.docx", "mode": "text"},
+                        "id": "call_2",
+                        "type": "tool_call",
+                    }
+                ],
+            ),
+            AIMessage(content="读取完成"),
+        ]
+    )
+    runtime = _runtime(workdir, fake)
+
+    events = list(runtime.run_turn("读取合同"))
+
+    ends = [event for event in events if event.type == "tool_call_end"]
+    assert len(ends) == 2
+    first = ends[0]
+    assert first.ok is False
+    first_payload = json.loads(first.text or "")
+    assert first_payload["ok"] is False
+    assert first_payload["error"] == "文件损坏"
+    assert first_payload["code"] == "invalid_document"
+    assert first_payload["suggestion"] == "先运行 office_validate"
+    assert first_payload["exit_code"] == 1
+    assert first_payload["stderr_summary"] == "detail: broken xml"
+    second = ends[1]
+    assert second.ok is True
+    second_payload = json.loads(second.text or "")
+    assert second_payload["ok"] is True
+    assert second_payload["data"]["data"]["content"] == "合同正文"
+    assert [call[1] for call in process.calls] == [120, 120]

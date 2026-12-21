@@ -17,6 +17,7 @@ dependencies = [
     "rich",
     "prompt_toolkit",
     "pydantic",
+    "pypdf>=7.4.2",
 ]
 
 [project.optional-dependencies]

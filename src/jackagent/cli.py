@@ -53,6 +53,7 @@ from jackagent.core.session import (
 from jackagent.core.skills import Mode
 from jackagent.security.policy import ApprovalCallback, ApprovalError, ApprovalPolicy
 from jackagent.security.redact import redact_mapping
+from jackagent.tools import office as office_tools
 from jackagent.tools.ask_user import non_interactive_ask
 from jackagent.tools.registry import ToolRegistry
 from jackagent.ui.approval import make_approval_callback
@@ -325,7 +326,11 @@ def _run_one_shot(runtime: SessionRuntime, renderer: Renderer, prompt: str) -> i
 @_handle_errors
 def tools_command() -> None:
     config = load_config()
-    registry = ToolRegistry.resolve(config, memory_available=memory_enabled(config.memory))
+    registry = ToolRegistry.resolve(
+        config,
+        memory_available=memory_enabled(config.memory),
+        office_available=office_tools.office_tools_available(),
+    )
     table = Table(title="工具列表")
     table.add_column("分组")
     table.add_column("工具")
@@ -506,6 +511,27 @@ def _check_model_tool_calling(config: Config) -> _Check:
     )
 
 
+def _check_officecli() -> _Check:
+    info = office_tools.detect_officecli()
+    if info is None:
+        return _Check(
+            "officecli",
+            False,
+            "未在 PATH 中找到 officecli；office 分组工具不会注册，其余能力不受影响",
+            warn=True,
+        )
+    if not info.supported:
+        return _Check(
+            "officecli",
+            False,
+            f"版本 {info.version or '未知'} 低于最低要求 "
+            f"{office_tools.MIN_OFFICECLI_VERSION_TEXT}；"
+            "office 分组工具不会注册，其余能力不受影响",
+            warn=True,
+        )
+    return _Check("officecli", True, f"{info.path}（版本 {info.version}）")
+
+
 def _check_git() -> _Check:
     git_path = shutil.which("git")
     if git_path is None:
@@ -562,6 +588,7 @@ def doctor() -> None:
         _check_model_connectivity(config),
         _check_model_tool_calling(config),
         _check_memory(config),
+        _check_officecli(),
         _check_git(),
     ]
     for check in checks:

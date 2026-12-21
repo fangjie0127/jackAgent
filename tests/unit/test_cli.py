@@ -25,6 +25,7 @@ from jackagent.core.memory import (
 )
 from jackagent.core.model import ModelError
 from jackagent.core.session import SessionStore, save_session_output, session_tmp_dir
+from jackagent.tools import office as office_module
 from tests.unit.fakes import FakeHindsightClient, ScriptedChatModel
 
 runner = CliRunner()
@@ -120,6 +121,17 @@ def _patch_probes(
         "probe_tool_calling",
         ok_probe if tool_calling is None else tool_calling,
     )
+
+
+def _patch_officecli(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    supported: bool = True,
+    version: str | None = "1.0.137",
+    path: str = "/usr/bin/officecli",
+) -> None:
+    info = office_module.OfficeCliInfo(path=path, version=version, supported=supported)
+    monkeypatch.setattr(office_module, "detect_officecli", lambda: info)
 
 
 def _read_file_call(call_id: str = "call_1") -> AIMessage:
@@ -663,6 +675,7 @@ def test_doctor_all_checks_pass(monkeypatch: pytest.MonkeyPatch, workdir: Path) 
         calls.append("tool_calling")
 
     _patch_probes(monkeypatch, connectivity=connectivity, tool_calling=tool_calling)
+    _patch_officecli(monkeypatch)
     result = runner.invoke(app, ["doctor"])
     assert result.exit_code == 0
     assert "[OK] Python" in result.stdout
@@ -670,9 +683,57 @@ def test_doctor_all_checks_pass(monkeypatch: pytest.MonkeyPatch, workdir: Path) 
     assert "[OK] 模型 API Key" in result.stdout
     assert "[OK] 模型连通性" in result.stdout
     assert "[OK] 模型工具调用" in result.stdout
+    assert "[OK] officecli：/usr/bin/officecli（版本 1.0.137）" in result.stdout
     assert "[OK] git" in result.stdout
     assert "[FAIL]" not in result.stdout
     assert calls == ["connectivity", "tool_calling"]
+
+
+def test_doctor_missing_officecli_warns_without_failing(
+    monkeypatch: pytest.MonkeyPatch, workdir: Path
+) -> None:
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    _patch_model(monkeypatch, ScriptedChatModel(script=[]))
+    _patch_probes(monkeypatch)
+    _write(workdir / ".jackagent" / "config.toml", "[memory]\nenabled = false\n")
+    result = runner.invoke(app, ["doctor"])
+    assert result.exit_code == 0
+    expected = (
+        "[WARN] officecli：未在 PATH 中找到 officecli；office 分组工具不会注册，其余能力不受影响"
+    )
+    assert expected in result.stdout
+    assert "[FAIL]" not in result.stdout
+
+
+def test_doctor_old_officecli_version_warns_without_failing(
+    monkeypatch: pytest.MonkeyPatch, workdir: Path
+) -> None:
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    _patch_model(monkeypatch, ScriptedChatModel(script=[]))
+    _patch_probes(monkeypatch)
+    _write(workdir / ".jackagent" / "config.toml", "[memory]\nenabled = false\n")
+    _patch_officecli(monkeypatch, supported=False, version="1.0.100")
+    result = runner.invoke(app, ["doctor"])
+    assert result.exit_code == 0
+    expected = (
+        "[WARN] officecli：版本 1.0.100 低于最低要求 1.0.137；"
+        "office 分组工具不会注册，其余能力不受影响"
+    )
+    assert expected in result.stdout
+    assert "[FAIL]" not in result.stdout
+
+
+def test_doctor_supported_officecli_reports_ok(
+    monkeypatch: pytest.MonkeyPatch, workdir: Path
+) -> None:
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    _patch_model(monkeypatch, ScriptedChatModel(script=[]))
+    _patch_probes(monkeypatch)
+    _write(workdir / ".jackagent" / "config.toml", "[memory]\nenabled = false\n")
+    _patch_officecli(monkeypatch, supported=True, version="1.2.3", path="/opt/bin/officecli")
+    result = runner.invoke(app, ["doctor"])
+    assert result.exit_code == 0
+    assert "[OK] officecli：/opt/bin/officecli（版本 1.2.3）" in result.stdout
 
 
 def test_doctor_missing_api_key_fails(workdir: Path) -> None:
@@ -825,6 +886,43 @@ def test_cli_options_before_prompt_and_unquoted_prompt(
     assert records[1]["content"] == "读一下 README"
     seen = [str(message.content) for message in fake.seen_messages[-1]]
     assert "读一下 README" in seen
+
+
+def test_cli_binds_office_tools_when_officecli_available(
+    monkeypatch: pytest.MonkeyPatch, workdir: Path
+) -> None:
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    fake = ScriptedChatModel(script=[AIMessage(content="回答")])
+    _patch_model(monkeypatch, fake)
+    _patch_officecli(monkeypatch)
+
+    result = runner.invoke(app, ["你好"])
+
+    assert result.exit_code == 0
+    bound = set(fake.bound_tool_names[-1])
+    assert {
+        "office_view",
+        "office_query",
+        "office_validate",
+        "office_render",
+        "office_help",
+    } <= bound
+
+
+def test_cli_omits_office_tools_when_officecli_missing(
+    monkeypatch: pytest.MonkeyPatch, workdir: Path
+) -> None:
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    fake = ScriptedChatModel(script=[AIMessage(content="回答")])
+    _patch_model(monkeypatch, fake)
+    monkeypatch.setattr(office_module, "detect_officecli", lambda: None)
+
+    result = runner.invoke(app, ["你好"])
+
+    assert result.exit_code == 0
+    bound = set(fake.bound_tool_names[-1])
+    assert not any(name.startswith("office_") for name in bound)
+    assert "read_file" in bound
 
 
 def test_cli_no_memory_skips_memory_build_and_tools(
@@ -1031,6 +1129,7 @@ def test_doctor_memory_connected_with_bank(monkeypatch: pytest.MonkeyPatch, work
     fake_client = FakeHindsightClient()
     fake_client.version = "1.2.3"
     _patch_memory(monkeypatch, fake_client)
+    _patch_officecli(monkeypatch)
     result = runner.invoke(app, ["doctor"])
     assert result.exit_code == 0
     bank = resolve_bank("auto", workdir)
@@ -1081,6 +1180,7 @@ def test_doctor_memory_disabled_reports_not_enabled(
     monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
     _patch_model(monkeypatch, ScriptedChatModel(script=[]))
     _patch_probes(monkeypatch)
+    _patch_officecli(monkeypatch)
     _write(workdir / ".jackagent" / "config.toml", "[memory]\nenabled = false\n")
     result = runner.invoke(app, ["doctor"])
     assert result.exit_code == 0

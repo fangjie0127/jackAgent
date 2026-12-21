@@ -4,6 +4,8 @@ from pathlib import Path
 
 import pytest
 
+from jackagent.tools import office as office_module
+
 
 @pytest.fixture(autouse=True)
 def home_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
@@ -13,6 +15,11 @@ def home_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
     monkeypatch.delenv("HINDSIGHT_API_KEY", raising=False)
     return home
+
+
+@pytest.fixture(autouse=True)
+def officecli_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(office_module, "detect_officecli", lambda: None)
 
 
 @pytest.fixture

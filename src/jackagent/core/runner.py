@@ -68,6 +68,7 @@ from jackagent.security.policy import (
     non_interactive_approval,
     rejection_message,
 )
+from jackagent.tools import office as office_tools_module
 from jackagent.tools.ask_user import create_ask_user_tool
 from jackagent.tools.memory import create_memory_tools
 from jackagent.tools.registry import RiskLevel, ToolRegistry
@@ -205,7 +206,13 @@ class SessionRuntime:
             ApprovalPolicy(config.agent.approval),
             RememberedApprovals(),
         )
-        self._registry = ToolRegistry.resolve(config, memory_available=memory is not None)
+        self._registry = ToolRegistry.resolve(
+            config,
+            memory_available=memory is not None,
+            office_available=(
+                "office" in config.tools.enabled and office_tools_module.office_tools_available()
+            ),
+        )
         self._mode = Mode(config.agent.mode)
         self._active_skill = resolve_skill(self._mode, "")
         self._checkpointer = InMemorySaver()
@@ -530,6 +537,19 @@ class SessionRuntime:
             if self._registry.is_enabled("run_shell")
             else None
         )
+        office_tools: list[BaseTool] = []
+        if self._registry.enabled_names("office"):
+            office_tools = [
+                tool
+                for tool in office_tools_module.create_office_tools(
+                    office_tools_module.OfficeSettings(
+                        boundary=boundary,
+                        session_id=self._session.meta.id,
+                        view_max_rows=self._config.tools.office_view_max_rows,
+                    )
+                )
+                if self._registry.is_enabled(tool.name)
+            ]
         self._checkpointer = InMemorySaver()
         return build_agent(
             self._config,
@@ -538,6 +558,7 @@ class SessionRuntime:
             ask_user_tool,
             memory_tools,
             shell_tool,
+            office_tools,
             boundary=boundary,
             registry=self._registry,
             policy_engine=self._policy_engine,
