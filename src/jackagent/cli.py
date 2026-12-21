@@ -126,6 +126,8 @@ config_app = typer.Typer(help="查看与初始化配置。", add_completion=Fals
 app.add_typer(config_app, name="config")
 memory_app = typer.Typer(help="查看与查询长期记忆（Hindsight）。", add_completion=False)
 app.add_typer(memory_app, name="memory")
+sessions_app = typer.Typer(help="管理会话。", add_completion=False)
+app.add_typer(sessions_app, name="sessions")
 
 
 def _version_callback(value: bool) -> None:
@@ -312,6 +314,13 @@ def tools_command() -> None:
             "启用" if entry.enabled else "未启用",
         )
     Console(width=120).print(table)
+
+
+@sessions_app.command("delete")
+@_handle_errors
+def sessions_delete(session_id: Annotated[str, typer.Argument(help="要删除的会话 ID。")]) -> None:
+    SessionStore().delete(session_id)
+    typer.echo(f"已删除会话：{session_id}")
 
 
 @config_app.command("init")

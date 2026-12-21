@@ -10,6 +10,10 @@ from jackagent.security.policy import (
     non_interactive_approval,
 )
 
+DANGEROUS_WARNING = "警告：该调用命中高风险命令规则，本次不可记住。"
+ANSI_RED = "\x1b[31m"
+ANSI_RESET = "\x1b[0m"
+
 
 def format_approval_prompt(request: ApprovalRequest) -> str:
     lines = [
@@ -19,7 +23,7 @@ def format_approval_prompt(request: ApprovalRequest) -> str:
         f"摘要：{request.summary}",
     ]
     if request.dangerous:
-        lines.append("警告：该调用命中高风险命令规则，本次不可记住。")
+        lines.append(f"{ANSI_RED}{DANGEROUS_WARNING}{ANSI_RESET}")
     if request.can_remember:
         lines.append("请选择：[1] 允许  [2] 拒绝  [3] 允许并记住（本会话有效）")
     else:

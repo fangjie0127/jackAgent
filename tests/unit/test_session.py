@@ -18,6 +18,8 @@ from jackagent.core.session import (
     ToolCallRecord,
     ToolResultRecord,
     UserMessageRecord,
+    save_session_output,
+    session_tmp_dir,
     workspace_key,
 )
 
@@ -341,3 +343,50 @@ def test_session_memory_record_invalid_fields_raise_session_error(
         path.write_text(f"{meta_line}\n{json.dumps(record)}\n", encoding="utf-8")
         with pytest.raises(SessionError):
             store.load("20260101-000000-abcdef")
+
+
+def test_save_session_output_writes_under_session_tmp_dir(home_dir: Path, workdir: Path) -> None:
+    session = SessionStore().create(cwd=workdir, workspace_extra_dirs=[], model="m")
+    path = save_session_output(session.meta.id, "call_1", "完整输出\n")
+
+    assert path == home_dir / ".jackagent" / "tmp" / session.meta.id / "outputs" / "call_1.txt"
+    assert path.read_text(encoding="utf-8") == "完整输出\n"
+    assert session_tmp_dir(session.meta.id) == home_dir / ".jackagent" / "tmp" / session.meta.id
+
+
+def test_save_session_output_sanitizes_call_id_and_rejects_invalid_session(
+    home_dir: Path, workdir: Path
+) -> None:
+    session = SessionStore().create(cwd=workdir, workspace_extra_dirs=[], model="m")
+    outputs = home_dir / ".jackagent" / "tmp" / session.meta.id / "outputs"
+
+    for call_id in ("../../evil", "..", "...", "a/b c", "call_1"):
+        path = save_session_output(session.meta.id, call_id, "x")
+        assert path.parent == outputs
+
+    assert save_session_output(session.meta.id, "../../evil", "x") == outputs / "evil.txt"
+    assert save_session_output(session.meta.id, "..", "x") == outputs / "output.txt"
+    assert save_session_output(session.meta.id, "a/b c", "x") == outputs / "a_b_c.txt"
+    with pytest.raises(SessionError, match="会话 ID 无效"):
+        save_session_output("../escape", "c1", "x")
+
+
+def test_store_delete_removes_session_file_and_tmp_dir(home_dir: Path, workdir: Path) -> None:
+    store = SessionStore()
+    session = store.create(cwd=workdir, workspace_extra_dirs=[], model="m")
+    output = save_session_output(session.meta.id, "c1", "out")
+    assert output.is_file()
+
+    store.delete(session.meta.id)
+
+    assert not session.path.exists()
+    assert not session_tmp_dir(session.meta.id).exists()
+    assert store.list_sessions() == []
+
+
+def test_store_delete_missing_or_invalid_session_raises(home_dir: Path, workdir: Path) -> None:
+    store = SessionStore()
+    with pytest.raises(SessionError, match="未找到会话"):
+        store.delete("20260101-000000-abcdef")
+    with pytest.raises(SessionError, match="会话 ID 无效"):
+        store.delete("../../etc/passwd")

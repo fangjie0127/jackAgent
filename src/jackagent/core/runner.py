@@ -36,7 +36,9 @@ from jackagent.core.session import (
     ToolCallRecord,
     ToolResultRecord,
     UserMessageRecord,
+    session_tmp_dir,
 )
+from jackagent.security.paths import WorkspaceBoundary
 from jackagent.security.policy import (
     MAX_CONSECUTIVE_REJECTIONS,
     REJECTION_STOP_MESSAGE,
@@ -54,6 +56,7 @@ from jackagent.security.policy import (
 from jackagent.tools.ask_user import create_ask_user_tool
 from jackagent.tools.memory import create_memory_tools
 from jackagent.tools.registry import RiskLevel, ToolRegistry
+from jackagent.tools.shell import ShellSettings, create_run_shell_tool
 
 
 def history_from_records(records: Sequence[SessionRecord]) -> list[AnyMessage]:
@@ -384,6 +387,23 @@ class SessionRuntime:
                 for tool in create_memory_tools(self._memory)
                 if self._registry.is_enabled(tool.name)
             ]
+        boundary = WorkspaceBoundary.from_paths(
+            self.workspace,
+            self._session.meta.workspace_extra_dirs,
+            readonly_dirs=(session_tmp_dir(self._session.meta.id),),
+        )
+        shell_tool = (
+            create_run_shell_tool(
+                ShellSettings(
+                    boundary=boundary,
+                    session_id=self._session.meta.id,
+                    timeout_s=self._config.tools.shell_timeout_s,
+                    max_output_chars=self._config.tools.shell_max_output_chars,
+                )
+            )
+            if self._registry.is_enabled("run_shell")
+            else None
+        )
         self._checkpointer = InMemorySaver()
         return build_agent(
             self._config,
@@ -391,10 +411,11 @@ class SessionRuntime:
             self.workspace,
             ask_user_tool,
             memory_tools,
+            shell_tool,
+            boundary=boundary,
             registry=self._registry,
             policy_engine=self._policy_engine,
             checkpointer=self._checkpointer,
-            workspace_extra_dirs=self._session.meta.workspace_extra_dirs,
         )
 
     def _on_messages_chunk(self, chunk: Any, state: _TurnState) -> Event | None:

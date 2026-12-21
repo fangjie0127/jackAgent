@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from langchain.agents.middleware import AgentMiddleware
@@ -61,31 +61,43 @@ class WorkspaceGuardMiddleware(AgentMiddleware):
         call = request.tool_call
         raw_name = call.get("name")
         tool = raw_name if isinstance(raw_name, str) else ""
-        arg_name = FS_PATH_ARGS.get(tool)
+        is_shell = tool == "run_shell"
+        arg_name = "cwd" if is_shell else FS_PATH_ARGS.get(tool)
         if arg_name is None:
             return handler(request)
         raw_args = call.get("args")
         args: dict[str, Any] = dict(raw_args) if isinstance(raw_args, dict) else {}
         try:
-            resolved = self._boundary.resolve_tool_path(tool, args.get(arg_name))
+            if is_shell:
+                resolved = self._boundary.resolve_cwd(args.get("cwd"))
+            else:
+                resolved = self._boundary.resolve_tool_path(tool, args.get(arg_name))
         except WorkspaceBoundaryError as exc:
-            content = json.dumps(
-                {
-                    "ok": False,
-                    "error": "工具调用被拒绝",
-                    "reason": str(exc),
-                    "allowed_dirs": list(self._boundary.allowed_dirs),
-                },
-                ensure_ascii=False,
-            )
-            return ToolMessage(
-                content=content,
-                name=tool,
-                tool_call_id=str(call.get("id") or ""),
-                status="error",
-            )
+            return self._reject(tool, call, exc)
         args[arg_name] = str(resolved)
         return handler(request.override(tool_call={**call, "args": args}))
+
+    def _reject(
+        self,
+        tool: str,
+        call: Mapping[str, Any],
+        exc: WorkspaceBoundaryError,
+    ) -> ToolMessage:
+        content = json.dumps(
+            {
+                "ok": False,
+                "error": "工具调用被拒绝",
+                "reason": str(exc),
+                "allowed_dirs": list(self._boundary.allowed_dirs),
+            },
+            ensure_ascii=False,
+        )
+        return ToolMessage(
+            content=content,
+            name=tool,
+            tool_call_id=str(call.get("id") or ""),
+            status="error",
+        )
 
 
 class ToolVisibilityMiddleware(AgentMiddleware):

@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any, cast
 
 from langchain_core.messages import ToolMessage
 from langgraph.prebuilt.tool_node import ToolCallRequest
 
-from jackagent.core.middleware import PolicyGuardMiddleware
+from jackagent.core.middleware import PolicyGuardMiddleware, WorkspaceGuardMiddleware
+from jackagent.security.paths import WorkspaceBoundary
 from jackagent.security.policy import ApprovalPolicy, ApprovalPolicyEngine
 from jackagent.tools.registry import RiskLevel, ToolEntry, ToolMeta, ToolRegistry
 
@@ -61,3 +63,41 @@ def test_guard_allows_normal_call_to_reach_handler() -> None:
     assert len(called) == 1
     assert isinstance(result, ToolMessage)
     assert result.content == "ok"
+
+
+def test_workspace_guard_resolves_shell_cwd_and_rejects_outside(
+    tmp_path: Path, workdir: Path
+) -> None:
+    sub = workdir / "sub"
+    sub.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    boundary = WorkspaceBoundary.from_paths(workdir)
+    middleware = WorkspaceGuardMiddleware(boundary)
+    captured: list[ToolCallRequest] = []
+
+    def handler(request: ToolCallRequest) -> ToolMessage:
+        captured.append(request)
+        return ToolMessage(content="ok", name="run_shell", tool_call_id="call_1")
+
+    result = middleware.wrap_tool_call(
+        _request("run_shell", {"command": "pwd", "cwd": "sub"}),
+        handler,
+    )
+    assert isinstance(result, ToolMessage)
+    assert result.content == "ok"
+    assert len(captured) == 1
+    captured_args = captured[0].tool_call["args"]
+    assert captured_args["cwd"] == str(sub.resolve())
+
+    rejected = middleware.wrap_tool_call(
+        _request("run_shell", {"command": "pwd", "cwd": str(outside)}),
+        handler,
+    )
+    assert isinstance(rejected, ToolMessage)
+    assert rejected.status == "error"
+    payload = json.loads(str(rejected.content))
+    assert payload["ok"] is False
+    assert "路径越界" in payload["reason"]
+    assert payload["allowed_dirs"] == [str(workdir.resolve())]
+    assert len(captured) == 1

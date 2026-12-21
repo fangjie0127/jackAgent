@@ -13,6 +13,7 @@ def test_catalog_order_and_risks() -> None:
         ("fs", "delete", RiskLevel.WRITE),
         ("fs", "glob", RiskLevel.READONLY),
         ("fs", "grep", RiskLevel.READONLY),
+        ("shell", "run_shell", RiskLevel.EXEC),
         ("ask_user", "ask_user", RiskLevel.READONLY),
         ("memory", "hindsight_recall", RiskLevel.READONLY),
         ("memory", "hindsight_reflect", RiskLevel.READONLY),
@@ -53,7 +54,7 @@ def test_resolve_readonly_policy_hides_write_tool() -> None:
     assert registry.enabled_names("memory") == ["hindsight_recall", "hindsight_reflect"]
     assert "hindsight_retain" not in registry.enabled_names()
     assert registry.enabled_names("fs") == ["ls", "read_file", "glob", "grep"]
-    for name in ("write_file", "edit_file", "delete"):
+    for name in ("write_file", "edit_file", "delete", "run_shell"):
         assert registry.is_enabled(name) is False
 
 

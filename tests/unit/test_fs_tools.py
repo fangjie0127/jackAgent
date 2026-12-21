@@ -336,4 +336,4 @@ def test_readonly_policy_hides_fs_write_tools(workdir: Path) -> None:
 
     bound = set(fake.bound_tool_names[-1])
     assert {"ls", "read_file", "glob", "grep"} <= bound
-    assert {"write_file", "edit_file", "delete"}.isdisjoint(bound)
+    assert {"write_file", "edit_file", "delete", "run_shell"}.isdisjoint(bound)

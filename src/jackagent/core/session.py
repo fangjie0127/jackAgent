@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 import secrets
+import shutil
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -22,6 +23,36 @@ class SessionError(Exception):
 
 def default_sessions_dir() -> Path:
     return Path.home() / ".jackagent" / "sessions"
+
+
+def default_tmp_dir() -> Path:
+    return Path.home() / ".jackagent" / "tmp"
+
+
+def session_tmp_dir(session_id: str) -> Path:
+    _validate_session_id(session_id)
+    return default_tmp_dir() / session_id
+
+
+_UNSAFE_CALL_ID = re.compile(r"[^A-Za-z0-9._-]")
+
+
+def save_session_output(session_id: str, call_id: str, content: str) -> Path:
+    outputs_dir = session_tmp_dir(session_id) / "outputs"
+    outputs_dir.mkdir(parents=True, exist_ok=True)
+    path = outputs_dir / f"{_safe_call_id(call_id)}.txt"
+    path.write_text(content, encoding="utf-8")
+    return path
+
+
+def _validate_session_id(session_id: str) -> None:
+    if not SESSION_ID_PATTERN.match(session_id):
+        raise SessionError(f"会话 ID 无效：{session_id}")
+
+
+def _safe_call_id(call_id: str) -> str:
+    cleaned = _UNSAFE_CALL_ID.sub("_", call_id).strip("._")
+    return cleaned or "output"
 
 
 def normalize_extra_dirs(cwd: Path, extra_dirs: Sequence[str | Path]) -> tuple[str, ...]:
@@ -175,8 +206,7 @@ class Session:
 
     @classmethod
     def load(cls, session_id: str, *, directory: Path) -> Session:
-        if not SESSION_ID_PATTERN.match(session_id):
-            raise SessionError(f"会话 ID 无效：{session_id}")
+        _validate_session_id(session_id)
         path = directory / f"{session_id}.jsonl"
         if not path.is_file():
             raise SessionError(f"未找到会话：{session_id}")
@@ -310,6 +340,14 @@ class SessionStore:
 
     def load(self, session_id: str) -> Session:
         return Session.load(session_id, directory=self._directory)
+
+    def delete(self, session_id: str) -> None:
+        _validate_session_id(session_id)
+        path = self._directory / f"{session_id}.jsonl"
+        if not path.is_file():
+            raise SessionError(f"未找到会话：{session_id}")
+        path.unlink()
+        shutil.rmtree(session_tmp_dir(session_id), ignore_errors=True)
 
     def list_sessions(self, *, workspace: WorkspaceKey | None = None) -> list[SessionMeta]:
         if not self._directory.is_dir():

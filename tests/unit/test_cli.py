@@ -23,6 +23,7 @@ from jackagent.core.memory import (
     resolve_bank,
 )
 from jackagent.core.model import ModelError
+from jackagent.core.session import SessionStore, save_session_output, session_tmp_dir
 from tests.unit.fakes import FakeHindsightClient, ScriptedChatModel
 
 runner = CliRunner()
@@ -342,6 +343,7 @@ def test_cli_one_shot_calls_read_only_file_tools(
         "grep",
         "ls",
         "read_file",
+        "run_shell",
         "write_file",
     ]
     files = _session_files(Path.home())
@@ -1082,3 +1084,28 @@ def test_doctor_memory_disabled_reports_not_enabled(
     assert result.exit_code == 0
     assert "[OK] 长期记忆：未启用" in result.stdout
     assert "[WARN]" not in result.stdout
+
+
+def test_sessions_delete_removes_session_and_tmp_outputs(home_dir: Path, workdir: Path) -> None:
+    session = SessionStore().create(cwd=workdir, workspace_extra_dirs=[], model="m")
+    output = save_session_output(session.meta.id, "call_1", "full output")
+    assert session.path.is_file()
+    assert output.is_file()
+
+    result = runner.invoke(app, ["sessions", "delete", session.meta.id])
+
+    assert result.exit_code == 0
+    assert f"已删除会话：{session.meta.id}" in result.stdout
+    assert not session.path.exists()
+    assert not session_tmp_dir(session.meta.id).exists()
+    assert _session_files(home_dir) == []
+
+
+def test_sessions_delete_missing_or_invalid_exits_2(workdir: Path) -> None:
+    missing = runner.invoke(app, ["sessions", "delete", "20260101-000000-abcdef"])
+    assert missing.exit_code == 2
+    assert "未找到会话" in missing.stderr
+
+    invalid = runner.invoke(app, ["sessions", "delete", "bad-id"])
+    assert invalid.exit_code == 2
+    assert "会话 ID 无效" in invalid.stderr

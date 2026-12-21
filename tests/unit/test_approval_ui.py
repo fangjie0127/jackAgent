@@ -69,6 +69,7 @@ def test_format_approval_prompt_marks_dangerous_and_not_rememberable() -> None:
     )
     assert "高风险" in prompt
     assert "不可记住" in prompt
+    assert "\x1b[31m警告：该调用命中高风险命令规则，本次不可记住。\x1b[0m" in prompt
     assert "[3]" not in prompt
     assert "命令：sudo rm -rf /" in prompt
 

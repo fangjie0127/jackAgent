@@ -113,6 +113,7 @@ def test_tools_command_lists_groups_tools_risk_and_enabled_state(workdir: Path) 
         "delete",
         "glob",
         "grep",
+        "run_shell",
         "ask_user",
         "hindsight_recall",
         "hindsight_reflect",
@@ -130,6 +131,11 @@ def test_tools_command_lists_groups_tools_risk_and_enabled_state(workdir: Path) 
         assert "write" in line
         assert "启用" in line
         assert "未启用" not in line
+    shell_line = _line_for(result.stdout, "run_shell")
+    assert "shell" in shell_line
+    assert "exec" in shell_line
+    assert "启用" in shell_line
+    assert "未启用" not in shell_line
 
 
 def test_tools_command_reflects_disabled_memory_group(workdir: Path) -> None:
@@ -150,7 +156,7 @@ def test_tools_command_reflects_readonly_policy(workdir: Path) -> None:
     assert "未启用" in retain_line
     recall_line = _line_for(result.stdout, "hindsight_recall")
     assert "未启用" not in recall_line
-    for name in ("write_file", "edit_file", "delete"):
+    for name in ("write_file", "edit_file", "delete", "run_shell"):
         assert "未启用" in _line_for(result.stdout, name)
     read_line = _line_for(result.stdout, "read_file")
     assert "未启用" not in read_line

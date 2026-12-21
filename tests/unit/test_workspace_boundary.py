@@ -101,3 +101,69 @@ def test_resolve_tool_path_defaults_glob_and_grep_to_workspace(workdir: Path) ->
         boundary.resolve_tool_path("write_file", 123)
     with pytest.raises(WorkspaceBoundaryError):
         boundary.resolve_tool_path("ask_user", "x")
+
+
+def test_resolve_cwd_defaults_to_workspace_and_rejects_invalid(
+    tmp_path: Path, workdir: Path
+) -> None:
+    sub = workdir / "sub"
+    sub.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    boundary = WorkspaceBoundary.from_paths(workdir)
+
+    assert boundary.resolve_cwd(None) == workdir.resolve()
+    assert boundary.resolve_cwd("   ") == workdir.resolve()
+    assert boundary.resolve_cwd("sub") == sub.resolve()
+    assert boundary.resolve_cwd(str(sub)) == sub.resolve()
+    with pytest.raises(WorkspaceBoundaryError, match="路径越界"):
+        boundary.resolve_cwd(str(outside))
+    with pytest.raises(WorkspaceBoundaryError, match="cwd 参数无效"):
+        boundary.resolve_cwd(123)
+
+
+def test_allows_tool_call_validates_shell_cwd(tmp_path: Path, workdir: Path) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    boundary = WorkspaceBoundary.from_paths(workdir)
+
+    assert boundary.allows_tool_call("run_shell", {"command": "ls"}) is True
+    assert boundary.allows_tool_call("run_shell", {"command": "ls", "cwd": "."}) is True
+    assert boundary.allows_tool_call("run_shell", {"command": "ls", "cwd": str(outside)}) is False
+    assert boundary.allows_tool_call("run_shell", {"command": "ls", "cwd": 5}) is False
+
+
+def test_readonly_roots_allow_read_tools_only(tmp_path: Path, workdir: Path) -> None:
+    tmp_root = tmp_path / "session-tmp"
+    tmp_root.mkdir()
+    output = tmp_root / "out.txt"
+    output.write_text("full output", encoding="utf-8")
+    boundary = WorkspaceBoundary.from_paths(workdir, readonly_dirs=(tmp_root,))
+
+    assert boundary.resolve_tool_path("read_file", str(output)) == output.resolve()
+    assert boundary.resolve_tool_path("ls", str(tmp_root)) == tmp_root.resolve()
+    for tool in ("write_file", "edit_file", "delete"):
+        with pytest.raises(WorkspaceBoundaryError, match="路径越界"):
+            boundary.resolve_tool_path(tool, str(tmp_root / "new.txt"))
+    with pytest.raises(WorkspaceBoundaryError, match="路径越界"):
+        boundary.resolve(str(output))
+    with pytest.raises(WorkspaceBoundaryError, match="路径越界"):
+        boundary.resolve_cwd(str(tmp_root))
+    assert boundary.allowed_dirs == (str(workdir.resolve()),)
+
+
+def test_permissions_include_readonly_allow_rules_before_deny(
+    tmp_path: Path, workdir: Path
+) -> None:
+    tmp_root = tmp_path / "session-tmp"
+    tmp_root.mkdir()
+    boundary = WorkspaceBoundary.from_paths(workdir, readonly_dirs=(tmp_root,))
+    rules = boundary.permissions()
+
+    assert len(rules) == 3
+    readonly_rule = rules[1]
+    escaped = wcglob.escape(tmp_root.resolve().as_posix())
+    assert readonly_rule.mode == "allow"
+    assert readonly_rule.operations == ["read"]
+    assert readonly_rule.paths == [escaped, f"{escaped}/**"]
+    assert rules[-1].mode == "deny"
