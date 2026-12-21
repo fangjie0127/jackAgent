@@ -28,8 +28,14 @@ def load_project_context(workspace: Path) -> ProjectContext:
     )
 
 
-def build_system_prompt(base_prompt: str, context: ProjectContext) -> str:
+def build_system_prompt(
+    base_prompt: str,
+    context: ProjectContext,
+    skill_prompt: str | None = None,
+) -> str:
     parts = [base_prompt]
+    if skill_prompt:
+        parts.append(skill_prompt.strip())
     if context.instructions:
         header = f"项目指令（来自 {context.instructions_source}）："
         if context.instructions_truncated:

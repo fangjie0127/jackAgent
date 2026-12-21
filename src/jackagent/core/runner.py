@@ -52,6 +52,7 @@ from jackagent.core.session import (
     save_tool_result_archive,
     session_tmp_dir,
 )
+from jackagent.core.skills import Mode, SkillName, load_skill_prompt, resolve_skill
 from jackagent.security.paths import WorkspaceBoundary
 from jackagent.security.policy import (
     MAX_CONSECUTIVE_REJECTIONS,
@@ -205,6 +206,8 @@ class SessionRuntime:
             RememberedApprovals(),
         )
         self._registry = ToolRegistry.resolve(config, memory_available=memory is not None)
+        self._mode = Mode(config.agent.mode)
+        self._active_skill = resolve_skill(self._mode, "")
         self._checkpointer = InMemorySaver()
         self._events = EventFactory(session.meta.id)
         self._history = history_from_records(session.records)
@@ -221,12 +224,35 @@ class SessionRuntime:
         return self._model_name
 
     @property
+    def mode(self) -> Mode:
+        return self._mode
+
+    @property
+    def active_skill(self) -> SkillName:
+        return self._active_skill
+
+    @property
     def workspace(self) -> Path:
         return Path(self._session.meta.cwd)
 
     def set_model(self, model_name: str) -> None:
         self._model_name = model_name
         self._agent = self._build_agent()
+
+    def set_mode(self, mode: Mode) -> None:
+        self._mode = mode
+        self._switch_skill(resolve_skill(mode, ""))
+
+    def _switch_skill(self, skill: SkillName) -> None:
+        if skill == self._active_skill:
+            return
+        self._active_skill = skill
+        self._agent = self._build_agent()
+
+    def _apply_skill_for_text(self, user_text: str) -> None:
+        if self._mode != Mode.AUTO:
+            return
+        self._switch_skill(resolve_skill(self._mode, user_text))
 
     def switch_session(self, session: Session) -> None:
         self._session = session
@@ -254,9 +280,10 @@ class SessionRuntime:
         self._history.append(HumanMessage(content=user_text))
         state = _TurnState()
         thread_id = self._session.meta.id
-        self._checkpointer.delete_thread(thread_id)
         run_config: RunnableConfig = {"configurable": {"thread_id": thread_id}}
         try:
+            self._apply_skill_for_text(user_text)
+            self._checkpointer.delete_thread(thread_id)
             self._auto_compact(user_text)
             memory_block = self._recall_block(user_text)
             stream = self._agent.stream(
@@ -515,7 +542,11 @@ class SessionRuntime:
             registry=self._registry,
             policy_engine=self._policy_engine,
             checkpointer=self._checkpointer,
-            system_prompt=build_system_prompt(SYSTEM_PROMPT, self._context),
+            system_prompt=build_system_prompt(
+                SYSTEM_PROMPT,
+                self._context,
+                skill_prompt=load_skill_prompt(self._active_skill),
+            ),
         )
 
     def _on_messages_chunk(self, chunk: Any, state: _TurnState) -> Event | None:

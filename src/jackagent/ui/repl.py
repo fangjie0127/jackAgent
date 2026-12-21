@@ -8,6 +8,7 @@ from prompt_toolkit import PromptSession
 from jackagent.core.model import ModelError
 from jackagent.core.runner import SessionRuntime
 from jackagent.core.session import SessionError, SessionStore, workspace_key
+from jackagent.core.skills import Mode
 from jackagent.security.policy import ApprovalError
 from jackagent.ui.render import Renderer
 
@@ -15,6 +16,8 @@ HELP_TEXT = """可用命令：
 /help              显示本帮助
 /model             查看当前模型
 /model <name>      临时切换当前会话模型（不写回配置）
+/mode              查看当前模式与生效的 Skill
+/mode <mode>       切换模式：auto | code | office（只选择 Skill 提示词，不改变可用工具）
 /sessions          列出当前 Workspace 的会话
 /sessions <id>     切换到指定会话
 /clear             结束当前会话并开始新会话（旧会话保留）
@@ -94,6 +97,9 @@ def _handle_command(runtime: SessionRuntime, renderer: Renderer, text: str) -> b
         else:
             renderer.human(f"当前模型：{runtime.model_name}")
         return False
+    if command == "/mode":
+        _handle_mode(runtime, renderer, argument)
+        return False
     if command == "/sessions":
         if argument:
             _switch_session(runtime, renderer, argument)
@@ -110,6 +116,19 @@ def _handle_command(runtime: SessionRuntime, renderer: Renderer, text: str) -> b
         return True
     renderer.error(f"未知命令：{command}，输入 /help 查看可用命令。")
     return False
+
+
+def _handle_mode(runtime: SessionRuntime, renderer: Renderer, argument: str) -> None:
+    if not argument:
+        renderer.human(f"当前模式：{runtime.mode.value}；生效 Skill：{runtime.active_skill.value}")
+        return
+    try:
+        mode = Mode(argument)
+    except ValueError:
+        renderer.error(f"无效的模式：{argument}，可选值：auto | code | office。")
+        return
+    runtime.set_mode(mode)
+    renderer.human(f"已切换模式为 {mode.value}；生效 Skill：{runtime.active_skill.value}。")
 
 
 def _list_sessions(runtime: SessionRuntime, renderer: Renderer) -> None:

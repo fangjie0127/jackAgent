@@ -50,6 +50,7 @@ from jackagent.core.session import (
     ToolResultRecord,
     UserMessageRecord,
 )
+from jackagent.core.skills import Mode
 from jackagent.security.policy import ApprovalCallback, ApprovalError, ApprovalPolicy
 from jackagent.security.redact import redact_mapping
 from jackagent.tools.ask_user import non_interactive_ask
@@ -93,7 +94,7 @@ def _handle_errors(func: Callable[P, T]) -> Callable[P, T]:
     return wrapper
 
 
-_ROOT_VALUE_OPTIONS = frozenset({"--model", "--resume", "--output-format", "--approval"})
+_ROOT_VALUE_OPTIONS = frozenset({"--model", "--resume", "--output-format", "--approval", "--mode"})
 
 
 def _first_positional(args: list[str]) -> str | None:
@@ -172,6 +173,13 @@ def root(
         ApprovalPolicy | None,
         typer.Option("--approval", help="审批策略：auto | ask | readonly（覆盖配置）。"),
     ] = None,
+    mode: Annotated[
+        Mode | None,
+        typer.Option(
+            "--mode",
+            help="模式：auto | code | office（只选择 Skill 提示词，不改变可用工具）。",
+        ),
+    ] = None,
     no_memory: Annotated[
         bool,
         typer.Option(
@@ -196,7 +204,12 @@ def root(
     if resume is not None and continue_:
         typer.echo("参数错误：--resume 与 --continue 不能同时使用。", err=True)
         raise typer.Exit(int(ExitCode.USAGE))
-    overrides = {"agent": {"approval": approval.value}} if approval is not None else None
+    agent_overrides: dict[str, Any] = {}
+    if approval is not None:
+        agent_overrides["approval"] = approval.value
+    if mode is not None:
+        agent_overrides["mode"] = mode.value
+    overrides: dict[str, Any] | None = {"agent": agent_overrides} if agent_overrides else None
     config = load_config(cli_overrides=overrides)
     api_key = require_model_api_key(config)
     renderer: Renderer = JsonRenderer() if output_format is OutputFormat.JSON else TextRenderer()
