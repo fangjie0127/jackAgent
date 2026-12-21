@@ -29,6 +29,7 @@ DEFAULT_SUGGESTION = "检查文件路径与格式，或调用 office_help 查看
 PDF_READONLY_SUGGESTION = "PDF 仅支持通过 office_view 读取（mode=text 或 stats）"
 OUTPUT_NAME_SUGGESTION = "output 只能是文件名，不能包含路径分隔符；渲染产物固定写入会话临时目录"
 STDERR_SUMMARY_LIMIT = 2000
+_PARSE_FAILED = object()
 _VERSION_PATTERN = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 
 
@@ -308,13 +309,17 @@ def _run_officecli(args: Sequence[str], timeout_s: int) -> dict[str, Any]:
         )
     stdout = completed.stdout or ""
     stderr = completed.stderr or ""
-    parsed = _parse_json_object(stdout)
-    if parsed is None:
+    parsed = _parse_json_value(stdout)
+    if parsed is _PARSE_FAILED:
         return _plain_output_result(completed.returncode, stdout, stderr)
-    ok = parsed["success"] is True if "success" in parsed else completed.returncode == 0
-    if ok:
+    if isinstance(parsed, dict):
+        ok = parsed["success"] is True if "success" in parsed else completed.returncode == 0
+        if ok:
+            return {"ok": True, "data": parsed}
+        return _envelope_error(parsed, completed.returncode, stderr)
+    if completed.returncode == 0:
         return {"ok": True, "data": parsed}
-    return _envelope_error(parsed, completed.returncode, stderr)
+    return _plain_output_result(completed.returncode, stdout, stderr)
 
 
 def _plain_output_result(returncode: int, stdout: str, stderr: str) -> dict[str, Any]:
@@ -377,14 +382,12 @@ def _envelope_error(
     return payload
 
 
-def _parse_json_object(text: str) -> dict[str, Any] | None:
+def _parse_json_value(text: str) -> object:
     try:
-        data = json.loads(text)
+        parsed: object = json.loads(text)
     except ValueError:
-        return None
-    if not isinstance(data, dict):
-        return None
-    return data
+        return _PARSE_FAILED
+    return parsed
 
 
 def _tail(text: str) -> str:

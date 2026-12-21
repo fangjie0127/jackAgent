@@ -470,6 +470,43 @@ def test_office_query_get_and_query_build_expected_args(
     ]
 
 
+def test_office_query_json_array_returns_parsed_data(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _docx(workdir)
+    rows = [{"tag": "paragraph", "path": "/body/p[1]", "attributes": {"text": "标题"}}]
+    process = _FakeProcess([_completed(json.dumps(rows, ensure_ascii=False))])
+    monkeypatch.setattr(office_module, "_run_process", process)
+    tools = _tools(workdir)
+
+    message = _call_tool(tools["office_query"], {"path": "report.docx", "selector": "paragraph"})
+
+    assert message.status == "success"
+    assert _payload(message) == {"ok": True, "data": rows}
+
+
+def test_office_query_json_array_nonzero_exit_returns_structured_error(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _docx(workdir)
+    rows = [{"tag": "paragraph", "path": "/body/p[1]", "attributes": {"text": "标题"}}]
+    process = _FakeProcess([_completed(json.dumps(rows, ensure_ascii=False), "query failed", 3)])
+    monkeypatch.setattr(office_module, "_run_process", process)
+    tools = _tools(workdir)
+
+    message = _call_tool(tools["office_query"], {"path": "report.docx", "selector": "paragraph"})
+
+    assert message.status == "error"
+    assert _payload(message) == {
+        "ok": False,
+        "error": "officecli 调用失败",
+        "code": "officecli_failed",
+        "suggestion": "检查文件路径与格式，或调用 office_help 查看命令用法。",
+        "exit_code": 3,
+        "stderr_summary": "query failed",
+    }
+
+
 def test_office_query_rejects_invalid_depth_and_empty_selector(
     workdir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
