@@ -511,22 +511,27 @@ class SessionRuntime:
     def _build_agent(self) -> AgentGraph:
         model = self._model_factory(self._model_name)
         self._model = model
-        ask_user_tool = (
-            create_ask_user_tool(self._ask) if self._registry.is_enabled("ask_user") else None
+        raw_ask_user = [create_ask_user_tool(self._ask)]
+        self._registry.validate_group_tools("ask_user", [tool.name for tool in raw_ask_user])
+        ask_user_tool = next(
+            (tool for tool in raw_ask_user if self._registry.is_enabled(tool.name)),
+            None,
         )
         memory_tools: list[BaseTool] = []
         if self._memory is not None:
+            raw_memory_tools = create_memory_tools(self._memory)
+            self._registry.validate_group_tools(
+                "memory", [tool.name for tool in raw_memory_tools]
+            )
             memory_tools = [
-                tool
-                for tool in create_memory_tools(self._memory)
-                if self._registry.is_enabled(tool.name)
+                tool for tool in raw_memory_tools if self._registry.is_enabled(tool.name)
             ]
         boundary = WorkspaceBoundary.from_paths(
             self.workspace,
             self._session.meta.workspace_extra_dirs,
             readonly_dirs=(session_tmp_dir(self._session.meta.id),),
         )
-        shell_tool = (
+        raw_shell_tools = [
             create_run_shell_tool(
                 ShellSettings(
                     boundary=boundary,
@@ -535,29 +540,28 @@ class SessionRuntime:
                     max_output_chars=self._config.tools.shell_max_output_chars,
                 )
             )
-            if self._registry.is_enabled("run_shell")
-            else None
+        ]
+        self._registry.validate_group_tools("shell", [tool.name for tool in raw_shell_tools])
+        shell_tool = next(
+            (tool for tool in raw_shell_tools if self._registry.is_enabled(tool.name)),
+            None,
         )
-        office_tools: list[BaseTool] = []
-        if self._registry.enabled_names("office"):
-            office_tools = [
-                tool
-                for tool in office_tools_module.create_office_tools(
-                    office_tools_module.OfficeSettings(
-                        boundary=boundary,
-                        session_id=self._session.meta.id,
-                        view_max_rows=self._config.tools.office_view_max_rows,
-                    )
-                )
-                if self._registry.is_enabled(tool.name)
-            ]
-        image_tools: list[BaseTool] = []
-        if self._registry.is_enabled("view_image"):
-            image_tools = [
-                tool
-                for tool in create_image_tools(ImageSettings(boundary=boundary))
-                if self._registry.is_enabled(tool.name)
-            ]
+        raw_office_tools = office_tools_module.create_office_tools(
+            office_tools_module.OfficeSettings(
+                boundary=boundary,
+                session_id=self._session.meta.id,
+                view_max_rows=self._config.tools.office_view_max_rows,
+            )
+        )
+        self._registry.validate_group_tools("office", [tool.name for tool in raw_office_tools])
+        office_tools = [
+            tool for tool in raw_office_tools if self._registry.is_enabled(tool.name)
+        ]
+        raw_image_tools = create_image_tools(ImageSettings(boundary=boundary))
+        self._registry.validate_group_tools("image", [tool.name for tool in raw_image_tools])
+        image_tools = [
+            tool for tool in raw_image_tools if self._registry.is_enabled(tool.name)
+        ]
         self._checkpointer = InMemorySaver()
         return build_agent(
             self._config,

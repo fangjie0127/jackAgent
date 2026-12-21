@@ -33,6 +33,17 @@ class PolicyGuardMiddleware(AgentMiddleware):
         tool = raw_name if isinstance(raw_name, str) else ""
         raw_args = call.get("args")
         args: dict[str, Any] = raw_args if isinstance(raw_args, dict) else {}
+        if self._registry.meta(tool) is None:
+            content = json.dumps(
+                {"ok": False, "error": "工具调用被拒绝", "reason": f"未注册的工具：{tool}"},
+                ensure_ascii=False,
+            )
+            return ToolMessage(
+                content=content,
+                name=tool,
+                tool_call_id=str(call.get("id") or ""),
+                status="error",
+            )
         risk = self._registry.risk(tool)
         if self._engine.action_for(risk, tool, args) is ApprovalAction.DENY:
             reason = self._engine.dangerous_reason(risk, tool, args) or "当前审批策略禁止该工具调用"

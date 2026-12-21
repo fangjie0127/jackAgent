@@ -155,7 +155,7 @@ def office_tools_available() -> bool:
 
 
 def create_office_tools(settings: OfficeSettings) -> list[BaseTool]:
-    @tool
+    @tool("office_view")
     def office_view(
         path: str,
         mode: str = "text",
@@ -189,7 +189,7 @@ def create_office_tools(settings: OfficeSettings) -> list[BaseTool]:
             args.extend(["--max-lines", str(settings.view_max_rows)])
         return _tool_message(_run_officecli(args, OFFICECLI_TIMEOUT_S), "office_view", call_id)
 
-    @tool
+    @tool("office_query")
     def office_query(
         path: str,
         selector: str,
@@ -231,7 +231,7 @@ def create_office_tools(settings: OfficeSettings) -> list[BaseTool]:
             call_id,
         )
 
-    @tool
+    @tool("office_validate")
     def office_validate(
         path: str,
         tool_call_id: Annotated[str, InjectedToolCallId] = "",
@@ -251,7 +251,7 @@ def create_office_tools(settings: OfficeSettings) -> list[BaseTool]:
             call_id,
         )
 
-    @tool
+    @tool("office_render")
     def office_render(
         path: str,
         format: str = "html",
@@ -337,7 +337,7 @@ def create_office_tools(settings: OfficeSettings) -> list[BaseTool]:
             )
         return _tool_message(payload, "office_render", call_id)
 
-    @tool
+    @tool("office_help")
     def office_help(
         format: str | None = None,
         type: str | None = None,
@@ -386,7 +386,7 @@ def create_office_tools(settings: OfficeSettings) -> list[BaseTool]:
             call_id,
         )
 
-    @tool
+    @tool("office_create")
     def office_create(
         path: str,
         tool_call_id: Annotated[str, InjectedToolCallId] = "",
@@ -412,7 +412,7 @@ def create_office_tools(settings: OfficeSettings) -> list[BaseTool]:
             payload["path"] = str(resolved)
         return _tool_message(payload, "office_create", call_id)
 
-    @tool(args_schema=OfficeEditInput)
+    @tool("office_edit", args_schema=OfficeEditInput)
     def office_edit(
         command: str,
         args: list[str],

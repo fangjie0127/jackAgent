@@ -10,7 +10,7 @@ MEMORY_UNAVAILABLE_ERROR = "长期记忆服务不可用"
 
 
 def create_memory_tools(service: MemoryService) -> list[BaseTool]:
-    @tool
+    @tool("hindsight_recall")
     def hindsight_recall(query: str) -> str:
         """检索长期记忆，返回与查询相关的历史记忆条目。
 
@@ -29,7 +29,7 @@ def create_memory_tools(service: MemoryService) -> list[BaseTool]:
             return NO_MEMORIES_TEXT
         return "\n".join(f"{index}. {text}" for index, text in enumerate(recall.texts, start=1))
 
-    @tool
+    @tool("hindsight_reflect")
     def hindsight_reflect(query: str) -> str:
         """基于长期记忆归纳出对问题的回答。
 
@@ -46,7 +46,7 @@ def create_memory_tools(service: MemoryService) -> list[BaseTool]:
             )
         return text
 
-    @tool
+    @tool("hindsight_retain")
     def hindsight_retain(
         content: str,
         context: str | None = None,

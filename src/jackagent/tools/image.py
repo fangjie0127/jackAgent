@@ -29,7 +29,7 @@ class ImageSettings:
 
 
 def create_image_tools(settings: ImageSettings) -> list[BaseTool]:
-    @tool
+    @tool("view_image")
     def view_image(
         path: str,
         tool_call_id: Annotated[str, InjectedToolCallId] = "",

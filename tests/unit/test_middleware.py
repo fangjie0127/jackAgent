@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 from typing import Any, cast
 
+import pytest
 from langchain_core.messages import ToolMessage
 from langgraph.prebuilt.tool_node import ToolCallRequest
 
@@ -63,6 +64,29 @@ def test_guard_allows_normal_call_to_reach_handler() -> None:
     assert len(called) == 1
     assert isinstance(result, ToolMessage)
     assert result.content == "ok"
+
+
+@pytest.mark.parametrize(
+    "policy",
+    [ApprovalPolicy.AUTO, ApprovalPolicy.ASK, ApprovalPolicy.READONLY],
+)
+def test_guard_denies_unregistered_tool_even_when_auto(policy: ApprovalPolicy) -> None:
+    engine = ApprovalPolicyEngine(policy)
+    middleware = PolicyGuardMiddleware(_registry(), engine)
+    called: list[ToolCallRequest] = []
+
+    def handler(request: ToolCallRequest) -> ToolMessage:
+        called.append(request)
+        return ToolMessage(content="executed", name="shell_exec", tool_call_id="call_1")
+
+    result = middleware.wrap_tool_call(_request("shell_exec", {"command": "ls"}), handler)
+
+    assert called == []
+    assert isinstance(result, ToolMessage)
+    assert result.status == "error"
+    payload = json.loads(str(result.content))
+    assert payload["ok"] is False
+    assert payload["reason"] == "未注册的工具：shell_exec"
 
 
 def test_workspace_guard_resolves_shell_cwd_and_rejects_outside(

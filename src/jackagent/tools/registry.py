@@ -4,7 +4,10 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 
-from jackagent.config import Config
+from jackagent.config import Config, ConfigError
+from jackagent.security.paths import FS_PATH_ARGS
+
+TODO_TOOL_NAMES = frozenset({"write_todos"})
 
 
 class RiskLevel(StrEnum):
@@ -71,6 +74,7 @@ class ToolRegistry:
         memory_available: bool,
         office_available: bool,
     ) -> ToolRegistry:
+        _validate_catalog()
         enabled_groups = set(config.tools.enabled)
         readonly_only = config.agent.approval == "readonly"
         entries: list[ToolEntry] = []
@@ -106,3 +110,40 @@ class ToolRegistry:
             for entry in self._entries
             if entry.enabled and (group is None or entry.meta.group == group)
         ]
+
+    def validate_group_tools(self, group: str, actual_names: Sequence[str]) -> None:
+        expected = {entry.meta.name for entry in self._entries if entry.meta.group == group}
+        actual = set(actual_names)
+        if expected == actual:
+            return
+        missing = sorted(expected - actual)
+        extra = sorted(actual - expected)
+        details: list[str] = []
+        if missing:
+            details.append(f"catalog 缺少实现：{'、'.join(missing)}")
+        if extra:
+            details.append(f"实现未登记到 catalog：{'、'.join(extra)}")
+        raise ConfigError(f"工具注册不一致（分组 {group}）：{'；'.join(details)}")
+
+
+def _validate_catalog() -> None:
+    names = [meta.name for meta in TOOL_CATALOG]
+    duplicates = sorted({name for name in names if names.count(name) > 1})
+    if duplicates:
+        raise ConfigError(f"工具 catalog 存在重复工具名：{'、'.join(duplicates)}")
+    fs_names = {meta.name for meta in TOOL_CATALOG if meta.group == "fs"}
+    if fs_names != set(FS_PATH_ARGS):
+        missing = sorted(fs_names - set(FS_PATH_ARGS))
+        extra = sorted(set(FS_PATH_ARGS) - fs_names)
+        details: list[str] = []
+        if missing:
+            details.append(f"FS_PATH_ARGS 缺少：{'、'.join(missing)}")
+        if extra:
+            details.append(f"catalog 缺少：{'、'.join(extra)}")
+        raise ConfigError(f"fs 工具名不一致：{'；'.join(details)}")
+    todo_names = {meta.name for meta in TOOL_CATALOG if meta.group == "todo"}
+    if todo_names != TODO_TOOL_NAMES:
+        raise ConfigError(
+            f"todo 工具名不一致：期望 {'、'.join(sorted(TODO_TOOL_NAMES))}，"
+            f"实际 {'、'.join(sorted(todo_names)) or '无'}"
+        )

@@ -1,7 +1,10 @@
 from __future__ import annotations
 
-from jackagent.config import Config
-from jackagent.tools.registry import TOOL_CATALOG, RiskLevel, ToolRegistry
+import pytest
+
+from jackagent.config import Config, ConfigError
+from jackagent.tools import registry as registry_module
+from jackagent.tools.registry import TOOL_CATALOG, RiskLevel, ToolMeta, ToolRegistry
 
 
 def test_catalog_order_and_risks() -> None:
@@ -143,3 +146,56 @@ def test_unknown_tool_defaults_to_readonly_and_disabled() -> None:
     assert registry.meta("unknown") is None
     assert registry.risk("unknown") == RiskLevel.READONLY
     assert registry.is_enabled("unknown") is False
+
+
+def test_resolve_rejects_duplicate_catalog_names(monkeypatch: pytest.MonkeyPatch) -> None:
+    duplicate = (*TOOL_CATALOG, ToolMeta("ls", "fs", RiskLevel.READONLY, "重复工具"))
+    monkeypatch.setattr(registry_module, "TOOL_CATALOG", duplicate)
+
+    with pytest.raises(ConfigError, match="重复工具名：ls"):
+        ToolRegistry.resolve(Config(), memory_available=True, office_available=True)
+
+
+def test_resolve_rejects_fs_catalog_mismatch(monkeypatch: pytest.MonkeyPatch) -> None:
+    updated = tuple(
+        ToolMeta(
+            "ls_bad" if meta.name == "ls" else meta.name,
+            meta.group,
+            meta.risk,
+            meta.description,
+        )
+        for meta in TOOL_CATALOG
+    )
+    monkeypatch.setattr(registry_module, "TOOL_CATALOG", updated)
+
+    with pytest.raises(ConfigError, match="fs 工具名不一致"):
+        ToolRegistry.resolve(Config(), memory_available=True, office_available=True)
+
+
+def test_resolve_rejects_todo_catalog_mismatch(monkeypatch: pytest.MonkeyPatch) -> None:
+    updated = tuple(
+        ToolMeta(
+            "write_todo" if meta.name == "write_todos" else meta.name,
+            meta.group,
+            meta.risk,
+            meta.description,
+        )
+        for meta in TOOL_CATALOG
+    )
+    monkeypatch.setattr(registry_module, "TOOL_CATALOG", updated)
+
+    with pytest.raises(ConfigError, match="todo 工具名不一致"):
+        ToolRegistry.resolve(Config(), memory_available=True, office_available=True)
+
+
+def test_validate_group_tools_reports_missing_and_extra() -> None:
+    registry = ToolRegistry.resolve(Config(), memory_available=True, office_available=True)
+    registry.validate_group_tools("shell", ["run_shell"])
+
+    with pytest.raises(ConfigError) as exc_info:
+        registry.validate_group_tools("shell", ["shell_exec"])
+
+    message = str(exc_info.value)
+    assert "工具注册不一致（分组 shell）" in message
+    assert "catalog 缺少实现：run_shell" in message
+    assert "实现未登记到 catalog：shell_exec" in message

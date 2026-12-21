@@ -8,8 +8,10 @@ from pathlib import Path
 import pytest
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.tools import tool
 
-from jackagent.config import Config, MemoryConfig
+from jackagent.config import Config, ConfigError, MemoryConfig
+from jackagent.core import runner as runner_module
 from jackagent.core.events import Event
 from jackagent.core.memory import MemoryService, format_memory_block
 from jackagent.core.model import ModelError
@@ -24,8 +26,17 @@ from jackagent.core.session import (
     ToolResultRecord,
     UserMessageRecord,
 )
+from jackagent.tools import office as office_module
+from jackagent.tools import registry as registry_module
 from jackagent.tools.ask_user import non_interactive_ask
+from jackagent.tools.registry import TOOL_CATALOG, RiskLevel, ToolMeta
 from tests.unit.fakes import FakeHindsightClient, ScriptedChatModel
+
+
+@tool("shell_exec")
+def _renamed_shell(command: str) -> str:
+    """执行命令。"""
+    return command
 
 
 def _make_runtime(
@@ -693,3 +704,31 @@ def test_history_from_records_ignores_memory_audit_records(home_dir: Path, workd
     last_human = messages[4]
     assert isinstance(last_human, HumanMessage)
     assert last_human.content == "追问"
+
+
+def test_runtime_rejects_shell_factory_name_mismatch(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(runner_module, "create_run_shell_tool", lambda settings: _renamed_shell)
+
+    with pytest.raises(ConfigError, match="工具注册不一致（分组 shell）"):
+        _make_runtime(workdir, ScriptedChatModel(script=[]))
+
+
+def test_runtime_rejects_office_factory_missing_tools(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(office_module, "create_office_tools", lambda settings: [])
+
+    with pytest.raises(ConfigError, match="工具注册不一致（分组 office）"):
+        _make_runtime(workdir, ScriptedChatModel(script=[]))
+
+
+def test_runtime_rejects_catalog_entry_without_implementation(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    extra = (*TOOL_CATALOG, ToolMeta("office_extra", "office", RiskLevel.READONLY, "未实现"))
+    monkeypatch.setattr(registry_module, "TOOL_CATALOG", extra)
+
+    with pytest.raises(ConfigError, match="catalog 缺少实现：office_extra"):
+        _make_runtime(workdir, ScriptedChatModel(script=[]))

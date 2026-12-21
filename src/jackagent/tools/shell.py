@@ -27,7 +27,7 @@ class ShellSettings:
 
 
 def create_run_shell_tool(settings: ShellSettings) -> BaseTool:
-    @tool
+    @tool("run_shell")
     def run_shell(
         command: str,
         cwd: str | None = None,

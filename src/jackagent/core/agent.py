@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, cast, get_args
 
 from deepagents import (
     FilesystemMiddleware,
@@ -20,7 +20,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.prebuilt.tool_node import ToolCallRequest
 
-from jackagent.config import Config
+from jackagent.config import Config, ConfigError
 from jackagent.core.middleware import (
     PolicyGuardMiddleware,
     SystemTextNormalizeMiddleware,
@@ -73,6 +73,10 @@ def build_agent(
     system_prompt: str | None = None,
 ) -> AgentGraph:
     fs_tools = [cast(FsToolName, name) for name in registry.enabled_names("fs")]
+    known_fs_tools = frozenset(get_args(FsToolName)) - {"execute"}
+    invalid_fs_tools = sorted(set(fs_tools) - known_fs_tools)
+    if invalid_fs_tools:
+        raise ConfigError(f"fs 工具名与 deepagents 不一致：{'、'.join(invalid_fs_tools)}")
     hidden_tools: frozenset[str] = frozenset()
     if not fs_tools:
         fs_tools = ["read_file"]
@@ -86,6 +90,12 @@ def build_agent(
         grep_max_count=config.tools.grep_max_matches,
         permissions=permissions,
     )
+    actual_fs_tools = sorted(tool.name for tool in filesystem.tools)
+    if actual_fs_tools != sorted(fs_tools):
+        raise ConfigError(
+            f"fs 工具未按预期创建：期望 {'、'.join(sorted(fs_tools))}，"
+            f"实际 {'、'.join(actual_fs_tools) or '无'}"
+        )
     tools: list[BaseTool] = [*memory_tools]
     if ask_user_tool is not None:
         tools.insert(0, ask_user_tool)
@@ -105,7 +115,9 @@ def build_agent(
         ToolVisibilityMiddleware(hidden_tools),
     ]
     if registry.is_enabled("write_todos"):
-        middleware.append(TodoListMiddleware())
+        todo_middleware = TodoListMiddleware()
+        registry.validate_group_tools("todo", [tool.name for tool in todo_middleware.tools])
+        middleware.append(todo_middleware)
         middleware.append(SystemTextNormalizeMiddleware())
     graph = create_deep_agent(
         model=model,

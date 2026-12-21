@@ -13,7 +13,7 @@ def non_interactive_ask(question: str, options: list[str] | None = None) -> str:
 
 
 def create_ask_user_tool(ask: Callable[[str, list[str] | None], str]) -> BaseTool:
-    @tool
+    @tool("ask_user")
     def ask_user(question: str, options: list[str] | None = None) -> str:
         """向用户提出澄清问题并等待回答。信息不足、存在多种合理做法或需要用户确认时使用。
 
