@@ -33,6 +33,7 @@ from jackagent.core.session import (
     MemoryRetainRecord,
     Session,
     SessionRecord,
+    SessionStore,
     ToolCallRecord,
     ToolResultRecord,
     UserMessageRecord,
@@ -192,6 +193,16 @@ class SessionRuntime:
         if self._memory is not None:
             self._memory.rebind(self.workspace)
         self._agent = self._build_agent()
+
+    def clear_session(self) -> Session:
+        previous = self._session.meta
+        new_session = SessionStore().create(
+            cwd=Path(previous.cwd),
+            workspace_extra_dirs=previous.workspace_extra_dirs,
+            model=self._config.model.name,
+        )
+        self.switch_session(new_session)
+        return new_session
 
     def run_turn(self, user_text: str) -> Iterator[Event]:
         self._session.append_user_message(user_text)

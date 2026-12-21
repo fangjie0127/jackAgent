@@ -10,7 +10,7 @@ from langchain_core.messages import AIMessage
 
 from jackagent.config import Config
 from jackagent.core.runner import SessionRuntime
-from jackagent.core.session import Session, SessionStore
+from jackagent.core.session import Session, SessionStore, UserMessageRecord
 from jackagent.tools.ask_user import non_interactive_ask
 from jackagent.ui.render import JsonRenderer, TextRenderer
 from jackagent.ui.repl import InputFn, run_repl
@@ -71,6 +71,7 @@ def test_repl_commands_help_model_sessions_and_exit(
     assert "jackAgent 交互式会话" in captured.out
     assert "/help" in captured.out
     assert "/sessions" in captured.out
+    assert "/clear" in captured.out
     assert "当前模型：deepseek-chat" in captured.out
     assert "已切换到模型 other-model" in captured.out
     assert f"* {session.meta.id}" in captured.out
@@ -205,6 +206,49 @@ def test_repl_switch_session_restores_history(
         "UserMessageRecord",
         "AssistantMessageRecord",
     ]
+
+
+def test_repl_clear_starts_new_session_and_keeps_old_file(
+    home_dir: Path, workdir: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store = SessionStore()
+    session = store.create(cwd=workdir, workspace_extra_dirs=[], model="m")
+    fake = ScriptedChatModel(
+        script=[AIMessage(content="第一轮回答"), AIMessage(content="第二轮回答")]
+    )
+    runtime = _runtime_for(session, fake)
+
+    run_repl(
+        runtime,
+        TextRenderer(),
+        _input_fn(["第一轮问题", "/model other-model", "/clear", "第二轮问题", "/exit"]),
+    )
+
+    captured = capsys.readouterr()
+    assert runtime.session.meta.id != session.meta.id
+    assert runtime.model_name == "deepseek-chat"
+    assert (
+        f"已开始新会话 {runtime.session.meta.id}，旧会话 {session.meta.id} 已保留。" in captured.out
+    )
+    old = store.load(session.meta.id)
+    assert [type(record).__name__ for record in old.records] == [
+        "UserMessageRecord",
+        "AssistantMessageRecord",
+    ]
+    new = store.load(runtime.session.meta.id)
+    assert new.meta.cwd == session.meta.cwd
+    assert new.meta.workspace_extra_dirs == session.meta.workspace_extra_dirs
+    assert new.meta.model == "deepseek-chat"
+    assert [type(record).__name__ for record in new.records] == [
+        "UserMessageRecord",
+        "AssistantMessageRecord",
+    ]
+    first_record = new.records[0]
+    assert isinstance(first_record, UserMessageRecord)
+    assert first_record.content == "第二轮问题"
+    seen_contents = [str(message.content) for message in fake.seen_messages[-1]]
+    assert "第二轮问题" in seen_contents
+    assert "第一轮问题" not in seen_contents
 
 
 def test_repl_exits_on_eof(

@@ -17,6 +17,7 @@ HELP_TEXT = """可用命令：
 /model <name>      临时切换当前会话模型（不写回配置）
 /sessions          列出当前 Workspace 的会话
 /sessions <id>     切换到指定会话
+/clear             结束当前会话并开始新会话（旧会话保留）
 /exit              退出
 
 直接输入内容并回车即可开始对话。"""
@@ -98,6 +99,9 @@ def _handle_command(runtime: SessionRuntime, renderer: Renderer, text: str) -> b
         else:
             _list_sessions(runtime, renderer)
         return False
+    if command == "/clear":
+        _clear_session(runtime, renderer)
+        return False
     if command in {"/exit", "/quit"}:
         return True
     renderer.error(f"未知命令：{command}，输入 /help 查看可用命令。")
@@ -134,3 +138,9 @@ def _switch_session(runtime: SessionRuntime, renderer: Renderer, session_id: str
         )
     runtime.switch_session(target)
     renderer.human(f"已切换到会话 {target.meta.id}。")
+
+
+def _clear_session(runtime: SessionRuntime, renderer: Renderer) -> None:
+    previous_id = runtime.session.meta.id
+    new_session = runtime.clear_session()
+    renderer.human(f"已开始新会话 {new_session.meta.id}，旧会话 {previous_id} 已保留。")
