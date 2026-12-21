@@ -14,6 +14,7 @@ def test_catalog_order_and_risks() -> None:
         ("fs", "glob", RiskLevel.READONLY),
         ("fs", "grep", RiskLevel.READONLY),
         ("shell", "run_shell", RiskLevel.EXEC),
+        ("todo", "write_todos", RiskLevel.READONLY),
         ("ask_user", "ask_user", RiskLevel.READONLY),
         ("memory", "hindsight_recall", RiskLevel.READONLY),
         ("memory", "hindsight_reflect", RiskLevel.READONLY),

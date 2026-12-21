@@ -18,6 +18,7 @@ HELP_TEXT = """可用命令：
 /sessions          列出当前 Workspace 的会话
 /sessions <id>     切换到指定会话
 /clear             结束当前会话并开始新会话（旧会话保留）
+/compact           压缩早期对话并生成摘要
 /exit              退出
 
 直接输入内容并回车即可开始对话。"""
@@ -102,6 +103,9 @@ def _handle_command(runtime: SessionRuntime, renderer: Renderer, text: str) -> b
     if command == "/clear":
         _clear_session(runtime, renderer)
         return False
+    if command == "/compact":
+        _compact_session(runtime, renderer)
+        return False
     if command in {"/exit", "/quit"}:
         return True
     renderer.error(f"未知命令：{command}，输入 /help 查看可用命令。")
@@ -144,3 +148,17 @@ def _clear_session(runtime: SessionRuntime, renderer: Renderer) -> None:
     previous_id = runtime.session.meta.id
     new_session = runtime.clear_session()
     renderer.human(f"已开始新会话 {new_session.meta.id}，旧会话 {previous_id} 已保留。")
+
+
+def _compact_session(runtime: SessionRuntime, renderer: Renderer) -> None:
+    try:
+        result = runtime.compact()
+    except ModelError as exc:
+        renderer.error(exc.message)
+        return
+    if result is None:
+        renderer.human("当前会话轮数不足，无需压缩（至少保留最近 6 轮）。")
+        return
+    renderer.human(
+        f"已压缩早期对话：{result.replaced_count} 条记录已替换为摘要。\n{result.content}"
+    )

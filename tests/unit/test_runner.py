@@ -108,6 +108,7 @@ def test_run_turn_executes_read_file_tool_and_streams_events(workdir: Path) -> N
         "read_file",
         "run_shell",
         "write_file",
+        "write_todos",
     ]
 
     second_call_messages = fake.seen_messages[1]

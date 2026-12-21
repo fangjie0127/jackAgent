@@ -15,6 +15,7 @@ from jackagent.core.session import (
     Session,
     SessionError,
     SessionStore,
+    SummaryRecord,
     ToolCallRecord,
     ToolResultRecord,
     UserMessageRecord,
@@ -390,3 +391,59 @@ def test_store_delete_missing_or_invalid_session_raises(home_dir: Path, workdir:
         store.delete("20260101-000000-abcdef")
     with pytest.raises(SessionError, match="会话 ID 无效"):
         store.delete("../../etc/passwd")
+
+
+def test_session_summary_record_roundtrip(home_dir: Path, workdir: Path) -> None:
+    store = SessionStore()
+    session = store.create(cwd=workdir, workspace_extra_dirs=[], model="m")
+    session.append_user_message("早期问题")
+    session.append_assistant_message("早期回答")
+    summary = session.append_summary(
+        content="早期摘要内容", replaced_until="2026-01-01T00:00:00+00:00"
+    )
+
+    assert summary.content == "早期摘要内容"
+    assert summary.replaced_until == "2026-01-01T00:00:00+00:00"
+
+    lines = session.path.read_text(encoding="utf-8").splitlines()
+    records = [json.loads(line) for line in lines]
+    assert records[-1]["type"] == "summary"
+    assert records[-1]["content"] == "早期摘要内容"
+    assert records[-1]["replaced_until"] == "2026-01-01T00:00:00+00:00"
+    assert "ts" in records[-1]
+
+    loaded = store.load(session.meta.id)
+    assert loaded.records == session.records
+    loaded_summary = loaded.records[-1]
+    assert isinstance(loaded_summary, SummaryRecord)
+    assert loaded_summary.content == "早期摘要内容"
+    assert loaded_summary.replaced_until == "2026-01-01T00:00:00+00:00"
+
+
+def test_session_summary_record_invalid_fields_raise_session_error(
+    home_dir: Path, workdir: Path
+) -> None:
+    store = SessionStore()
+    store.directory.mkdir(parents=True, exist_ok=True)
+    path = store.directory / "20260101-000000-abcdef.jsonl"
+    meta_line = (
+        '{"type":"session_meta","id":"20260101-000000-abcdef","cwd":"/x",'
+        '"workspace_extra_dirs":[],"model":"m","created_at":"t"}'
+    )
+    base = {
+        "type": "summary",
+        "content": "摘要",
+        "replaced_until": "t",
+        "ts": "t",
+    }
+    invalid_records = [
+        {key: value for key, value in base.items() if key != "content"},
+        {key: value for key, value in base.items() if key != "replaced_until"},
+        {**base, "content": 3},
+        {**base, "replaced_until": None},
+        {key: value for key, value in base.items() if key != "ts"},
+    ]
+    for record in invalid_records:
+        path.write_text(f"{meta_line}\n{json.dumps(record)}\n", encoding="utf-8")
+        with pytest.raises(SessionError):
+            store.load("20260101-000000-abcdef")

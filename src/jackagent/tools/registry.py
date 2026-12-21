@@ -37,6 +37,7 @@ TOOL_CATALOG: tuple[ToolMeta, ...] = (
     ToolMeta("glob", "fs", RiskLevel.READONLY, "按模式查找工作区文件"),
     ToolMeta("grep", "fs", RiskLevel.READONLY, "在工作区文件中搜索文本"),
     ToolMeta("run_shell", "shell", RiskLevel.EXEC, "在工作区执行 shell 命令"),
+    ToolMeta("write_todos", "todo", RiskLevel.READONLY, "维护任务清单并展示进度"),
     ToolMeta("ask_user", "ask_user", RiskLevel.READONLY, "向用户提出澄清问题"),
     ToolMeta("hindsight_recall", "memory", RiskLevel.READONLY, "检索长期记忆"),
     ToolMeta("hindsight_reflect", "memory", RiskLevel.READONLY, "基于长期记忆归纳回答"),

@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import json
 import sys
-from typing import Protocol
+from collections.abc import Mapping
+from typing import Any, Protocol
 
 from rich.console import Console
 from rich.live import Live
@@ -87,6 +88,39 @@ class TextRenderer:
             highlight=False,
             soft_wrap=True,
         )
+        if event.tool == "write_todos":
+            self._print_todo_progress(event.args or {})
+
+    def _print_todo_progress(self, args: dict[str, Any]) -> None:
+        raw = args.get("todos")
+        if not isinstance(raw, list):
+            return
+        items: list[tuple[str, str]] = []
+        for entry in raw:
+            if not isinstance(entry, Mapping):
+                continue
+            content = entry.get("content")
+            status = entry.get("status")
+            text = content if isinstance(content, str) else str(content or "")
+            items.append((text, status if isinstance(status, str) else ""))
+        if not items:
+            return
+        done = sum(1 for _, status in items if status == "completed")
+        self._out.print(
+            f"任务进度：{done}/{len(items)}",
+            style="cyan",
+            markup=False,
+            highlight=False,
+            soft_wrap=True,
+        )
+        for content, status in items:
+            label = _TODO_STATUS_LABELS.get(status, "待办")
+            self._out.print(
+                f"[{label}] {content}",
+                markup=False,
+                highlight=False,
+                soft_wrap=True,
+            )
 
     def _print_tool_call_end(self, event: Event) -> None:
         status = "成功" if event.ok else "失败"
@@ -115,6 +149,13 @@ class JsonRenderer:
 
     def error(self, text: str) -> None:
         _write_stderr(f"错误：{text}")
+
+
+_TODO_STATUS_LABELS = {
+    "completed": "完成",
+    "in_progress": "进行中",
+    "pending": "待办",
+}
 
 
 def _write_stderr(text: str) -> None:

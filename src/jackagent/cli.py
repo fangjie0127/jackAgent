@@ -45,6 +45,7 @@ from jackagent.core.session import (
     SessionError,
     SessionRecord,
     SessionStore,
+    SummaryRecord,
     ToolCallRecord,
     ToolResultRecord,
     UserMessageRecord,
@@ -372,6 +373,8 @@ def _format_session_record(record: SessionRecord) -> str:
         return f"{record.ts} [工具结果] {record.name} {status}：{record.summary}"
     if isinstance(record, ApprovalRecord):
         return f"{record.ts} [审批] {record.call_id} {record.decision}"
+    if isinstance(record, SummaryRecord):
+        return f"{record.ts} [摘要] {record.content}"
     if isinstance(record, MemoryRecallRecord):
         return (
             f"{record.ts} [记忆检索] bank={record.bank} hits={record.hits} "

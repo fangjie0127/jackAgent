@@ -346,6 +346,7 @@ def test_cli_one_shot_calls_read_only_file_tools(
         "read_file",
         "run_shell",
         "write_file",
+        "write_todos",
     ]
     files = _session_files(Path.home())
     assert len(files) == 1

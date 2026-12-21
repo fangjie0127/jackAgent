@@ -5,7 +5,7 @@ from collections.abc import Callable, Mapping
 from typing import Any
 
 from langchain.agents.middleware import AgentMiddleware
-from langchain_core.messages import ToolMessage
+from langchain_core.messages import SystemMessage, ToolMessage
 from langgraph.prebuilt.tool_node import ToolCallRequest
 from langgraph.types import Command
 
@@ -136,3 +136,34 @@ def _tool_name(tool: Any) -> str | None:
         return name if isinstance(name, str) else None
     name = getattr(tool, "name", None)
     return name if isinstance(name, str) else None
+
+
+class SystemTextNormalizeMiddleware(AgentMiddleware):
+    def wrap_model_call(
+        self,
+        request: Any,
+        handler: Callable[[Any], Any],
+    ) -> Any:
+        system_message = request.system_message
+        if isinstance(system_message, SystemMessage):
+            normalized = _normalize_system_content(system_message.content)
+            if normalized is not None:
+                request = request.override(system_message=SystemMessage(content=normalized))
+        return handler(request)
+
+
+def _normalize_system_content(content: Any) -> str | None:
+    if not isinstance(content, list) or not content:
+        return None
+    parts: list[str] = []
+    for block in content:
+        if isinstance(block, str):
+            parts.append(block)
+            continue
+        if isinstance(block, Mapping) and block.get("type") == "text":
+            text = block.get("text")
+            if isinstance(text, str):
+                parts.append(text)
+                continue
+        return None
+    return "".join(parts)

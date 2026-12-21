@@ -22,7 +22,18 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 
 from jackagent.config import Config
-from jackagent.core.agent import AgentGraph, build_agent
+from jackagent.core.agent import SYSTEM_PROMPT, AgentGraph, build_agent
+from jackagent.core.compaction import (
+    SUMMARY_PREFIX,
+    CompactionResult,
+    build_compaction_plan,
+    estimate_tokens,
+    format_tool_result_index,
+    merge_tool_result_index,
+    should_auto_compact,
+    summarize_records,
+)
+from jackagent.core.context import build_system_prompt, load_project_context
 from jackagent.core.events import Event, EventFactory
 from jackagent.core.memory import MemoryService, compose_user_content
 from jackagent.core.model import ModelError, classify_model_error
@@ -34,9 +45,11 @@ from jackagent.core.session import (
     Session,
     SessionRecord,
     SessionStore,
+    SummaryRecord,
     ToolCallRecord,
     ToolResultRecord,
     UserMessageRecord,
+    save_tool_result_archive,
     session_tmp_dir,
 )
 from jackagent.security.paths import WorkspaceBoundary
@@ -61,7 +74,26 @@ from jackagent.tools.shell import ShellSettings, create_run_shell_tool
 
 
 def history_from_records(records: Sequence[SessionRecord]) -> list[AnyMessage]:
-    messages: list[AnyMessage] = []
+    summary = _latest_summary(records)
+    if summary is None:
+        effective_records: list[SessionRecord] = list(records)
+        messages: list[AnyMessage] = []
+    else:
+        result_ids = {record.call_id for record in records if isinstance(record, ToolResultRecord)}
+        preserved = [
+            record
+            for record in records
+            if isinstance(record, ToolCallRecord)
+            and record.ts <= summary.replaced_until
+            and record.call_id not in result_ids
+        ]
+        kept = [
+            record
+            for record in records
+            if not isinstance(record, SummaryRecord) and record.ts > summary.replaced_until
+        ]
+        effective_records = [*preserved, *kept]
+        messages = [HumanMessage(content=f"{SUMMARY_PREFIX}\n{summary.content}")]
     pending_calls: list[ToolCallRecord] = []
     pending_results: list[ToolResultRecord] = []
 
@@ -93,7 +125,7 @@ def history_from_records(records: Sequence[SessionRecord]) -> list[AnyMessage]:
             )
         pending_results.clear()
 
-    for record in records:
+    for record in effective_records:
         if isinstance(record, UserMessageRecord):
             flush_calls()
             flush_results()
@@ -108,11 +140,21 @@ def history_from_records(records: Sequence[SessionRecord]) -> list[AnyMessage]:
         elif isinstance(record, ToolResultRecord):
             flush_calls()
             pending_results.append(record)
-        elif isinstance(record, MemoryRecallRecord | MemoryRetainRecord | ApprovalRecord):
+        elif isinstance(
+            record,
+            MemoryRecallRecord | MemoryRetainRecord | ApprovalRecord | SummaryRecord,
+        ):
             continue
     flush_calls()
     flush_results()
     return messages
+
+
+def _latest_summary(records: Sequence[SessionRecord]) -> SummaryRecord | None:
+    for record in reversed(records):
+        if isinstance(record, SummaryRecord):
+            return record
+    return None
 
 
 @dataclass
@@ -166,6 +208,8 @@ class SessionRuntime:
         self._checkpointer = InMemorySaver()
         self._events = EventFactory(session.meta.id)
         self._history = history_from_records(session.records)
+        self._context = load_project_context(self.workspace)
+        self._model: BaseChatModel
         self._agent = self._build_agent()
 
     @property
@@ -192,6 +236,7 @@ class SessionRuntime:
         self._policy_engine.remembered.clear()
         if self._memory is not None:
             self._memory.rebind(self.workspace)
+        self._context = load_project_context(self.workspace)
         self._agent = self._build_agent()
 
     def clear_session(self) -> Session:
@@ -207,12 +252,13 @@ class SessionRuntime:
     def run_turn(self, user_text: str) -> Iterator[Event]:
         self._session.append_user_message(user_text)
         self._history.append(HumanMessage(content=user_text))
-        memory_block = self._recall_block(user_text)
         state = _TurnState()
         thread_id = self._session.meta.id
         self._checkpointer.delete_thread(thread_id)
         run_config: RunnableConfig = {"configurable": {"thread_id": thread_id}}
         try:
+            self._auto_compact(user_text)
+            memory_block = self._recall_block(user_text)
             stream = self._agent.stream(
                 {"messages": self._messages_for_model(user_text, memory_block)},
                 stream_mode=["messages", "updates"],
@@ -242,6 +288,47 @@ class SessionRuntime:
         self._session.append_assistant_message(assistant_text, usage)
         yield self._events.turn_end(usage)
         self._retain_turn(user_text, assistant_text)
+
+    def compact(self) -> CompactionResult | None:
+        plan = build_compaction_plan(self._session.records)
+        if plan is None:
+            return None
+        try:
+            summary = summarize_records(self._model, plan.conversation_text)
+        except ModelError:
+            raise
+        except Exception as exc:
+            raise classify_model_error(exc, self._config.model.api_key_env) from exc
+        archived = [
+            (
+                entry,
+                save_tool_result_archive(
+                    self._session.meta.id,
+                    entry.index,
+                    entry.record.call_id,
+                    entry.record.content,
+                ),
+            )
+            for entry in plan.tool_results
+        ]
+        index_text = merge_tool_result_index(
+            plan.previous_index,
+            format_tool_result_index(archived),
+        )
+        if index_text:
+            summary = f"{summary}\n\n{index_text}" if summary else index_text
+        self._session.append_summary(content=summary, replaced_until=plan.replaced_until)
+        self._history = history_from_records(self._session.records)
+        return CompactionResult(
+            content=summary,
+            replaced_until=plan.replaced_until,
+            replaced_count=plan.replaced_count,
+        )
+
+    def _auto_compact(self, user_text: str) -> None:
+        estimate = estimate_tokens(self._session.records, user_text)
+        if should_auto_compact(estimate, self._config.model.context_window):
+            self.compact()
 
     def _run_stream(
         self,
@@ -388,6 +475,7 @@ class SessionRuntime:
 
     def _build_agent(self) -> AgentGraph:
         model = self._model_factory(self._model_name)
+        self._model = model
         ask_user_tool = (
             create_ask_user_tool(self._ask) if self._registry.is_enabled("ask_user") else None
         )
@@ -427,6 +515,7 @@ class SessionRuntime:
             registry=self._registry,
             policy_engine=self._policy_engine,
             checkpointer=self._checkpointer,
+            system_prompt=build_system_prompt(SYSTEM_PROMPT, self._context),
         )
 
     def _on_messages_chunk(self, chunk: Any, state: _TurnState) -> Event | None:

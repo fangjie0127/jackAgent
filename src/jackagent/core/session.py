@@ -45,6 +45,14 @@ def save_session_output(session_id: str, call_id: str, content: str) -> Path:
     return path
 
 
+def save_tool_result_archive(session_id: str, index: int, call_id: str, content: str) -> Path:
+    archive_dir = session_tmp_dir(session_id) / "tool_results"
+    archive_dir.mkdir(parents=True, exist_ok=True)
+    path = archive_dir / f"{index:04d}-{_safe_call_id(call_id)}.txt"
+    path.write_text(content, encoding="utf-8")
+    return path
+
+
 def _validate_session_id(session_id: str) -> None:
     if not SESSION_ID_PATTERN.match(session_id):
         raise SessionError(f"会话 ID 无效：{session_id}")
@@ -161,6 +169,13 @@ class ApprovalRecord:
     ts: str
 
 
+@dataclass(frozen=True)
+class SummaryRecord:
+    content: str
+    replaced_until: str
+    ts: str
+
+
 SessionRecord = (
     UserMessageRecord
     | ToolCallRecord
@@ -169,6 +184,7 @@ SessionRecord = (
     | MemoryRecallRecord
     | MemoryRetainRecord
     | ApprovalRecord
+    | SummaryRecord
 )
 
 
@@ -307,6 +323,11 @@ class Session:
 
     def append_approval(self, *, call_id: str, decision: str) -> ApprovalRecord:
         record = ApprovalRecord(call_id=call_id, decision=decision, ts=utc_now_iso())
+        self._append(record)
+        return record
+
+    def append_summary(self, *, content: str, replaced_until: str) -> SummaryRecord:
+        record = SummaryRecord(content=content, replaced_until=replaced_until, ts=utc_now_iso())
         self._append(record)
         return record
 
@@ -488,6 +509,12 @@ def _parse_record_line(line: str, session_id: str, line_number: int) -> SessionR
             decision=_require_str(data, "decision"),
             ts=ts,
         )
+    if record_type == "summary":
+        return SummaryRecord(
+            content=_require_str(data, "content"),
+            replaced_until=_require_str(data, "replaced_until"),
+            ts=ts,
+        )
     raise SessionError(f"会话 {session_id} 第 {line_number} 行类型未知：{record_type!r}")
 
 
@@ -550,6 +577,13 @@ def _record_to_dict(record: SessionRecord) -> dict[str, Any]:
             "type": "approval",
             "call_id": record.call_id,
             "decision": record.decision,
+            "ts": record.ts,
+        }
+    if isinstance(record, SummaryRecord):
+        return {
+            "type": "summary",
+            "content": record.content,
+            "replaced_until": record.replaced_until,
             "ts": record.ts,
         }
     data = {

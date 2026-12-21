@@ -13,7 +13,7 @@ from deepagents import (
     register_harness_profile,
 )
 from deepagents.backends import FilesystemBackend
-from langchain.agents.middleware import InterruptOnConfig
+from langchain.agents.middleware import InterruptOnConfig, TodoListMiddleware
 from langchain_core.language_models import BaseChatModel
 from langchain_core.tools import BaseTool
 from langgraph.checkpoint.memory import InMemorySaver
@@ -23,6 +23,7 @@ from langgraph.prebuilt.tool_node import ToolCallRequest
 from jackagent.config import Config
 from jackagent.core.middleware import (
     PolicyGuardMiddleware,
+    SystemTextNormalizeMiddleware,
     ToolVisibilityMiddleware,
     WorkspaceGuardMiddleware,
 )
@@ -67,6 +68,7 @@ def build_agent(
     registry: ToolRegistry,
     policy_engine: ApprovalPolicyEngine,
     checkpointer: InMemorySaver,
+    system_prompt: str | None = None,
 ) -> AgentGraph:
     fs_tools = [cast(FsToolName, name) for name in registry.enabled_names("fs")]
     hidden_tools: frozenset[str] = frozenset()
@@ -98,10 +100,13 @@ def build_agent(
         WorkspaceGuardMiddleware(boundary),
         ToolVisibilityMiddleware(hidden_tools),
     ]
+    if registry.is_enabled("write_todos"):
+        middleware.append(TodoListMiddleware())
+        middleware.append(SystemTextNormalizeMiddleware())
     graph = create_deep_agent(
         model=model,
         tools=tools,
-        system_prompt=SYSTEM_PROMPT,
+        system_prompt=SYSTEM_PROMPT if system_prompt is None else system_prompt,
         middleware=middleware,
         permissions=permissions,
         backend=backend,
