@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -1107,5 +1108,92 @@ def test_sessions_delete_missing_or_invalid_exits_2(workdir: Path) -> None:
     assert "未找到会话" in missing.stderr
 
     invalid = runner.invoke(app, ["sessions", "delete", "bad-id"])
+    assert invalid.exit_code == 2
+    assert "会话 ID 无效" in invalid.stderr
+
+
+def test_sessions_list_empty(workdir: Path) -> None:
+    result = runner.invoke(app, ["sessions", "list"])
+    assert result.exit_code == 0
+    assert "暂无会话。" in result.stdout
+
+
+def test_sessions_list_shows_sessions_newest_first(home_dir: Path, workdir: Path) -> None:
+    store = SessionStore()
+    first = store.create(cwd=workdir, workspace_extra_dirs=[], model="model-a")
+    time.sleep(0.002)
+    second = store.create(cwd=workdir, workspace_extra_dirs=[], model="model-b")
+
+    result = runner.invoke(app, ["sessions", "list"])
+
+    assert result.exit_code == 0
+    for meta in (first.meta, second.meta):
+        line = next(line for line in result.stdout.splitlines() if meta.id in line)
+        assert meta.model in line
+        assert meta.created_at in line
+        assert meta.cwd in line
+    assert result.stdout.index(second.meta.id) < result.stdout.index(first.meta.id)
+
+
+def test_sessions_show_prints_metadata_and_records(home_dir: Path, workdir: Path) -> None:
+    store = SessionStore()
+    session = store.create(
+        cwd=workdir,
+        workspace_extra_dirs=["extra"],
+        model="deepseek-chat",
+    )
+    session.append_user_message("读一下 README")
+    session.append_memory_recall(bank="bank-1", query="README", hits=2, injected_chars=128)
+    session.append_tool_call(
+        call_id="c1",
+        name="read_file",
+        args={"file_path": "README.md"},
+        risk="readonly",
+    )
+    session.append_approval(call_id="c1", decision="allow")
+    session.append_tool_result(
+        call_id="c1",
+        name="read_file",
+        ok=True,
+        content="hello world\n",
+    )
+    session.append_memory_retain(bank="bank-1", chars=42, operation_id="op-1")
+    session.append_assistant_message("总结：hello world")
+
+    result = runner.invoke(app, ["sessions", "show", session.meta.id])
+
+    assert result.exit_code == 0
+    assert f"会话 ID：{session.meta.id}" in result.stdout
+    assert f"Workspace：{workdir.resolve()}" in result.stdout
+    assert f"额外目录：{(workdir / 'extra').resolve()}" in result.stdout
+    assert "模型：deepseek-chat" in result.stdout
+    assert f"创建时间：{session.meta.created_at}" in result.stdout
+    assert "记录数：7" in result.stdout
+    assert "[用户] 读一下 README" in result.stdout
+    assert "[记忆检索] bank=bank-1 hits=2 injected_chars=128 query=README" in result.stdout
+    assert '[工具调用] read_file {"file_path": "README.md"}' in result.stdout
+    assert "[审批] c1 allow" in result.stdout
+    assert "[工具结果] read_file 成功：hello world" in result.stdout
+    assert "[记忆写入] bank=bank-1 chars=42 operation_id=op-1" in result.stdout
+    assert "[助手] 总结：hello world" in result.stdout
+
+
+def test_sessions_show_session_without_records(home_dir: Path, workdir: Path) -> None:
+    session = SessionStore().create(cwd=workdir, workspace_extra_dirs=[], model="m")
+
+    result = runner.invoke(app, ["sessions", "show", session.meta.id])
+
+    assert result.exit_code == 0
+    assert "记录数：0" in result.stdout
+    assert "暂无记录。" in result.stdout
+    assert "额外目录：无" in result.stdout
+
+
+def test_sessions_show_missing_or_invalid_exits_2(workdir: Path) -> None:
+    missing = runner.invoke(app, ["sessions", "show", "20260101-000000-abcdef"])
+    assert missing.exit_code == 2
+    assert "未找到会话" in missing.stderr
+
+    invalid = runner.invoke(app, ["sessions", "show", "bad-id"])
     assert invalid.exit_code == 2
     assert "会话 ID 无效" in invalid.stderr

@@ -37,7 +37,18 @@ from jackagent.core.model import (
     probe_tool_calling,
 )
 from jackagent.core.runner import SessionRuntime
-from jackagent.core.session import Session, SessionError, SessionStore
+from jackagent.core.session import (
+    ApprovalRecord,
+    AssistantMessageRecord,
+    MemoryRecallRecord,
+    Session,
+    SessionError,
+    SessionRecord,
+    SessionStore,
+    ToolCallRecord,
+    ToolResultRecord,
+    UserMessageRecord,
+)
 from jackagent.security.policy import ApprovalCallback, ApprovalError, ApprovalPolicy
 from jackagent.security.redact import redact_mapping
 from jackagent.tools.ask_user import non_interactive_ask
@@ -314,6 +325,60 @@ def tools_command() -> None:
             "启用" if entry.enabled else "未启用",
         )
     Console(width=120).print(table)
+
+
+@sessions_app.command("list")
+@_handle_errors
+def sessions_list() -> None:
+    sessions = SessionStore().list_sessions()
+    if not sessions:
+        typer.echo("暂无会话。")
+        return
+    for meta in sessions:
+        typer.echo(f"{meta.id}  {meta.model}  {meta.created_at}  {meta.cwd}")
+
+
+@sessions_app.command("show")
+@_handle_errors
+def sessions_show(session_id: Annotated[str, typer.Argument(help="要查看的会话 ID。")]) -> None:
+    session = SessionStore().load(session_id)
+    meta = session.meta
+    extra_dirs = "、".join(meta.workspace_extra_dirs) or "无"
+    typer.echo(f"会话 ID：{meta.id}")
+    typer.echo(f"Workspace：{meta.cwd}")
+    typer.echo(f"额外目录：{extra_dirs}")
+    typer.echo(f"模型：{meta.model}")
+    typer.echo(f"创建时间：{meta.created_at}")
+    typer.echo(f"记录数：{len(session.records)}")
+    records = session.records
+    if not records:
+        typer.echo("暂无记录。")
+        return
+    typer.echo("")
+    for record in records:
+        typer.echo(_format_session_record(record))
+
+
+def _format_session_record(record: SessionRecord) -> str:
+    if isinstance(record, UserMessageRecord):
+        return f"{record.ts} [用户] {record.content}"
+    if isinstance(record, AssistantMessageRecord):
+        return f"{record.ts} [助手] {record.content}"
+    if isinstance(record, ToolCallRecord):
+        args = json.dumps(record.args, ensure_ascii=False, sort_keys=True)
+        return f"{record.ts} [工具调用] {record.name} {args}"
+    if isinstance(record, ToolResultRecord):
+        status = "成功" if record.ok else "失败"
+        return f"{record.ts} [工具结果] {record.name} {status}：{record.summary}"
+    if isinstance(record, ApprovalRecord):
+        return f"{record.ts} [审批] {record.call_id} {record.decision}"
+    if isinstance(record, MemoryRecallRecord):
+        return (
+            f"{record.ts} [记忆检索] bank={record.bank} hits={record.hits} "
+            f"injected_chars={record.injected_chars} query={record.query}"
+        )
+    operation = f" operation_id={record.operation_id}" if record.operation_id is not None else ""
+    return f"{record.ts} [记忆写入] bank={record.bank} chars={record.chars}{operation}"
 
 
 @sessions_app.command("delete")
