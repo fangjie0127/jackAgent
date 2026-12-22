@@ -39,6 +39,7 @@ from jackagent.core.model import (
 from jackagent.core.observability import (
     estimate_cost,
     load_trace_records,
+    probe_langfuse_connection,
     resolve_trace_dir,
     summarize_trace,
 )
@@ -234,6 +235,7 @@ def root(
     )
     effective_model = model or session.meta.model
     memory = None if no_memory else _build_memory_service(config, Path(session.meta.cwd))
+    runtime: SessionRuntime | None = None
     try:
         runtime = SessionRuntime(
             config=config,
@@ -251,6 +253,8 @@ def root(
             return
         run_repl(runtime, renderer, use_prompt_toolkit=output_format is OutputFormat.TEXT)
     finally:
+        if runtime is not None:
+            runtime.close()
         if memory is not None:
             memory.close()
 
@@ -642,6 +646,15 @@ def _check_memory(config: Config) -> _Check:
         service.close()
 
 
+def _check_langfuse(config: Config) -> _Check | None:
+    if config.observability.provider != "langfuse":
+        return None
+    status = probe_langfuse_connection()
+    if status.ok:
+        return _Check("Langfuse", True, status.detail)
+    return _Check("Langfuse", False, status.detail, warn=True)
+
+
 @app.command("doctor")
 @_handle_errors
 def doctor() -> None:
@@ -657,6 +670,9 @@ def doctor() -> None:
         _check_headless_browser(),
         _check_git(),
     ]
+    langfuse_check = _check_langfuse(config)
+    if langfuse_check is not None:
+        checks.append(langfuse_check)
     for check in checks:
         if check.ok:
             status = "[OK]"

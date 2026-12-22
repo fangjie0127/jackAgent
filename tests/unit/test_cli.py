@@ -12,6 +12,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage
 from typer.testing import CliRunner
 
+import jackagent.core.observability as observability_module
 from jackagent import __version__
 from jackagent import cli as cli_module
 from jackagent.cli import app
@@ -1492,3 +1493,134 @@ def test_sessions_show_missing_or_invalid_exits_2(workdir: Path) -> None:
     invalid = runner.invoke(app, ["sessions", "show", "bad-id"])
     assert invalid.exit_code == 2
     assert "会话 ID 无效" in invalid.stderr
+
+
+class _FakeLangfuseClient:
+    def __init__(self, *, auth_error: Exception | None = None) -> None:
+        self.auth_error = auth_error
+        self.shutdown_calls = 0
+
+    def auth_check(self) -> bool:
+        if self.auth_error is not None:
+            raise self.auth_error
+        return True
+
+    def shutdown(self) -> None:
+        self.shutdown_calls += 1
+
+
+def _set_langfuse_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-langfuse-plain-value")
+    monkeypatch.setenv("LANGFUSE_SECRET_KEY", "sk-langfuse-plain-value")
+    monkeypatch.setenv("LANGFUSE_BASE_URL", "http://langfuse.local")
+
+
+def _patch_langfuse_client(monkeypatch: pytest.MonkeyPatch, client: Any) -> None:
+    def create_client(**kwargs: Any) -> Any:
+        return client
+
+    monkeypatch.setattr(observability_module, "_create_langfuse_client", create_client)
+
+
+def _doctor_base_config(workdir: Path) -> None:
+    _write(
+        workdir / ".jackagent" / "config.toml",
+        '[memory]\nenabled = false\n[observability]\nprovider = "langfuse"\n',
+    )
+
+
+def test_doctor_omits_langfuse_check_for_provider_local(
+    monkeypatch: pytest.MonkeyPatch, workdir: Path
+) -> None:
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    _patch_model(monkeypatch, ScriptedChatModel(script=[]))
+    _patch_probes(monkeypatch)
+    _patch_officecli(monkeypatch)
+    _patch_browser(monkeypatch)
+    _write(workdir / ".jackagent" / "config.toml", "[memory]\nenabled = false\n")
+    result = runner.invoke(app, ["doctor"])
+    assert result.exit_code == 0
+    assert "Langfuse" not in result.stdout
+
+
+def test_doctor_langfuse_reports_ok_when_connected(
+    monkeypatch: pytest.MonkeyPatch, workdir: Path
+) -> None:
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    _patch_model(monkeypatch, ScriptedChatModel(script=[]))
+    _patch_probes(monkeypatch)
+    _patch_officecli(monkeypatch)
+    _patch_browser(monkeypatch)
+    _doctor_base_config(workdir)
+    _set_langfuse_env(monkeypatch)
+    client = _FakeLangfuseClient()
+    _patch_langfuse_client(monkeypatch, client)
+
+    result = runner.invoke(app, ["doctor"])
+
+    assert result.exit_code == 0
+    assert "[OK] Langfuse：已连接（http://langfuse.local）" in result.stdout
+    assert "sk-langfuse-plain-value" not in result.stdout
+    assert client.shutdown_calls == 1
+
+
+def test_doctor_langfuse_missing_env_warns_without_failing(
+    monkeypatch: pytest.MonkeyPatch, workdir: Path
+) -> None:
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    _patch_model(monkeypatch, ScriptedChatModel(script=[]))
+    _patch_probes(monkeypatch)
+    _patch_officecli(monkeypatch)
+    _patch_browser(monkeypatch)
+    _doctor_base_config(workdir)
+
+    result = runner.invoke(app, ["doctor"])
+
+    assert result.exit_code == 0
+    assert "[WARN] Langfuse：" in result.stdout
+    assert "缺少环境变量" in result.stdout
+    assert "LANGFUSE_PUBLIC_KEY" in result.stdout
+    assert "已降级到本地 trace，不影响对话" in result.stdout
+    assert "[FAIL]" not in result.stdout
+
+
+def test_doctor_langfuse_unreachable_warns_without_failing(
+    monkeypatch: pytest.MonkeyPatch, workdir: Path
+) -> None:
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    _patch_model(monkeypatch, ScriptedChatModel(script=[]))
+    _patch_probes(monkeypatch)
+    _patch_officecli(monkeypatch)
+    _patch_browser(monkeypatch)
+    _doctor_base_config(workdir)
+    _set_langfuse_env(monkeypatch)
+    client = _FakeLangfuseClient(auth_error=RuntimeError("connection refused"))
+    _patch_langfuse_client(monkeypatch, client)
+
+    result = runner.invoke(app, ["doctor"])
+
+    assert result.exit_code == 0
+    assert "[WARN] Langfuse：" in result.stdout
+    assert "connection refused" in result.stdout
+    assert "已降级到本地 trace，不影响对话" in result.stdout
+    assert "sk-langfuse-plain-value" not in result.stdout
+    assert "[FAIL]" not in result.stdout
+    assert client.shutdown_calls == 1
+
+
+def test_config_show_langfuse_provider_does_not_print_env_secrets(
+    monkeypatch: pytest.MonkeyPatch, workdir: Path
+) -> None:
+    _write(
+        workdir / ".jackagent" / "config.toml",
+        '[observability]\nprovider = "langfuse"\n',
+    )
+    _set_langfuse_env(monkeypatch)
+
+    result = runner.invoke(app, ["config", "show"])
+
+    assert result.exit_code == 0
+    data = json.loads(result.stdout)
+    assert data["observability"]["provider"] == "langfuse"
+    assert "pk-langfuse-plain-value" not in result.stdout
+    assert "sk-langfuse-plain-value" not in result.stdout
