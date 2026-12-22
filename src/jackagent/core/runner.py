@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal, cast
 
+from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import (
     AIMessage,
@@ -39,7 +40,11 @@ from jackagent.core.context import build_system_prompt, load_project_context
 from jackagent.core.events import Event, EventFactory
 from jackagent.core.memory import MemoryService, compose_user_content
 from jackagent.core.model import ModelError, classify_model_error
-from jackagent.core.observability import TraceCallbackHandler, TraceRecorder
+from jackagent.core.observability import (
+    LangfuseReporter,
+    TraceCallbackHandler,
+    TraceRecorder,
+)
 from jackagent.core.session import (
     ApprovalRecord,
     AssistantMessageRecord,
@@ -235,6 +240,28 @@ class SessionRuntime:
         self._context = load_project_context(self.workspace)
         self._model: BaseChatModel
         self._agent = self._build_agent()
+        self._langfuse = LangfuseReporter(config.observability, enabled=trace_enabled)
+
+    def close(self) -> None:
+        self._langfuse.close()
+
+    def _callbacks(self) -> list[BaseCallbackHandler]:
+        callbacks: list[BaseCallbackHandler] = [self._trace_handler]
+        if self._langfuse.handler is not None:
+            callbacks.append(self._langfuse.handler)
+        return callbacks
+
+    def _run_metadata(self) -> dict[str, Any]:
+        metadata: dict[str, Any] = {
+            "model": self._model_name,
+            "mode": self._mode.value,
+            "approval_policy": self._policy_engine.policy.value,
+        }
+        if self._memory is not None:
+            metadata["memory_bank"] = self._memory.bank_id
+        if self._langfuse.handler is not None:
+            metadata["langfuse_session_id"] = self._session.meta.id
+        return metadata
 
     @property
     def session(self) -> Session:
@@ -317,7 +344,8 @@ class SessionRuntime:
         thread_id = self._session.meta.id
         run_config: RunnableConfig = {
             "configurable": {"thread_id": thread_id},
-            "callbacks": [self._trace_handler],
+            "callbacks": self._callbacks(),
+            "metadata": self._run_metadata(),
         }
         try:
             self._apply_skill_for_text(user_text)
@@ -393,7 +421,7 @@ class SessionRuntime:
             summary = summarize_records(
                 self._model,
                 plan.conversation_text,
-                config={"callbacks": [self._trace_handler]},
+                config={"callbacks": self._callbacks(), "metadata": self._run_metadata()},
             )
         except ModelError as exc:
             self._record_compaction_span(plan, trigger, started, error_code=exc.code)

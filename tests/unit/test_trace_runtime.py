@@ -1,13 +1,16 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 import pytest
-from langchain_core.messages import AIMessage
+from langchain_core.callbacks import BaseCallbackHandler
+from langchain_core.messages import AIMessage, BaseMessage
 
+import jackagent.core.observability as observability_module
 from jackagent.config import AgentConfig, Config, MemoryConfig, ObservabilityConfig
 from jackagent.core.memory import MemoryService
 from jackagent.core.model import ModelError
@@ -426,3 +429,219 @@ def test_switch_session_binds_new_trace_file(home_dir: Path, workdir: Path) -> N
     assert records_a[0]["trace_id"] != records_b[0]["trace_id"]
     assert _single(records_b, "session")["model"] == "deepseek-chat"
     assert _single(records_b, "turn")["turn"] == 1
+
+
+class _FakeLangfuseClient:
+    def __init__(self) -> None:
+        self.shutdown_calls = 0
+
+    def auth_check(self) -> bool:
+        return True
+
+    def shutdown(self) -> None:
+        self.shutdown_calls += 1
+
+
+class _RecordingCallbackHandler(BaseCallbackHandler):
+    def __init__(self) -> None:
+        self.metadata_entries: list[dict[str, Any]] = []
+
+    def on_chain_start(
+        self,
+        serialized: dict[str, Any],
+        inputs: dict[str, Any],
+        *,
+        run_id: UUID,
+        parent_run_id: UUID | None = None,
+        tags: list[str] | None = None,
+        metadata: dict[str, Any] | None = None,
+        **kwargs: Any,
+    ) -> None:
+        self._record(metadata)
+
+    def on_chat_model_start(
+        self,
+        serialized: dict[str, Any],
+        messages: list[list[BaseMessage]],
+        *,
+        run_id: UUID,
+        parent_run_id: UUID | None = None,
+        tags: list[str] | None = None,
+        metadata: dict[str, Any] | None = None,
+        **kwargs: Any,
+    ) -> None:
+        self._record(metadata)
+
+    def _record(self, metadata: Mapping[str, Any] | None) -> None:
+        if isinstance(metadata, Mapping):
+            self.metadata_entries.append(dict(metadata))
+
+
+def _set_langfuse_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-langfuse-test")
+    monkeypatch.setenv("LANGFUSE_SECRET_KEY", "sk-langfuse-test")
+    monkeypatch.setenv("LANGFUSE_BASE_URL", "http://langfuse.test")
+
+
+def _patch_langfuse_factories(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    client: Any,
+    handler: Any,
+) -> None:
+    def create_client(**kwargs: Any) -> Any:
+        return client
+
+    def create_handler(*, public_key: str) -> Any:
+        return handler
+
+    monkeypatch.setattr(observability_module, "_create_langfuse_client", create_client)
+    monkeypatch.setattr(observability_module, "_create_langfuse_handler", create_handler)
+
+
+def test_langfuse_provider_reports_metadata_and_keeps_local_trace(
+    monkeypatch: pytest.MonkeyPatch, home_dir: Path, workdir: Path
+) -> None:
+    _set_langfuse_env(monkeypatch)
+    langfuse_client = _FakeLangfuseClient()
+    handler = _RecordingCallbackHandler()
+    _patch_langfuse_factories(monkeypatch, client=langfuse_client, handler=handler)
+    memory_config = MemoryConfig()
+    service = MemoryService(
+        memory_config, workdir, client=FakeHindsightClient(), warn=lambda _: None
+    )
+    config = Config(
+        observability=ObservabilityConfig(provider="langfuse"),
+        memory=memory_config,
+    )
+    fake = ScriptedChatModel(script=[AIMessage(content="回答")])
+    runtime, session = _make_runtime(workdir, fake, config=config, memory=service)
+
+    events = list(runtime.run_turn("你好"))
+    runtime.close()
+
+    assert events[-1].type == "turn_end"
+    path = _trace_path(home_dir, session.meta.id)
+    assert path.is_file()
+    assert _single(_read_records(path), "turn")["ok"] is True
+    expected = {
+        "langfuse_session_id": session.meta.id,
+        "model": "deepseek-chat",
+        "mode": "auto",
+        "approval_policy": "ask",
+        "memory_bank": service.bank_id,
+    }
+    assert handler.metadata_entries
+    assert any(expected.items() <= entry.items() for entry in handler.metadata_entries)
+    assert langfuse_client.shutdown_calls == 1
+
+
+def test_langfuse_provider_passes_metadata_to_compaction_model_calls(
+    monkeypatch: pytest.MonkeyPatch, home_dir: Path, workdir: Path
+) -> None:
+    _set_langfuse_env(monkeypatch)
+    langfuse_client = _FakeLangfuseClient()
+    handler = _RecordingCallbackHandler()
+    _patch_langfuse_factories(monkeypatch, client=langfuse_client, handler=handler)
+    memory_config = MemoryConfig()
+    service = MemoryService(
+        memory_config, workdir, client=FakeHindsightClient(), warn=lambda _: None
+    )
+    config = Config(
+        observability=ObservabilityConfig(provider="langfuse"),
+        memory=memory_config,
+    )
+    fake = ScriptedChatModel(script=[AIMessage(content="摘要内容")])
+    runtime, session = _make_runtime(
+        workdir, fake, config=config, memory=service, model_name="custom-model"
+    )
+    _append_turns(session, 7, last_usage=None)
+    handler.metadata_entries.clear()
+
+    result = runtime.compact()
+    runtime.close()
+
+    assert result is not None
+    expected = {
+        "langfuse_session_id": session.meta.id,
+        "model": "custom-model",
+        "mode": "auto",
+        "approval_policy": "ask",
+        "memory_bank": service.bank_id,
+    }
+    assert handler.metadata_entries
+    assert any(expected.items() <= entry.items() for entry in handler.metadata_entries)
+    assert langfuse_client.shutdown_calls == 1
+
+
+def test_langfuse_init_failure_warns_once_and_turn_keeps_local_trace(
+    monkeypatch: pytest.MonkeyPatch,
+    home_dir: Path,
+    workdir: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _set_langfuse_env(monkeypatch)
+
+    def missing(**kwargs: Any) -> Any:
+        raise ImportError("No module named 'langfuse'")
+
+    monkeypatch.setattr(observability_module, "_create_langfuse_client", missing)
+    config = Config(observability=ObservabilityConfig(provider="langfuse"))
+    fake = ScriptedChatModel(script=[AIMessage(content="回答")])
+    runtime, session = _make_runtime(workdir, fake, config=config)
+
+    events = list(runtime.run_turn("你好"))
+    runtime.close()
+
+    assert events[-1].type == "turn_end"
+    captured = capsys.readouterr()
+    assert "警告：Langfuse 上报不可用" in captured.err
+    assert "已降级到本地 trace，不影响对话" in captured.err
+    assert captured.err.count("Langfuse 上报不可用") == 1
+    path = _trace_path(home_dir, session.meta.id)
+    assert path.is_file()
+    assert _single(_read_records(path), "turn")["ok"] is True
+
+
+def test_langfuse_provider_with_trace_disabled_creates_no_client(
+    monkeypatch: pytest.MonkeyPatch, home_dir: Path, workdir: Path
+) -> None:
+    _set_langfuse_env(monkeypatch)
+
+    def fail(**kwargs: Any) -> Any:
+        raise AssertionError("trace disabled must not create a langfuse client")
+
+    monkeypatch.setattr(observability_module, "_create_langfuse_client", fail)
+    session = SessionStore().create(cwd=workdir, workspace_extra_dirs=[], model="deepseek-chat")
+    fake = ScriptedChatModel(script=[AIMessage(content="回答")])
+    runtime = SessionRuntime(
+        config=Config(observability=ObservabilityConfig(provider="langfuse")),
+        session=session,
+        model_name="deepseek-chat",
+        model_factory=lambda name: fake,
+        ask=non_interactive_ask,
+        memory=None,
+        trace_enabled=False,
+    )
+
+    events = list(runtime.run_turn("你好"))
+    runtime.close()
+
+    assert events[-1].type == "turn_end"
+    assert not _trace_path(home_dir, session.meta.id).exists()
+
+
+def test_runtime_close_shuts_down_langfuse_client(
+    monkeypatch: pytest.MonkeyPatch, workdir: Path
+) -> None:
+    _set_langfuse_env(monkeypatch)
+    langfuse_client = _FakeLangfuseClient()
+    handler = _RecordingCallbackHandler()
+    _patch_langfuse_factories(monkeypatch, client=langfuse_client, handler=handler)
+    config = Config(observability=ObservabilityConfig(provider="langfuse"))
+    fake = ScriptedChatModel(script=[])
+    runtime, _session = _make_runtime(workdir, fake, config=config)
+
+    assert langfuse_client.shutdown_calls == 0
+    runtime.close()
+    assert langfuse_client.shutdown_calls == 1
