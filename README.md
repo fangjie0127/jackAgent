@@ -58,3 +58,39 @@ jackagent sessions delete <session_id> # 删除会话时一并清理对应 trace
 ```
 
 trace 写入失败只告警，不阻断对话；`capture_tool_io = false` 时仅记录工具名、分组、风险等级、审批决定、耗时与输入输出大小等元数据。
+
+## Langfuse 可观察后端（可选）
+
+默认使用本地 trace；如需在 Langfuse 面板按 Session 查看 trace，安装可选 extra 并启用：
+
+```bash
+uv sync --extra langfuse
+# 或：pip install -e ".[langfuse]"
+```
+
+```toml
+[observability]
+provider = "langfuse"
+```
+
+凭证只从环境变量读取，不写入配置文件，`jackagent config show` 也不会输出：
+
+```bash
+export LANGFUSE_PUBLIC_KEY=pk-...
+export LANGFUSE_SECRET_KEY=sk-...
+export LANGFUSE_BASE_URL=http://localhost:3000
+```
+
+启用后本地 trace 仍照常写入，Langfuse 侧以 `session_id = session.id` 聚合 trace，metadata 包含模型、模式、审批策略与 Memory Bank。未安装 extra、环境变量缺失、服务不可达或鉴权失败时只告警一次并降级到本地 trace，不影响对话；`jackagent doctor` 会在 `provider = "langfuse"` 时检查连通性（异常显示 WARN）。`--no-trace` 同时关闭本地 trace 与 Langfuse 上报。
+
+自托管 Langfuse：
+
+```bash
+git clone https://github.com/langfuse/langfuse.git
+cd langfuse
+docker compose up -d
+```
+
+在 `docker-compose.yml` 中为 `langfuse-web` 与 `langfuse-worker` 设置 `TELEMETRY_ENABLED: "false"`，关闭默认遥测；随后把 `LANGFUSE_BASE_URL` 指向自托管地址（如 `http://localhost:3000`）。
+
+提示词与 `skills/*.md` 仍由仓库和 git 管理，不迁移到 Langfuse Prompt Management。
