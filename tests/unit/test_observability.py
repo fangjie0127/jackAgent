@@ -1,19 +1,25 @@
 from __future__ import annotations
 
 import json
+import sys
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+import pytest
 from langchain_core.outputs import LLMResult
 
+import jackagent.core.observability as observability_module
 from jackagent.config import ObservabilityConfig
 from jackagent.core.observability import (
+    LangfuseReporter,
     TraceCallbackHandler,
     TraceRecorder,
     TraceStats,
     estimate_cost,
     load_trace_records,
+    probe_langfuse_connection,
     resolve_trace_dir,
     summarize_trace,
     trace_file_path,
@@ -278,3 +284,293 @@ def test_load_trace_records_filters_session_and_skips_bad_lines(tmp_path: Path) 
 def test_resolve_trace_dir_expands_user(home_dir: Path) -> None:
     config = ObservabilityConfig(trace_dir="~/custom/traces")
     assert resolve_trace_dir(config) == home_dir / "custom" / "traces"
+
+
+class _FakeLangfuseClient:
+    def __init__(
+        self,
+        *,
+        auth_result: bool = True,
+        auth_error: Exception | None = None,
+        shutdown_error: Exception | None = None,
+    ) -> None:
+        self.auth_result = auth_result
+        self.auth_error = auth_error
+        self.shutdown_error = shutdown_error
+        self.shutdown_calls = 0
+
+    def auth_check(self) -> bool:
+        if self.auth_error is not None:
+            raise self.auth_error
+        return self.auth_result
+
+    def shutdown(self) -> None:
+        self.shutdown_calls += 1
+        if self.shutdown_error is not None:
+            raise self.shutdown_error
+
+
+@dataclass
+class _MaskPayload:
+    content: str
+
+
+class _MaskModel:
+    def model_dump(self) -> dict[str, str]:
+        return {"content": "sk-1234567890abcdef"}
+
+
+def _set_langfuse_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-langfuse-test")
+    monkeypatch.setenv("LANGFUSE_SECRET_KEY", "sk-langfuse-test")
+    monkeypatch.setenv("LANGFUSE_BASE_URL", "http://langfuse.test")
+
+
+def _patch_langfuse_factories(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    client: Any,
+    handler: Any = None,
+    captured: dict[str, Any] | None = None,
+) -> None:
+    def create_client(**kwargs: Any) -> Any:
+        if captured is not None:
+            captured.update(kwargs)
+        return client
+
+    monkeypatch.setattr(observability_module, "_create_langfuse_client", create_client)
+    monkeypatch.setattr(
+        observability_module,
+        "_create_langfuse_handler",
+        lambda *, public_key: handler,
+    )
+
+
+@pytest.mark.parametrize(
+    ("config", "enabled"),
+    [
+        (ObservabilityConfig(provider="local"), True),
+        (ObservabilityConfig(provider="none"), True),
+        (ObservabilityConfig(provider="langfuse"), False),
+    ],
+)
+def test_langfuse_reporter_disabled_for_local_none_and_flag_off(
+    monkeypatch: pytest.MonkeyPatch,
+    config: ObservabilityConfig,
+    enabled: bool,
+) -> None:
+    _set_langfuse_env(monkeypatch)
+
+    def fail(**kwargs: Any) -> Any:
+        raise AssertionError("disabled reporter must not create a client")
+
+    monkeypatch.setattr(observability_module, "_create_langfuse_client", fail)
+    reporter = LangfuseReporter(config, enabled=enabled)
+    assert reporter.enabled is False
+    assert reporter.handler is None
+
+
+def test_langfuse_reporter_missing_extra_warns_once_and_degrades(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _set_langfuse_env(monkeypatch)
+
+    def missing(**kwargs: Any) -> Any:
+        raise ImportError("No module named 'langfuse'")
+
+    monkeypatch.setattr(observability_module, "_create_langfuse_client", missing)
+    warnings: list[str] = []
+    reporter = LangfuseReporter(ObservabilityConfig(provider="langfuse"), warn=warnings.append)
+
+    assert len(warnings) == 1
+    assert "未安装 langfuse 可选依赖" in warnings[0]
+    assert "已降级到本地 trace，不影响对话" in warnings[0]
+    assert reporter.enabled is False
+    assert reporter.handler is None
+
+
+def test_langfuse_reporter_missing_env_reports_names_without_values(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-plain-secret-value")
+    warnings: list[str] = []
+    reporter = LangfuseReporter(ObservabilityConfig(provider="langfuse"), warn=warnings.append)
+
+    assert len(warnings) == 1
+    assert "LANGFUSE_SECRET_KEY" in warnings[0]
+    assert "LANGFUSE_BASE_URL" in warnings[0]
+    assert "LANGFUSE_PUBLIC_KEY" not in warnings[0]
+    assert "pk-plain-secret-value" not in warnings[0]
+    assert "已降级到本地 trace，不影响对话" in warnings[0]
+    assert reporter.enabled is False
+    assert reporter.handler is None
+
+
+@pytest.mark.parametrize(
+    ("auth_result", "auth_error"),
+    [(False, None), (True, RuntimeError("connection refused"))],
+)
+def test_langfuse_reporter_auth_failure_warns_and_shuts_down(
+    monkeypatch: pytest.MonkeyPatch,
+    auth_result: bool,
+    auth_error: Exception | None,
+) -> None:
+    _set_langfuse_env(monkeypatch)
+    client = _FakeLangfuseClient(auth_result=auth_result, auth_error=auth_error)
+    _patch_langfuse_factories(monkeypatch, client=client, handler=object())
+    warnings: list[str] = []
+    reporter = LangfuseReporter(ObservabilityConfig(provider="langfuse"), warn=warnings.append)
+
+    assert len(warnings) == 1
+    assert "已降级到本地 trace，不影响对话" in warnings[0]
+    if auth_error is not None:
+        assert "connection refused" in warnings[0]
+    else:
+        assert "鉴权失败" in warnings[0]
+    assert client.shutdown_calls == 1
+    assert reporter.enabled is False
+    assert reporter.handler is None
+
+
+def test_langfuse_reporter_success_exposes_handler_and_close_shuts_down_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _set_langfuse_env(monkeypatch)
+    client = _FakeLangfuseClient()
+    handler = object()
+    _patch_langfuse_factories(monkeypatch, client=client, handler=handler)
+    warnings: list[str] = []
+    reporter = LangfuseReporter(ObservabilityConfig(provider="langfuse"), warn=warnings.append)
+
+    assert warnings == []
+    assert reporter.enabled is True
+    assert reporter.handler is handler
+    reporter.close()
+    assert client.shutdown_calls == 1
+    assert reporter.enabled is False
+    assert reporter.handler is None
+    reporter.close()
+    assert client.shutdown_calls == 1
+
+
+def test_langfuse_reporter_passes_redacting_mask_only_when_redact_enabled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _set_langfuse_env(monkeypatch)
+    captured: dict[str, Any] = {}
+    client = _FakeLangfuseClient()
+    _patch_langfuse_factories(monkeypatch, client=client, handler=object(), captured=captured)
+    LangfuseReporter(ObservabilityConfig(provider="langfuse", redact=True))
+
+    mask = captured["mask"]
+    assert callable(mask)
+    redacted = mask(
+        data={
+            "api_key": "plain-secret",
+            "note": "token sk-1234567890abcdef",
+            "payload": _MaskPayload(content="sk-1234567890abcdef"),
+            "model": _MaskModel(),
+        }
+    )
+    assert redacted["api_key"] == "***"
+    assert redacted["note"] == "token ***"
+    assert redacted["payload"] == {"content": "***"}
+    assert redacted["model"] == {"content": "***"}
+
+    disabled_captured: dict[str, Any] = {}
+    _patch_langfuse_factories(
+        monkeypatch,
+        client=_FakeLangfuseClient(),
+        handler=object(),
+        captured=disabled_captured,
+    )
+    LangfuseReporter(ObservabilityConfig(provider="langfuse", redact=False))
+    assert disabled_captured["mask"] is None
+
+
+def test_langfuse_reporter_and_probe_degrade_when_extra_not_installed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _set_langfuse_env(monkeypatch)
+    monkeypatch.setitem(sys.modules, "langfuse", None)
+    warnings: list[str] = []
+
+    reporter = LangfuseReporter(ObservabilityConfig(provider="langfuse"), warn=warnings.append)
+    status = probe_langfuse_connection()
+
+    assert reporter.enabled is False
+    assert reporter.handler is None
+    assert len(warnings) == 1
+    assert "未安装 langfuse 可选依赖" in warnings[0]
+    assert "已降级到本地 trace，不影响对话" in warnings[0]
+    assert status.ok is False
+    assert "未安装 langfuse 可选依赖" in status.detail
+
+
+def test_probe_langfuse_connection_success_reports_base_url_and_shuts_down(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _set_langfuse_env(monkeypatch)
+    client = _FakeLangfuseClient()
+    _patch_langfuse_factories(monkeypatch, client=client)
+
+    status = probe_langfuse_connection()
+
+    assert status.ok is True
+    assert status.detail == "已连接（http://langfuse.test）"
+    assert client.shutdown_calls == 1
+
+
+def test_probe_langfuse_connection_missing_env_reports_names_without_values(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LANGFUSE_SECRET_KEY", "sk-plain-secret-value")
+    status = probe_langfuse_connection()
+
+    assert status.ok is False
+    assert "LANGFUSE_PUBLIC_KEY" in status.detail
+    assert "LANGFUSE_BASE_URL" in status.detail
+    assert "sk-plain-secret-value" not in status.detail
+    assert "已降级到本地 trace，不影响对话" in status.detail
+
+
+def test_probe_langfuse_connection_missing_extra_degrades(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _set_langfuse_env(monkeypatch)
+
+    def missing(**kwargs: Any) -> Any:
+        raise ImportError("No module named 'langfuse'")
+
+    monkeypatch.setattr(observability_module, "_create_langfuse_client", missing)
+    status = probe_langfuse_connection()
+
+    assert status.ok is False
+    assert "未安装 langfuse 可选依赖" in status.detail
+    assert "已降级到本地 trace，不影响对话" in status.detail
+
+
+@pytest.mark.parametrize(
+    ("auth_result", "auth_error", "expected"),
+    [
+        (False, None, "鉴权失败"),
+        (True, RuntimeError("connection refused"), "connection refused"),
+    ],
+)
+def test_probe_langfuse_connection_auth_failures_degrade_and_shut_down(
+    monkeypatch: pytest.MonkeyPatch,
+    auth_result: bool,
+    auth_error: Exception | None,
+    expected: str,
+) -> None:
+    _set_langfuse_env(monkeypatch)
+    client = _FakeLangfuseClient(auth_result=auth_result, auth_error=auth_error)
+    _patch_langfuse_factories(monkeypatch, client=client)
+
+    status = probe_langfuse_connection()
+
+    assert status.ok is False
+    assert expected in status.detail
+    assert "已降级到本地 trace，不影响对话" in status.detail
+    assert "sk-langfuse-test" not in status.detail
+    assert client.shutdown_calls == 1

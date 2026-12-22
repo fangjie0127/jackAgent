@@ -22,6 +22,7 @@ dependencies = [
 
 [project.optional-dependencies]
 litellm = ["langchain-litellm"]
+langfuse = ["langfuse"]
 
 [project.scripts]
 jackagent = "jackagent.cli:app"

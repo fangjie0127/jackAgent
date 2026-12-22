@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import contextlib
 import json
+import os
 import secrets
 import sys
 import time
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, fields, is_dataclass
 from pathlib import Path
 from typing import Any, Literal
 from uuid import UUID
@@ -16,7 +18,12 @@ from langchain_core.outputs import LLMResult
 
 from jackagent.config import ObservabilityConfig
 from jackagent.core.events import utc_now_iso
-from jackagent.security.redact import redact_mapping
+from jackagent.security.redact import REDACTED, is_secret_key, redact_mapping, redact_string
+
+LANGFUSE_PUBLIC_KEY_ENV = "LANGFUSE_PUBLIC_KEY"
+LANGFUSE_SECRET_KEY_ENV = "LANGFUSE_SECRET_KEY"
+LANGFUSE_BASE_URL_ENV = "LANGFUSE_BASE_URL"
+LANGFUSE_MISSING_EXTRA_HINT = "未安装 langfuse 可选依赖，请执行 uv sync --extra langfuse"
 
 SpanName = Literal[
     "session",
@@ -185,6 +192,224 @@ class TraceCallbackHandler(BaseCallbackHandler):
         if started is None:
             return 0
         return int((time.monotonic() - started) * 1000)
+
+
+@dataclass(frozen=True)
+class LangfuseSettings:
+    public_key: str
+    secret_key: str
+    base_url: str
+
+
+@dataclass(frozen=True)
+class LangfuseConnectionStatus:
+    ok: bool
+    detail: str
+
+
+def _redact_langfuse_data(*, data: Any, **kwargs: Any) -> Any:
+    return _redact_langfuse_value(data)
+
+
+def _redact_langfuse_value(value: Any) -> Any:
+    if isinstance(value, str):
+        return redact_string(value)
+    if isinstance(value, Mapping):
+        return {
+            key: REDACTED
+            if isinstance(key, str) and is_secret_key(key)
+            else _redact_langfuse_value(item)
+            for key, item in value.items()
+        }
+    if isinstance(value, list | tuple):
+        return [_redact_langfuse_value(item) for item in value]
+    if is_dataclass(value) and not isinstance(value, type):
+        return {
+            field.name: _redact_langfuse_value(getattr(value, field.name))
+            for field in fields(value)
+        }
+    model_dump = getattr(value, "model_dump", None)
+    if callable(model_dump):
+        return _redact_langfuse_value(model_dump())
+    return value
+
+
+def _create_langfuse_client(
+    *,
+    public_key: str,
+    secret_key: str,
+    base_url: str,
+    mask: Callable[..., Any] | None,
+) -> Any:
+    from langfuse import Langfuse
+
+    if mask is None:
+        return Langfuse(public_key=public_key, secret_key=secret_key, base_url=base_url)
+    return Langfuse(public_key=public_key, secret_key=secret_key, base_url=base_url, mask=mask)
+
+
+def _create_langfuse_handler(*, public_key: str) -> BaseCallbackHandler:
+    from langfuse.langchain import CallbackHandler
+
+    return CallbackHandler(public_key=public_key)
+
+
+def _read_langfuse_settings() -> tuple[LangfuseSettings | None, tuple[str, ...]]:
+    values: dict[str, str] = {}
+    missing: list[str] = []
+    for name in (LANGFUSE_PUBLIC_KEY_ENV, LANGFUSE_SECRET_KEY_ENV, LANGFUSE_BASE_URL_ENV):
+        value = os.environ.get(name, "").strip()
+        if not value:
+            missing.append(name)
+        values[name] = value
+    if missing:
+        return None, tuple(missing)
+    return (
+        LangfuseSettings(
+            public_key=values[LANGFUSE_PUBLIC_KEY_ENV],
+            secret_key=values[LANGFUSE_SECRET_KEY_ENV],
+            base_url=values[LANGFUSE_BASE_URL_ENV],
+        ),
+        (),
+    )
+
+
+def _langfuse_degraded(reason: str) -> str:
+    return f"Langfuse 上报不可用：{reason}。已降级到本地 trace，不影响对话。"
+
+
+def _error_text(exc: BaseException) -> str:
+    text = " ".join(str(exc).split())
+    return text or type(exc).__name__
+
+
+def _shutdown_client(client: Any) -> None:
+    with contextlib.suppress(Exception):
+        client.shutdown()
+
+
+def _missing_env_reason(missing: tuple[str, ...]) -> str:
+    return f"缺少环境变量 {'、'.join(missing)}"
+
+
+class LangfuseReporter:
+    def __init__(
+        self,
+        config: ObservabilityConfig,
+        *,
+        enabled: bool = True,
+        warn: Callable[[str], None] | None = None,
+    ) -> None:
+        self._config = config
+        self._warn = _stderr_warn if warn is None else warn
+        self._client: Any | None = None
+        self._handler: BaseCallbackHandler | None = None
+        if enabled and config.provider == "langfuse":
+            self._init_client()
+
+    @property
+    def handler(self) -> BaseCallbackHandler | None:
+        return self._handler
+
+    @property
+    def enabled(self) -> bool:
+        return self._handler is not None
+
+    def close(self) -> None:
+        client = self._client
+        self._client = None
+        self._handler = None
+        if client is None:
+            return
+        try:
+            client.shutdown()
+        except Exception as exc:
+            self._warn(f"关闭 Langfuse 客户端失败：{_error_text(exc)}。")
+
+    def _init_client(self) -> None:
+        settings, missing = _read_langfuse_settings()
+        if settings is None:
+            self._warn(_langfuse_degraded(_missing_env_reason(missing)))
+            return
+        try:
+            client = _create_langfuse_client(
+                public_key=settings.public_key,
+                secret_key=settings.secret_key,
+                base_url=settings.base_url,
+                mask=_redact_langfuse_data if self._config.redact else None,
+            )
+        except ImportError:
+            self._warn(_langfuse_degraded(LANGFUSE_MISSING_EXTRA_HINT))
+            return
+        except Exception as exc:
+            self._warn(_langfuse_degraded(f"初始化客户端失败：{_error_text(exc)}"))
+            return
+        try:
+            authenticated = client.auth_check()
+        except Exception as exc:
+            _shutdown_client(client)
+            self._warn(
+                _langfuse_degraded(f"无法连接 Langfuse（{settings.base_url}）：{_error_text(exc)}")
+            )
+            return
+        if not authenticated:
+            _shutdown_client(client)
+            self._warn(
+                _langfuse_degraded(
+                    f"鉴权失败（{settings.base_url}），"
+                    f"请检查 {LANGFUSE_PUBLIC_KEY_ENV} 与 {LANGFUSE_SECRET_KEY_ENV}"
+                )
+            )
+            return
+        try:
+            handler = _create_langfuse_handler(public_key=settings.public_key)
+        except ImportError:
+            _shutdown_client(client)
+            self._warn(_langfuse_degraded(LANGFUSE_MISSING_EXTRA_HINT))
+            return
+        except Exception as exc:
+            _shutdown_client(client)
+            self._warn(_langfuse_degraded(f"初始化回调失败：{_error_text(exc)}"))
+            return
+        self._client = client
+        self._handler = handler
+
+
+def probe_langfuse_connection() -> LangfuseConnectionStatus:
+    settings, missing = _read_langfuse_settings()
+    if settings is None:
+        return LangfuseConnectionStatus(False, _langfuse_degraded(_missing_env_reason(missing)))
+    try:
+        client = _create_langfuse_client(
+            public_key=settings.public_key,
+            secret_key=settings.secret_key,
+            base_url=settings.base_url,
+            mask=None,
+        )
+    except ImportError:
+        return LangfuseConnectionStatus(False, _langfuse_degraded(LANGFUSE_MISSING_EXTRA_HINT))
+    except Exception as exc:
+        return LangfuseConnectionStatus(
+            False, _langfuse_degraded(f"初始化客户端失败：{_error_text(exc)}")
+        )
+    try:
+        authenticated = client.auth_check()
+    except Exception as exc:
+        return LangfuseConnectionStatus(
+            False,
+            _langfuse_degraded(f"无法连接 Langfuse（{settings.base_url}）：{_error_text(exc)}"),
+        )
+    finally:
+        _shutdown_client(client)
+    if not authenticated:
+        return LangfuseConnectionStatus(
+            False,
+            _langfuse_degraded(
+                f"鉴权失败（{settings.base_url}），"
+                f"请检查 {LANGFUSE_PUBLIC_KEY_ENV} 与 {LANGFUSE_SECRET_KEY_ENV}"
+            ),
+        )
+    return LangfuseConnectionStatus(True, f"已连接（{settings.base_url}）")
 
 
 def _extract_usage(response: LLMResult) -> tuple[int, int, int] | None:
