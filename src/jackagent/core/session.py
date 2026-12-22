@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 import secrets
@@ -11,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from jackagent.core.events import utc_now_iso
+from jackagent.core.observability import default_trace_dir, trace_file_path
 
 SESSION_ID_PATTERN = re.compile(r"^\d{8}-\d{6}-[0-9a-f]{6}$")
 
@@ -338,8 +340,9 @@ class Session:
 
 
 class SessionStore:
-    def __init__(self, directory: Path | None = None) -> None:
+    def __init__(self, directory: Path | None = None, trace_dir: Path | None = None) -> None:
         self._directory = default_sessions_dir() if directory is None else directory
+        self._trace_dir = trace_dir
 
     @property
     def directory(self) -> Path:
@@ -369,6 +372,9 @@ class SessionStore:
             raise SessionError(f"未找到会话：{session_id}")
         path.unlink()
         shutil.rmtree(session_tmp_dir(session_id), ignore_errors=True)
+        trace_dir = default_trace_dir() if self._trace_dir is None else self._trace_dir
+        with contextlib.suppress(OSError):
+            trace_file_path(trace_dir, session_id).unlink()
 
     def list_sessions(self, *, workspace: WorkspaceKey | None = None) -> list[SessionMeta]:
         if not self._directory.is_dir():

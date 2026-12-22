@@ -160,6 +160,18 @@ def _session_files(home_dir: Path) -> list[Path]:
     return sorted(sessions_dir.glob("*.jsonl"))
 
 
+def _trace_dir(home_dir: Path) -> Path:
+    return home_dir / ".jackagent" / "traces"
+
+
+def _trace_files(home_dir: Path) -> list[Path]:
+    return sorted(_trace_dir(home_dir).glob("*.jsonl"))
+
+
+def _trace_lines(path: Path) -> list[dict[str, Any]]:
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+
 def _session_lines(path: Path) -> list[dict[str, Any]]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
 
@@ -1234,8 +1246,12 @@ def test_doctor_memory_disabled_reports_not_enabled(
 def test_sessions_delete_removes_session_and_tmp_outputs(home_dir: Path, workdir: Path) -> None:
     session = SessionStore().create(cwd=workdir, workspace_extra_dirs=[], model="m")
     output = save_session_output(session.meta.id, "call_1", "full output")
+    trace = _trace_dir(home_dir) / f"{session.meta.id}.jsonl"
+    trace.parent.mkdir(parents=True, exist_ok=True)
+    trace.write_text('{"span":"turn"}\n', encoding="utf-8")
     assert session.path.is_file()
     assert output.is_file()
+    assert trace.is_file()
 
     result = runner.invoke(app, ["sessions", "delete", session.meta.id])
 
@@ -1243,7 +1259,142 @@ def test_sessions_delete_removes_session_and_tmp_outputs(home_dir: Path, workdir
     assert f"已删除会话：{session.meta.id}" in result.stdout
     assert not session.path.exists()
     assert not session_tmp_dir(session.meta.id).exists()
+    assert not trace.exists()
     assert _session_files(home_dir) == []
+
+
+def test_cli_no_trace_disables_trace_for_one_run(
+    monkeypatch: pytest.MonkeyPatch, home_dir: Path, workdir: Path
+) -> None:
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    fake = ScriptedChatModel(script=[AIMessage(content="回答"), AIMessage(content="回答2")])
+    _patch_model(monkeypatch, fake)
+
+    result = runner.invoke(app, ["--no-trace", "你好"])
+
+    assert result.exit_code == 0
+    assert "回答" in result.stdout
+    assert _trace_files(home_dir) == []
+    assert not _trace_dir(home_dir).exists()
+
+    second = runner.invoke(app, ["你好", "--no-trace"])
+    assert second.exit_code == 0
+    assert _trace_files(home_dir) == []
+    assert not _trace_dir(home_dir).exists()
+
+
+def test_cli_trace_provider_none_creates_no_trace(
+    monkeypatch: pytest.MonkeyPatch, home_dir: Path, workdir: Path
+) -> None:
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    _write(workdir / ".jackagent" / "config.toml", '[observability]\nprovider = "none"\n')
+    fake = ScriptedChatModel(script=[AIMessage(content="回答")])
+    _patch_model(monkeypatch, fake)
+
+    result = runner.invoke(app, ["你好"])
+
+    assert result.exit_code == 0
+    assert _trace_files(home_dir) == []
+
+
+def test_cli_default_one_shot_writes_trace_file(
+    monkeypatch: pytest.MonkeyPatch, home_dir: Path, workdir: Path
+) -> None:
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    fake = ScriptedChatModel(
+        script=[
+            AIMessage(
+                content="回答",
+                usage_metadata={"input_tokens": 10, "output_tokens": 5, "total_tokens": 15},
+            )
+        ]
+    )
+    _patch_model(monkeypatch, fake)
+
+    result = runner.invoke(app, ["你好"])
+
+    assert result.exit_code == 0
+    files = _trace_files(home_dir)
+    assert len(files) == 1
+    assert files[0].stem == _session_files(home_dir)[0].stem
+    records = _trace_lines(files[0])
+    spans = [record["span"] for record in records]
+    assert spans[0] == "session"
+    assert "turn" in spans
+    assert "model_call" in spans
+    turn = next(record for record in records if record["span"] == "turn")
+    assert turn["ok"] is True
+    assert turn["input_tokens"] == 10
+    assert turn["output_tokens"] == 5
+
+
+def test_cli_stats_shows_counts_tokens_durations_and_cost(
+    monkeypatch: pytest.MonkeyPatch, home_dir: Path, workdir: Path
+) -> None:
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    first_fake = ScriptedChatModel(
+        script=[
+            AIMessage(
+                content="回答1",
+                usage_metadata={"input_tokens": 1000, "output_tokens": 500, "total_tokens": 1500},
+            )
+        ]
+    )
+    _patch_model(monkeypatch, first_fake)
+    first = runner.invoke(app, ["问题1"])
+    assert first.exit_code == 0
+    session_one = _session_files(home_dir)[0].stem
+
+    second_fake = ScriptedChatModel(
+        script=[
+            AIMessage(
+                content="回答2",
+                usage_metadata={"input_tokens": 2000, "output_tokens": 1000, "total_tokens": 3000},
+            )
+        ]
+    )
+    _patch_model(monkeypatch, second_fake)
+    second = runner.invoke(app, ["问题2"])
+    assert second.exit_code == 0
+
+    result = runner.invoke(app, ["stats"])
+    assert result.exit_code == 0
+    assert "统计范围：全部会话" in result.stdout
+    assert "会话数：2" in result.stdout
+    assert "Turn 数：2（耗时 " in result.stdout
+    assert "模型调用：2（耗时 " in result.stdout
+    assert "Token：输入 3000，输出 1500，合计 4500" in result.stdout
+    assert "费用估算：0.0000（未配置单价，默认按 0 计）" in result.stdout
+
+    _write(
+        workdir / ".jackagent" / "config.toml",
+        "[observability]\n"
+        "input_cost_per_1m_tokens = 1.0\n"
+        "output_cost_per_1m_tokens = 2.0\n",
+    )
+    priced = runner.invoke(app, ["stats"])
+    assert priced.exit_code == 0
+    assert "费用估算：0.0060" in priced.stdout
+    assert "未配置单价" not in priced.stdout
+
+    filtered = runner.invoke(app, ["stats", "--session", session_one])
+    assert filtered.exit_code == 0
+    assert f"统计范围：会话 {session_one}" in filtered.stdout
+    assert "会话数：1" in filtered.stdout
+    assert "Turn 数：1（耗时 " in filtered.stdout
+    assert "Token：输入 1000，输出 500，合计 1500" in filtered.stdout
+
+
+def test_cli_stats_invalid_session_exits_2(workdir: Path) -> None:
+    result = runner.invoke(app, ["stats", "--session", "bad-id"])
+    assert result.exit_code == 2
+    assert "会话 ID 无效" in result.stderr
+
+
+def test_cli_stats_empty_trace_dir_prints_no_records(workdir: Path) -> None:
+    result = runner.invoke(app, ["stats"])
+    assert result.exit_code == 0
+    assert "暂无 trace 记录。" in result.stdout
 
 
 def test_sessions_delete_missing_or_invalid_exits_2(workdir: Path) -> None:

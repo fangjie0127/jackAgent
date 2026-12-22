@@ -385,6 +385,40 @@ def test_store_delete_removes_session_file_and_tmp_dir(home_dir: Path, workdir: 
     assert store.list_sessions() == []
 
 
+def test_store_delete_removes_trace_file_with_configured_trace_dir(tmp_path: Path) -> None:
+    store = SessionStore(directory=tmp_path / "sessions", trace_dir=tmp_path / "traces")
+    session = store.create(cwd=tmp_path, workspace_extra_dirs=[], model="m")
+    trace = tmp_path / "traces" / f"{session.meta.id}.jsonl"
+    trace.parent.mkdir(parents=True)
+    trace.write_text('{"span":"turn"}\n', encoding="utf-8")
+
+    store.delete(session.meta.id)
+
+    assert not trace.exists()
+    assert not session.path.exists()
+
+
+def test_store_delete_removes_default_trace_file(home_dir: Path, workdir: Path) -> None:
+    store = SessionStore()
+    session = store.create(cwd=workdir, workspace_extra_dirs=[], model="m")
+    trace = home_dir / ".jackagent" / "traces" / f"{session.meta.id}.jsonl"
+    trace.parent.mkdir(parents=True)
+    trace.write_text('{"span":"turn"}\n', encoding="utf-8")
+
+    store.delete(session.meta.id)
+
+    assert not trace.exists()
+
+
+def test_store_delete_ignores_missing_trace_file(tmp_path: Path) -> None:
+    store = SessionStore(directory=tmp_path / "sessions", trace_dir=tmp_path / "traces")
+    session = store.create(cwd=tmp_path, workspace_extra_dirs=[], model="m")
+
+    store.delete(session.meta.id)
+
+    assert not session.path.exists()
+
+
 def test_store_delete_missing_or_invalid_session_raises(home_dir: Path, workdir: Path) -> None:
     store = SessionStore()
     with pytest.raises(SessionError, match="未找到会话"):

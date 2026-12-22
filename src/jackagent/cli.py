@@ -36,8 +36,15 @@ from jackagent.core.model import (
     probe_connectivity,
     probe_tool_calling,
 )
+from jackagent.core.observability import (
+    estimate_cost,
+    load_trace_records,
+    resolve_trace_dir,
+    summarize_trace,
+)
 from jackagent.core.runner import SessionRuntime
 from jackagent.core.session import (
+    SESSION_ID_PATTERN,
     ApprovalRecord,
     AssistantMessageRecord,
     MemoryRecallRecord,
@@ -188,6 +195,10 @@ def root(
             help="本次运行跳过长期记忆的 recall 与 retain，且不注册 memory 工具。",
         ),
     ] = False,
+    no_trace: Annotated[
+        bool,
+        typer.Option("--no-trace", help="本次运行禁用本地 trace 记录。"),
+    ] = False,
     version: Annotated[
         bool,
         typer.Option(
@@ -232,6 +243,7 @@ def root(
             ask=_make_ask_callback(),
             memory=memory,
             approve=_make_approval_callback(),
+            trace_enabled=not no_trace,
         )
         if prompt is not None:
             if _run_one_shot(runtime, renderer, prompt) != int(ExitCode.OK):
@@ -405,8 +417,48 @@ def _format_session_record(record: SessionRecord) -> str:
 @sessions_app.command("delete")
 @_handle_errors
 def sessions_delete(session_id: Annotated[str, typer.Argument(help="要删除的会话 ID。")]) -> None:
-    SessionStore().delete(session_id)
+    config = load_config()
+    SessionStore(trace_dir=resolve_trace_dir(config.observability)).delete(session_id)
     typer.echo(f"已删除会话：{session_id}")
+
+
+@app.command("stats")
+@_handle_errors
+def stats_command(
+    session: Annotated[
+        str | None,
+        typer.Option("--session", help="只统计指定会话的 trace。"),
+    ] = None,
+) -> None:
+    if session is not None and not SESSION_ID_PATTERN.match(session):
+        raise SessionError(f"会话 ID 无效：{session}")
+    config = load_config()
+    trace_dir = resolve_trace_dir(config.observability)
+    records = load_trace_records(trace_dir, session)
+    if not records:
+        typer.echo("暂无 trace 记录。")
+        return
+    summary = summarize_trace(records)
+    typer.echo("统计范围：全部会话" if session is None else f"统计范围：会话 {session}")
+    typer.echo(f"会话数：{summary.sessions}")
+    typer.echo(f"Turn 数：{summary.turns}（耗时 {summary.turn_duration_ms} ms）")
+    typer.echo(f"模型调用：{summary.model_calls}（耗时 {summary.model_duration_ms} ms）")
+    typer.echo(f"工具调用：{summary.tool_calls}（耗时 {summary.tool_duration_ms} ms）")
+    typer.echo(f"审批：{summary.approvals}（耗时 {summary.approval_duration_ms} ms）")
+    typer.echo(f"记忆操作：{summary.memory_calls}（耗时 {summary.memory_duration_ms} ms）")
+    typer.echo(f"压缩：{summary.compactions}（耗时 {summary.compaction_duration_ms} ms）")
+    typer.echo(
+        f"Token：输入 {summary.input_tokens}，输出 {summary.output_tokens}，"
+        f"合计 {summary.input_tokens + summary.output_tokens}"
+    )
+    cost = estimate_cost(summary, config.observability)
+    suffix = ""
+    if (
+        config.observability.input_cost_per_1m_tokens == 0
+        and config.observability.output_cost_per_1m_tokens == 0
+    ):
+        suffix = "（未配置单价，默认按 0 计）"
+    typer.echo(f"费用估算：{cost:.4f}{suffix}")
 
 
 @config_app.command("init")
