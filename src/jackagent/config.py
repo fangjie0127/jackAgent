@@ -93,6 +93,8 @@ class ObservabilityConfig(BaseModel):
     redact: bool = True
     trace_dir: str = "~/.jackagent/traces"
     otlp_endpoint: str = ""
+    input_cost_per_1m_tokens: float = Field(default=0.0, ge=0)
+    output_cost_per_1m_tokens: float = Field(default=0.0, ge=0)
 
 
 class UiConfig(BaseModel):
@@ -161,6 +163,8 @@ capture_tool_io = true                 # 是否记录工具参数与输出
 redact = true                          # 落盘/上报前统一脱敏
 trace_dir = "~/.jackagent/traces"      # 本地 trace 输出目录
 otlp_endpoint = ""                     # 可选 OTLP HTTP 端点
+input_cost_per_1m_tokens = 0.0         # 输入 token 单价（每百万 token），0 表示未配置
+output_cost_per_1m_tokens = 0.0        # 输出 token 单价（每百万 token），0 表示未配置
 
 [ui]
 theme = "dark"
