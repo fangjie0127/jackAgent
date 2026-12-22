@@ -8,6 +8,7 @@ from typing import Any
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage
+from langchain_core.runnables import RunnableConfig
 
 from jackagent.core.session import (
     ApprovalRecord,
@@ -155,9 +156,14 @@ def split_tool_result_index(content: str) -> tuple[str, str | None]:
     return content, None
 
 
-def summarize_records(model: BaseChatModel, text: str) -> str:
+def summarize_records(
+    model: BaseChatModel,
+    text: str,
+    *,
+    config: RunnableConfig | None = None,
+) -> str:
     prompt = f"{SUMMARY_PROMPT}\n\n{text}"
-    response = model.invoke([HumanMessage(content=prompt)])
+    response = model.invoke([HumanMessage(content=prompt)], config=config)
     return _extract_text(response.content).strip()
 
 

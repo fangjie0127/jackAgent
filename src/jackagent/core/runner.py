@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import time
 from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -25,6 +26,7 @@ from jackagent.config import Config
 from jackagent.core.agent import SYSTEM_PROMPT, AgentGraph, build_agent
 from jackagent.core.compaction import (
     SUMMARY_PREFIX,
+    CompactionPlan,
     CompactionResult,
     build_compaction_plan,
     estimate_tokens,
@@ -37,6 +39,7 @@ from jackagent.core.context import build_system_prompt, load_project_context
 from jackagent.core.events import Event, EventFactory
 from jackagent.core.memory import MemoryService, compose_user_content
 from jackagent.core.model import ModelError, classify_model_error
+from jackagent.core.observability import TraceCallbackHandler, TraceRecorder
 from jackagent.core.session import (
     ApprovalRecord,
     AssistantMessageRecord,
@@ -57,6 +60,7 @@ from jackagent.security.paths import WorkspaceBoundary
 from jackagent.security.policy import (
     MAX_CONSECUTIVE_REJECTIONS,
     REJECTION_STOP_MESSAGE,
+    ApprovalAction,
     ApprovalCallback,
     ApprovalChoice,
     ApprovalError,
@@ -180,6 +184,7 @@ class _TurnState:
     call_counter: int = 0
     pending_calls: list[_PendingCall] = field(default_factory=list)
     pending_remember: list[tuple[RiskLevel, str, dict[str, Any]]] = field(default_factory=list)
+    decisions: dict[str, str] = field(default_factory=dict)
     consecutive_rejections: int = 0
     stop_requested: bool = False
 
@@ -195,6 +200,7 @@ class SessionRuntime:
         ask: Callable[[str, list[str] | None], str],
         memory: MemoryService | None,
         approve: ApprovalCallback | None = None,
+        trace_enabled: bool = True,
     ) -> None:
         self._config = config
         self._session = session
@@ -216,6 +222,13 @@ class SessionRuntime:
         )
         self._mode = Mode(config.agent.mode)
         self._active_skill = resolve_skill(self._mode, "")
+        self._tracer = TraceRecorder(config.observability, enabled=trace_enabled)
+        self._trace_handler = TraceCallbackHandler(
+            self._tracer,
+            model_name=lambda: self._model_name,
+        )
+        self._tracer.bind_session(session.meta.id)
+        self._record_session_span()
         self._checkpointer = InMemorySaver()
         self._events = EventFactory(session.meta.id)
         self._history = history_from_records(session.records)
@@ -271,7 +284,19 @@ class SessionRuntime:
         if self._memory is not None:
             self._memory.rebind(self.workspace)
         self._context = load_project_context(self.workspace)
+        self._tracer.bind_session(session.meta.id)
+        self._record_session_span()
         self._agent = self._build_agent()
+
+    def _record_session_span(self) -> None:
+        fields: dict[str, Any] = {
+            "model": self._model_name,
+            "mode": self._mode.value,
+            "approval_policy": self._policy_engine.policy.value,
+        }
+        if self._memory is not None:
+            fields["memory_bank"] = self._memory.bank_id
+        self._tracer.record("session", **fields)
 
     def clear_session(self) -> Session:
         previous = self._session.meta
@@ -284,11 +309,16 @@ class SessionRuntime:
         return new_session
 
     def run_turn(self, user_text: str) -> Iterator[Event]:
+        started = time.monotonic()
+        self._tracer.start_turn()
         self._session.append_user_message(user_text)
         self._history.append(HumanMessage(content=user_text))
         state = _TurnState()
         thread_id = self._session.meta.id
-        run_config: RunnableConfig = {"configurable": {"thread_id": thread_id}}
+        run_config: RunnableConfig = {
+            "configurable": {"thread_id": thread_id},
+            "callbacks": [self._trace_handler],
+        }
         try:
             self._apply_skill_for_text(user_text)
             self._checkpointer.delete_thread(thread_id)
@@ -302,6 +332,7 @@ class SessionRuntime:
             yield from self._run_stream(stream, state, run_config)
         except ApprovalError as exc:
             self._history.extend(state.messages)
+            self._record_turn_span(state, started, ok=False, error_code=exc.code)
             yield self._events.error(exc.code, exc.message)
             raise
         except Exception as exc:
@@ -311,6 +342,7 @@ class SessionRuntime:
                 else classify_model_error(exc, self._config.model.api_key_env)
             )
             self._history.extend(state.messages)
+            self._record_turn_span(state, started, ok=False, error_code=model_error.code)
             yield self._events.error(model_error.code, model_error.message)
             if model_error is exc:
                 raise
@@ -321,19 +353,55 @@ class SessionRuntime:
         )
         assistant_text = _last_assistant_text(state)
         self._session.append_assistant_message(assistant_text, usage)
+        self._record_turn_span(state, started, ok=True, error_code=None)
         yield self._events.turn_end(usage)
         self._retain_turn(user_text, assistant_text)
 
+    def _record_turn_span(
+        self,
+        state: _TurnState,
+        started: float,
+        *,
+        ok: bool,
+        error_code: str | None,
+    ) -> None:
+        fields: dict[str, Any] = {
+            "model": self._model_name,
+            "mode": self._mode.value,
+            "approval_policy": self._policy_engine.policy.value,
+            "duration_ms": _elapsed_ms(started),
+            "ok": ok,
+        }
+        if self._memory is not None:
+            fields["memory_bank"] = self._memory.bank_id
+        if state.has_usage:
+            fields["input_tokens"] = state.usage_input
+            fields["output_tokens"] = state.usage_output
+        if error_code is not None:
+            fields["error_code"] = error_code
+        self._tracer.record("turn", **fields)
+
     def compact(self) -> CompactionResult | None:
+        return self._compact("manual")
+
+    def _compact(self, trigger: Literal["manual", "auto"]) -> CompactionResult | None:
         plan = build_compaction_plan(self._session.records)
         if plan is None:
             return None
+        started = time.monotonic()
         try:
-            summary = summarize_records(self._model, plan.conversation_text)
-        except ModelError:
+            summary = summarize_records(
+                self._model,
+                plan.conversation_text,
+                config={"callbacks": [self._trace_handler]},
+            )
+        except ModelError as exc:
+            self._record_compaction_span(plan, trigger, started, error_code=exc.code)
             raise
         except Exception as exc:
-            raise classify_model_error(exc, self._config.model.api_key_env) from exc
+            model_error = classify_model_error(exc, self._config.model.api_key_env)
+            self._record_compaction_span(plan, trigger, started, error_code=model_error.code)
+            raise model_error from exc
         archived = [
             (
                 entry,
@@ -354,16 +422,39 @@ class SessionRuntime:
             summary = f"{summary}\n\n{index_text}" if summary else index_text
         self._session.append_summary(content=summary, replaced_until=plan.replaced_until)
         self._history = history_from_records(self._session.records)
+        self._record_compaction_span(plan, trigger, started, summary_chars=len(summary))
         return CompactionResult(
             content=summary,
             replaced_until=plan.replaced_until,
             replaced_count=plan.replaced_count,
         )
 
+    def _record_compaction_span(
+        self,
+        plan: CompactionPlan,
+        trigger: Literal["manual", "auto"],
+        started: float,
+        *,
+        summary_chars: int | None = None,
+        error_code: str | None = None,
+    ) -> None:
+        fields: dict[str, Any] = {
+            "trigger": trigger,
+            "replaced_count": plan.replaced_count,
+            "replaced_until": plan.replaced_until,
+            "duration_ms": _elapsed_ms(started),
+            "ok": error_code is None,
+        }
+        if summary_chars is not None:
+            fields["summary_chars"] = summary_chars
+        if error_code is not None:
+            fields["error_code"] = error_code
+        self._tracer.record("compaction", **fields)
+
     def _auto_compact(self, user_text: str) -> None:
         estimate = estimate_tokens(self._session.records, user_text)
         if should_auto_compact(estimate, self._config.model.context_window):
-            self.compact()
+            self._compact("auto")
 
     def _run_stream(
         self,
@@ -406,11 +497,21 @@ class SessionRuntime:
         for name, args in _extract_action_requests(interrupt_chunk):
             pending = _take_pending_call(state, name, args)
             call_id = pending.call_id if pending is not None else self._next_call_id(state)
+            risk = self._registry.risk(name)
             if state.stop_requested:
                 decisions.append({"type": "reject", "message": rejection_message(name)})
                 self._session.append_approval(call_id=call_id, decision=ApprovalChoice.DENY.value)
+                state.decisions[call_id] = ApprovalChoice.DENY.value
+                self._tracer.record(
+                    "approval",
+                    name=name,
+                    call_id=call_id,
+                    risk=risk.value,
+                    decision=ApprovalChoice.DENY.value,
+                    ok=False,
+                    duration_ms=0,
+                )
                 continue
-            risk = self._registry.risk(name)
             dangerous_reason = self._policy_engine.dangerous_reason(risk, name, args)
             can_remember = self._policy_engine.can_remember(risk, name, args)
             summary = describe_tool_call(name, args)
@@ -430,14 +531,36 @@ class SessionRuntime:
                 risk=risk.value,
                 message=summary,
             )
+            started = time.monotonic()
             try:
                 choice = self._approve(request)
             except ApprovalError as exc:
+                self._tracer.record(
+                    "approval",
+                    name=name,
+                    call_id=call_id,
+                    risk=risk.value,
+                    decision="error",
+                    ok=False,
+                    error_code=exc.code,
+                    duration_ms=_elapsed_ms(started),
+                )
                 yield from self._cancel_pending_calls(state, exc.message)
                 raise
+            duration_ms = _elapsed_ms(started)
             if choice is ApprovalChoice.REMEMBER and not can_remember:
                 choice = ApprovalChoice.ALLOW
             self._session.append_approval(call_id=call_id, decision=choice.value)
+            state.decisions[call_id] = choice.value
+            self._tracer.record(
+                "approval",
+                name=name,
+                call_id=call_id,
+                risk=risk.value,
+                decision=choice.value,
+                ok=choice is not ApprovalChoice.DENY,
+                duration_ms=duration_ms,
+            )
             if choice is ApprovalChoice.DENY:
                 decisions.append({"type": "reject", "message": rejection_message(name)})
                 state.consecutive_rejections += 1
@@ -463,6 +586,7 @@ class SessionRuntime:
     def _cancel_pending_calls(self, state: _TurnState, message: str) -> Iterator[Event]:
         while state.pending_calls:
             pending = state.pending_calls.pop(0)
+            state.decisions.setdefault(pending.call_id, "deny")
             tool_message = ToolMessage(
                 content=message,
                 name=pending.tool,
@@ -470,7 +594,7 @@ class SessionRuntime:
                 status="error",
             )
             state.messages.append(tool_message)
-            yield self._finish_tool_call(tool_message, state)
+            yield self._finish_tool_call(tool_message, state, args=pending.args)
 
     def _next_call_id(self, state: _TurnState) -> str:
         state.call_counter += 1
@@ -479,14 +603,32 @@ class SessionRuntime:
     def _recall_block(self, user_text: str) -> str:
         if self._memory is None or not self._config.memory.auto_recall:
             return ""
+        started = time.monotonic()
         recall = self._memory.recall(user_text)
+        duration_ms = _elapsed_ms(started)
         if recall is None:
+            self._tracer.record(
+                "memory",
+                name="recall",
+                bank=self._memory.bank_id,
+                ok=False,
+                duration_ms=duration_ms,
+            )
             return ""
         self._session.append_memory_recall(
             bank=recall.bank,
             query=user_text,
             hits=recall.hits,
             injected_chars=recall.injected_chars,
+        )
+        self._tracer.record(
+            "memory",
+            name="recall",
+            bank=recall.bank,
+            hits=recall.hits,
+            injected_chars=recall.injected_chars,
+            ok=True,
+            duration_ms=duration_ms,
         )
         return recall.block
 
@@ -499,14 +641,33 @@ class SessionRuntime:
     def _retain_turn(self, user_text: str, assistant_text: str) -> None:
         if self._memory is None or not self._config.memory.auto_retain:
             return
+        started = time.monotonic()
         retained = self._memory.retain_turn(user_text, assistant_text)
+        duration_ms = _elapsed_ms(started)
         if retained is None:
+            self._tracer.record(
+                "memory",
+                name="retain",
+                bank=self._memory.bank_id,
+                ok=False,
+                duration_ms=duration_ms,
+            )
             return
         self._session.append_memory_retain(
             bank=retained.bank,
             chars=retained.chars,
             operation_id=retained.operation_id,
         )
+        fields: dict[str, Any] = {
+            "name": "retain",
+            "bank": retained.bank,
+            "chars": retained.chars,
+            "ok": True,
+            "duration_ms": duration_ms,
+        }
+        if retained.operation_id is not None:
+            fields["operation_id"] = retained.operation_id
+        self._tracer.record("memory", **fields)
 
     def _build_agent(self) -> AgentGraph:
         model = self._model_factory(self._model_name)
@@ -636,6 +797,11 @@ class SessionRuntime:
         raw_args = call.get("args")
         args: dict[str, Any] = raw_args if isinstance(raw_args, dict) else {}
         risk = self._registry.risk(tool)
+        action = self._policy_engine.action_for(risk, tool, args)
+        if action is ApprovalAction.ALLOW:
+            state.decisions[call_id] = "allow"
+        elif action is ApprovalAction.DENY:
+            state.decisions[call_id] = "deny"
         state.tool_started[call_id] = time.monotonic()
         state.pending_calls.append(_PendingCall(call_id=call_id, tool=tool, args=args))
         self._session.append_tool_call(
@@ -651,16 +817,46 @@ class SessionRuntime:
             risk=risk.value,
         )
 
-    def _finish_tool_call(self, message: ToolMessage, state: _TurnState) -> Event:
+    def _finish_tool_call(
+        self,
+        message: ToolMessage,
+        state: _TurnState,
+        *,
+        args: dict[str, Any] | None = None,
+    ) -> Event:
         call_id = message.tool_call_id
         started = state.tool_started.pop(call_id, None)
         duration_ms = int((time.monotonic() - started) * 1000) if started is not None else 0
+        resolved_args = args
+        if resolved_args is None:
+            resolved_args = next(
+                (pending.args for pending in state.pending_calls if pending.call_id == call_id),
+                None,
+            )
         state.pending_calls = [
             pending for pending in state.pending_calls if pending.call_id != call_id
         ]
         tool = message.name or ""
         content = _extract_text(message.content)
         ok = message.status != "error"
+        risk = self._registry.risk(tool)
+        meta = self._registry.meta(tool)
+        decision = state.decisions.pop(call_id, "allow" if ok else "deny")
+        args_payload = resolved_args if resolved_args is not None else {}
+        args_chars = len(json.dumps(args_payload, ensure_ascii=False, sort_keys=True, default=str))
+        self._tracer.record(
+            "tool_call",
+            name=tool,
+            group="" if meta is None else meta.group,
+            risk=risk.value,
+            decision=decision,
+            ok=ok,
+            duration_ms=duration_ms,
+            args=args_payload,
+            output=content,
+            args_chars=args_chars,
+            output_chars=len(content),
+        )
         self._session.append_tool_result(call_id=call_id, name=tool, ok=ok, content=content)
         return self._events.tool_call_end(
             call_id=call_id,
@@ -744,3 +940,7 @@ def _extract_text(content: Any) -> str:
                     parts.append(text)
         return "".join(parts)
     return ""
+
+
+def _elapsed_ms(started: float) -> int:
+    return int((time.monotonic() - started) * 1000)
