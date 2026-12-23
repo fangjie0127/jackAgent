@@ -35,6 +35,8 @@ class Event:
     code: str | None = None
     message: str | None = None
     usage: dict[str, int] | None = None
+    agent: str | None = None
+    parent_call_id: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {key: value for key, value in asdict(self).items() if value is not None}
@@ -60,8 +62,18 @@ class EventFactory:
         tool: str,
         args: dict[str, Any],
         risk: str,
+        agent: str | None = None,
+        parent_call_id: str | None = None,
     ) -> Event:
-        return self._next("tool_call_start", call_id=call_id, tool=tool, args=args, risk=risk)
+        return self._next(
+            "tool_call_start",
+            call_id=call_id,
+            tool=tool,
+            args=args,
+            risk=risk,
+            agent=agent,
+            parent_call_id=parent_call_id,
+        )
 
     def tool_call_end(
         self,
@@ -71,6 +83,8 @@ class EventFactory:
         ok: bool,
         text: str,
         duration_ms: int,
+        agent: str | None = None,
+        parent_call_id: str | None = None,
     ) -> Event:
         return self._next(
             "tool_call_end",
@@ -79,6 +93,8 @@ class EventFactory:
             ok=ok,
             text=text,
             duration_ms=duration_ms,
+            agent=agent,
+            parent_call_id=parent_call_id,
         )
 
     def approval_required(
@@ -89,6 +105,8 @@ class EventFactory:
         args: dict[str, Any],
         risk: str,
         message: str,
+        agent: str | None = None,
+        parent_call_id: str | None = None,
     ) -> Event:
         return self._next(
             "approval_required",
@@ -97,6 +115,8 @@ class EventFactory:
             args=args,
             risk=risk,
             message=message,
+            agent=agent,
+            parent_call_id=parent_call_id,
         )
 
     def turn_end(self, usage: dict[str, int] | None) -> Event:

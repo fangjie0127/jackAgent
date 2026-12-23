@@ -82,7 +82,7 @@ class TextRenderer:
     def _print_tool_call_start(self, event: Event) -> None:
         detail = json.dumps(event.args or {}, ensure_ascii=False, sort_keys=True)
         self._out.print(
-            f"→ 工具调用 {event.tool} {detail}",
+            f"→ {_agent_prefix(event)}工具调用 {event.tool} {detail}",
             style="cyan",
             markup=False,
             highlight=False,
@@ -127,7 +127,7 @@ class TextRenderer:
         duration = "" if event.duration_ms is None else f" · {event.duration_ms}ms"
         style = "green" if event.ok else "red"
         self._out.print(
-            f"← 工具结果 {event.tool} {status}{duration}",
+            f"← {_agent_prefix(event)}工具结果 {event.tool} {status}{duration}",
             style=style,
             markup=False,
             highlight=False,
@@ -156,6 +156,10 @@ _TODO_STATUS_LABELS = {
     "in_progress": "进行中",
     "pending": "待办",
 }
+
+
+def _agent_prefix(event: Event) -> str:
+    return f"[{event.agent}] " if event.agent else ""
 
 
 def _write_stderr(text: str) -> None:

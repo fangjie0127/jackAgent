@@ -58,6 +58,38 @@ def test_text_renderer_prints_failed_tool_result(capsys: pytest.CaptureFixture[s
     assert "文件不存在" in captured.out
 
 
+def test_text_renderer_prefixes_nested_subagent_tool_lines(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    renderer = TextRenderer()
+    factory = EventFactory("s1")
+    renderer.on_event(
+        factory.tool_call_start(
+            call_id="c1",
+            tool="read_file",
+            args={"file_path": "README.md"},
+            risk="readonly",
+            agent="explore",
+            parent_call_id="call-task",
+        )
+    )
+    renderer.on_event(
+        factory.tool_call_end(
+            call_id="c1",
+            tool="read_file",
+            ok=True,
+            text="hello world",
+            duration_ms=2,
+            agent="explore",
+            parent_call_id="call-task",
+        )
+    )
+    captured = capsys.readouterr()
+    assert "→ [explore] 工具调用 read_file" in captured.out
+    assert "← [explore] 工具结果 read_file 成功 · 2ms" in captured.out
+    assert captured.err == ""
+
+
 def test_text_renderer_separates_error_and_human_output(
     capsys: pytest.CaptureFixture[str],
 ) -> None:

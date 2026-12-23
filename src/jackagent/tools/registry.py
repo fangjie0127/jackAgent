@@ -8,6 +8,7 @@ from jackagent.config import Config, ConfigError
 from jackagent.security.paths import FS_PATH_ARGS
 
 TODO_TOOL_NAMES = frozenset({"write_todos"})
+SUBAGENT_TOOL_NAMES = frozenset({"task"})
 
 
 class RiskLevel(StrEnum):
@@ -58,6 +59,7 @@ TOOL_CATALOG: tuple[ToolMeta, ...] = (
     ToolMeta("hindsight_recall", "memory", RiskLevel.READONLY, "检索长期记忆"),
     ToolMeta("hindsight_reflect", "memory", RiskLevel.READONLY, "基于长期记忆归纳回答"),
     ToolMeta("hindsight_retain", "memory", RiskLevel.WRITE, "向长期记忆写入内容"),
+    ToolMeta("task", "subagent", RiskLevel.EXEC, "委派子 Agent 执行独立任务"),
 )
 
 
@@ -162,4 +164,10 @@ def _validate_catalog() -> None:
         raise ConfigError(
             f"todo 工具名不一致：期望 {'、'.join(sorted(TODO_TOOL_NAMES))}，"
             f"实际 {'、'.join(sorted(todo_names)) or '无'}"
+        )
+    subagent_names = {meta.name for meta in TOOL_CATALOG if meta.group == "subagent"}
+    if subagent_names != SUBAGENT_TOOL_NAMES:
+        raise ConfigError(
+            f"subagent 工具名不一致：期望 {'、'.join(sorted(SUBAGENT_TOOL_NAMES))}，"
+            f"实际 {'、'.join(sorted(subagent_names)) or '无'}"
         )

@@ -179,9 +179,7 @@ def test_e2e_csv_to_three_slide_pptx_with_checks(
         assert Path(render_payload["output_path"]).is_file()
 
 
-def test_e2e_word_contract_to_xlsx_clauses(
-    workdir: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_e2e_word_contract_to_xlsx_clauses(workdir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(office_module, "detect_officecli", lambda: REAL_OFFICECLI_INFO)
     contract = workdir / "contract.docx"
     _real_officecli("create", str(contract))

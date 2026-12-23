@@ -623,9 +623,7 @@ def _resolve_office_path(
         resolved = resolver(raw)
     except WorkspaceBoundaryError as exc:
         suggestion = (
-            "只能读取工作区允许目录内的文件"
-            if readable
-            else "只能写入工作区允许目录内的文件"
+            "只能读取工作区允许目录内的文件" if readable else "只能写入工作区允许目录内的文件"
         )
         return _error_payload(
             "工具调用被拒绝",

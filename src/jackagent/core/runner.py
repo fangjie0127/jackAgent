@@ -176,6 +176,14 @@ class _PendingCall:
     tool: str
     args: dict[str, Any]
     claimed: bool = False
+    agent: str | None = None
+    parent_call_id: str | None = None
+
+
+@dataclass(frozen=True)
+class _SubagentRef:
+    name: str
+    parent_call_id: str | None = None
 
 
 @dataclass
@@ -193,6 +201,7 @@ class _TurnState:
     decisions: dict[str, str] = field(default_factory=dict)
     consecutive_rejections: int = 0
     stop_requested: bool = False
+    subagents: dict[tuple[str, ...], _SubagentRef] = field(default_factory=dict)
 
 
 class SessionRuntime:
@@ -372,6 +381,7 @@ class SessionRuntime:
                 {"messages": self._messages_for_model(user_text, memory_block)},
                 stream_mode=["messages", "updates"],
                 config=run_config,
+                subgraphs=True,
             )
             yield from self._run_stream(stream, state, run_config)
         except ApprovalError as exc:
@@ -506,11 +516,11 @@ class SessionRuntime:
         state: _TurnState,
         run_config: RunnableConfig,
     ) -> Iterator[Event]:
-        for mode, chunk in stream:
+        for namespace, mode, chunk in _iter_stream_items(stream):
             if state.pending_remember:
                 self._apply_pending_remember(state)
             if mode == "messages":
-                event = self._on_messages_chunk(chunk, state)
+                event = self._on_messages_chunk(chunk, state, namespace)
                 if event is not None:
                     yield event
             elif mode == "updates":
@@ -524,11 +534,16 @@ class SessionRuntime:
                         resume_command,
                         stream_mode=["messages", "updates"],
                         config=run_config,
+                        subgraphs=True,
                     )
                     yield from self._run_stream(resume_stream, state, run_config)
                     return
-                yield from self._on_updates(chunk, state)
-                if state.stop_requested and "HumanInTheLoopMiddleware.after_model" in chunk:
+                yield from self._on_updates(chunk, state, namespace)
+                if (
+                    not namespace
+                    and state.stop_requested
+                    and "HumanInTheLoopMiddleware.after_model" in chunk
+                ):
                     yield from self._finish_stop(state)
                     return
 
@@ -541,19 +556,28 @@ class SessionRuntime:
         for name, args in _extract_action_requests(interrupt_chunk):
             pending = _take_pending_call(state, name, args)
             call_id = pending.call_id if pending is not None else self._next_call_id(state)
+            agent = None if pending is None else pending.agent
+            parent_call_id = None if pending is None else pending.parent_call_id
             risk = self._registry.risk(name)
             if state.stop_requested:
                 decisions.append({"type": "reject", "message": rejection_message(name)})
-                self._session.append_approval(call_id=call_id, decision=ApprovalChoice.DENY.value)
+                if agent is None:
+                    self._session.append_approval(
+                        call_id=call_id, decision=ApprovalChoice.DENY.value
+                    )
                 state.decisions[call_id] = ApprovalChoice.DENY.value
                 self._tracer.record(
                     "approval",
-                    name=name,
-                    call_id=call_id,
-                    risk=risk.value,
-                    decision=ApprovalChoice.DENY.value,
-                    ok=False,
-                    duration_ms=0,
+                    **_approval_trace_fields(
+                        name=name,
+                        call_id=call_id,
+                        risk=risk,
+                        decision=ApprovalChoice.DENY.value,
+                        ok=False,
+                        duration_ms=0,
+                        agent=agent,
+                        parent_call_id=parent_call_id,
+                    ),
                 )
                 continue
             dangerous_reason = self._policy_engine.dangerous_reason(risk, name, args)
@@ -567,6 +591,7 @@ class SessionRuntime:
                 summary=summary,
                 dangerous=dangerous_reason is not None,
                 can_remember=can_remember,
+                agent=agent,
             )
             yield self._events.approval_required(
                 call_id=call_id,
@@ -574,6 +599,8 @@ class SessionRuntime:
                 args=args,
                 risk=risk.value,
                 message=summary,
+                agent=agent,
+                parent_call_id=parent_call_id,
             )
             started = time.monotonic()
             try:
@@ -581,29 +608,38 @@ class SessionRuntime:
             except ApprovalError as exc:
                 self._tracer.record(
                     "approval",
-                    name=name,
-                    call_id=call_id,
-                    risk=risk.value,
-                    decision="error",
-                    ok=False,
-                    error_code=exc.code,
-                    duration_ms=_elapsed_ms(started),
+                    **_approval_trace_fields(
+                        name=name,
+                        call_id=call_id,
+                        risk=risk,
+                        decision="error",
+                        ok=False,
+                        error_code=exc.code,
+                        duration_ms=_elapsed_ms(started),
+                        agent=agent,
+                        parent_call_id=parent_call_id,
+                    ),
                 )
                 yield from self._cancel_pending_calls(state, exc.message)
                 raise
             duration_ms = _elapsed_ms(started)
             if choice is ApprovalChoice.REMEMBER and not can_remember:
                 choice = ApprovalChoice.ALLOW
-            self._session.append_approval(call_id=call_id, decision=choice.value)
+            if agent is None:
+                self._session.append_approval(call_id=call_id, decision=choice.value)
             state.decisions[call_id] = choice.value
             self._tracer.record(
                 "approval",
-                name=name,
-                call_id=call_id,
-                risk=risk.value,
-                decision=choice.value,
-                ok=choice is not ApprovalChoice.DENY,
-                duration_ms=duration_ms,
+                **_approval_trace_fields(
+                    name=name,
+                    call_id=call_id,
+                    risk=risk,
+                    decision=choice.value,
+                    ok=choice is not ApprovalChoice.DENY,
+                    duration_ms=duration_ms,
+                    agent=agent,
+                    parent_call_id=parent_call_id,
+                ),
             )
             if choice is ApprovalChoice.DENY:
                 decisions.append({"type": "reject", "message": rejection_message(name)})
@@ -629,7 +665,7 @@ class SessionRuntime:
 
     def _cancel_pending_calls(self, state: _TurnState, message: str) -> Iterator[Event]:
         while state.pending_calls:
-            pending = state.pending_calls.pop(0)
+            pending = state.pending_calls[0]
             state.decisions.setdefault(pending.call_id, "deny")
             tool_message = ToolMessage(
                 content=message,
@@ -637,8 +673,15 @@ class SessionRuntime:
                 tool_call_id=pending.call_id,
                 status="error",
             )
-            state.messages.append(tool_message)
-            yield self._finish_tool_call(tool_message, state, args=pending.args)
+            nested = pending.agent is not None
+            if not nested:
+                state.messages.append(tool_message)
+            yield self._finish_tool_call(
+                tool_message,
+                state,
+                args=pending.args,
+                nested=nested,
+            )
 
     def _next_call_id(self, state: _TurnState) -> str:
         state.call_counter += 1
@@ -725,9 +768,7 @@ class SessionRuntime:
         memory_tools: list[BaseTool] = []
         if self._memory is not None:
             raw_memory_tools = create_memory_tools(self._memory)
-            self._registry.validate_group_tools(
-                "memory", [tool.name for tool in raw_memory_tools]
-            )
+            self._registry.validate_group_tools("memory", [tool.name for tool in raw_memory_tools])
             memory_tools = [
                 tool for tool in raw_memory_tools if self._registry.is_enabled(tool.name)
             ]
@@ -759,14 +800,10 @@ class SessionRuntime:
             )
         )
         self._registry.validate_group_tools("office", [tool.name for tool in raw_office_tools])
-        office_tools = [
-            tool for tool in raw_office_tools if self._registry.is_enabled(tool.name)
-        ]
+        office_tools = [tool for tool in raw_office_tools if self._registry.is_enabled(tool.name)]
         raw_image_tools = create_image_tools(ImageSettings(boundary=boundary))
         self._registry.validate_group_tools("image", [tool.name for tool in raw_image_tools])
-        image_tools = [
-            tool for tool in raw_image_tools if self._registry.is_enabled(tool.name)
-        ]
+        image_tools = [tool for tool in raw_image_tools if self._registry.is_enabled(tool.name)]
         self._registry.validate_group_tools("mcp", [spec.meta.name for spec in self._mcp_tools])
         mcp_tools = [
             spec.tool for spec in self._mcp_tools if self._registry.is_enabled(spec.meta.name)
@@ -793,8 +830,16 @@ class SessionRuntime:
             mcp_tools=mcp_tools,
         )
 
-    def _on_messages_chunk(self, chunk: Any, state: _TurnState) -> Event | None:
+    def _on_messages_chunk(
+        self,
+        chunk: Any,
+        state: _TurnState,
+        namespace: tuple[str, ...],
+    ) -> Event | None:
         message, metadata = chunk
+        if namespace:
+            self._track_subagent(namespace, metadata, state)
+            return None
         if not isinstance(metadata, Mapping) or metadata.get("langgraph_node") != "model":
             return None
         if not isinstance(message, AIMessageChunk):
@@ -806,7 +851,58 @@ class SessionRuntime:
         state.deltas_since_model_update += 1
         return self._events.text_delta(text)
 
-    def _on_updates(self, chunk: Any, state: _TurnState) -> Iterator[Event]:
+    def _track_subagent(
+        self,
+        namespace: tuple[str, ...],
+        metadata: Any,
+        state: _TurnState,
+    ) -> None:
+        if not isinstance(metadata, Mapping):
+            return
+        existing = state.subagents.get(namespace)
+        raw_name = metadata.get("lc_agent_name")
+        name = (
+            raw_name
+            if isinstance(raw_name, str) and raw_name and raw_name != "None"
+            else (existing.name if existing is not None else "subagent")
+        )
+        raw_parent = metadata.get("lc_subagent_tool_call_id")
+        parent_call_id = (
+            raw_parent
+            if isinstance(raw_parent, str) and raw_parent
+            else (existing.parent_call_id if existing is not None else None)
+        )
+        if (
+            existing is not None
+            and existing.name == name
+            and existing.parent_call_id == parent_call_id
+        ):
+            return
+        state.subagents[namespace] = _SubagentRef(name=name, parent_call_id=parent_call_id)
+
+    def _resolve_subagent_ref(
+        self,
+        namespace: tuple[str, ...],
+        message: AIMessage,
+        state: _TurnState,
+    ) -> _SubagentRef:
+        ref = state.subagents.get(namespace)
+        name = ref.name if ref is not None else "subagent"
+        parent_call_id = ref.parent_call_id if ref is not None else None
+        if name == "subagent" and isinstance(message.name, str) and message.name:
+            name = message.name
+        if parent_call_id is None:
+            parent_call_id = _active_task_call_id(state)
+        resolved = _SubagentRef(name=name, parent_call_id=parent_call_id)
+        state.subagents[namespace] = resolved
+        return resolved
+
+    def _on_updates(
+        self,
+        chunk: Any,
+        state: _TurnState,
+        namespace: tuple[str, ...],
+    ) -> Iterator[Event]:
         if not isinstance(chunk, Mapping):
             return
         model_update = chunk.get("model")
@@ -814,8 +910,13 @@ class SessionRuntime:
             for message in _messages_from_update(model_update):
                 if not isinstance(message, AIMessage):
                     continue
-                state.messages.append(message)
                 _collect_usage(message, state)
+                if namespace:
+                    ref = self._resolve_subagent_ref(namespace, message, state)
+                    for call in message.tool_calls:
+                        yield self._start_tool_call(call, state, subagent=ref)
+                    continue
+                state.messages.append(message)
                 text = _extract_text(message.content)
                 if text and state.deltas_since_model_update == 0:
                     state.text += text
@@ -825,20 +926,31 @@ class SessionRuntime:
                     yield self._start_tool_call(call, state)
         hitl_update = chunk.get("HumanInTheLoopMiddleware.after_model")
         if isinstance(hitl_update, Mapping):
-            for message in _messages_from_update(hitl_update):
-                if not isinstance(message, ToolMessage):
-                    continue
-                state.messages.append(message)
-                yield self._finish_tool_call(message, state)
+            yield from self._finish_tool_messages(hitl_update, state, nested=bool(namespace))
         tools_update = chunk.get("tools")
         if isinstance(tools_update, Mapping):
-            for message in _messages_from_update(tools_update):
-                if not isinstance(message, ToolMessage):
-                    continue
-                state.messages.append(message)
-                yield self._finish_tool_call(message, state)
+            yield from self._finish_tool_messages(tools_update, state, nested=bool(namespace))
 
-    def _start_tool_call(self, call: ToolCall, state: _TurnState) -> Event:
+    def _finish_tool_messages(
+        self,
+        update: Mapping[str, Any],
+        state: _TurnState,
+        *,
+        nested: bool,
+    ) -> Iterator[Event]:
+        for message in _messages_from_update(update):
+            if not isinstance(message, ToolMessage):
+                continue
+            if not nested:
+                state.messages.append(message)
+            yield self._finish_tool_call(message, state, nested=nested)
+
+    def _start_tool_call(
+        self,
+        call: ToolCall,
+        state: _TurnState,
+        subagent: _SubagentRef | None = None,
+    ) -> Event:
         raw_id = call.get("id")
         call_id = raw_id if isinstance(raw_id, str) and raw_id else self._next_call_id(state)
         raw_name = call.get("name")
@@ -851,19 +963,32 @@ class SessionRuntime:
             state.decisions[call_id] = "allow"
         elif action is ApprovalAction.DENY:
             state.decisions[call_id] = "deny"
+        agent = None if subagent is None else subagent.name
+        parent_call_id = None if subagent is None else subagent.parent_call_id
         state.tool_started[call_id] = time.monotonic()
-        state.pending_calls.append(_PendingCall(call_id=call_id, tool=tool, args=args))
-        self._session.append_tool_call(
-            call_id=call_id,
-            name=tool,
-            args=args,
-            risk=risk.value,
+        state.pending_calls.append(
+            _PendingCall(
+                call_id=call_id,
+                tool=tool,
+                args=args,
+                agent=agent,
+                parent_call_id=parent_call_id,
+            )
         )
+        if agent is None:
+            self._session.append_tool_call(
+                call_id=call_id,
+                name=tool,
+                args=args,
+                risk=risk.value,
+            )
         return self._events.tool_call_start(
             call_id=call_id,
             tool=tool,
             args=args,
             risk=risk.value,
+            agent=agent,
+            parent_call_id=parent_call_id,
         )
 
     def _finish_tool_call(
@@ -872,16 +997,18 @@ class SessionRuntime:
         state: _TurnState,
         *,
         args: dict[str, Any] | None = None,
+        nested: bool = False,
     ) -> Event:
         call_id = message.tool_call_id
         started = state.tool_started.pop(call_id, None)
         duration_ms = int((time.monotonic() - started) * 1000) if started is not None else 0
-        resolved_args = args
-        if resolved_args is None:
-            resolved_args = next(
-                (pending.args for pending in state.pending_calls if pending.call_id == call_id),
-                None,
-            )
+        pending = next(
+            (pending for pending in state.pending_calls if pending.call_id == call_id),
+            None,
+        )
+        resolved_args = args if args is not None else (None if pending is None else pending.args)
+        agent = None if pending is None else pending.agent
+        parent_call_id = None if pending is None else pending.parent_call_id
         state.pending_calls = [
             pending for pending in state.pending_calls if pending.call_id != call_id
         ]
@@ -893,27 +1020,82 @@ class SessionRuntime:
         decision = state.decisions.pop(call_id, "allow" if ok else "deny")
         args_payload = resolved_args if resolved_args is not None else {}
         args_chars = len(json.dumps(args_payload, ensure_ascii=False, sort_keys=True, default=str))
-        self._tracer.record(
-            "tool_call",
-            name=tool,
-            group="" if meta is None else meta.group,
-            risk=risk.value,
-            decision=decision,
-            ok=ok,
-            duration_ms=duration_ms,
-            args=args_payload,
-            output=content,
-            args_chars=args_chars,
-            output_chars=len(content),
-        )
-        self._session.append_tool_result(call_id=call_id, name=tool, ok=ok, content=content)
+        trace_fields: dict[str, Any] = {
+            "name": tool,
+            "group": "" if meta is None else meta.group,
+            "risk": risk.value,
+            "decision": decision,
+            "ok": ok,
+            "duration_ms": duration_ms,
+            "args": args_payload,
+            "output": content,
+            "args_chars": args_chars,
+            "output_chars": len(content),
+        }
+        if agent is not None:
+            trace_fields["agent"] = agent
+        if parent_call_id is not None:
+            trace_fields["parent_call_id"] = parent_call_id
+        self._tracer.record("tool_call", **trace_fields)
+        if not nested:
+            self._session.append_tool_result(call_id=call_id, name=tool, ok=ok, content=content)
         return self._events.tool_call_end(
             call_id=call_id,
             tool=tool,
             ok=ok,
             text=content,
             duration_ms=duration_ms,
+            agent=agent,
+            parent_call_id=parent_call_id,
         )
+
+
+def _iter_stream_items(
+    stream: Iterator[Any],
+) -> Iterator[tuple[tuple[str, ...], str, Any]]:
+    for item in stream:
+        if len(item) == 3:
+            namespace, mode, chunk = item
+            yield tuple(namespace), mode, chunk
+        else:
+            mode, chunk = item
+            yield (), mode, chunk
+
+
+def _active_task_call_id(state: _TurnState) -> str | None:
+    for pending in reversed(state.pending_calls):
+        if pending.tool == "task" and pending.agent is None:
+            return pending.call_id
+    return None
+
+
+def _approval_trace_fields(
+    *,
+    name: str,
+    call_id: str,
+    risk: RiskLevel,
+    decision: str,
+    ok: bool,
+    duration_ms: int,
+    agent: str | None,
+    parent_call_id: str | None,
+    error_code: str | None = None,
+) -> dict[str, Any]:
+    fields: dict[str, Any] = {
+        "name": name,
+        "call_id": call_id,
+        "risk": risk.value,
+        "decision": decision,
+        "ok": ok,
+        "duration_ms": duration_ms,
+    }
+    if error_code is not None:
+        fields["error_code"] = error_code
+    if agent is not None:
+        fields["agent"] = agent
+    if parent_call_id is not None:
+        fields["parent_call_id"] = parent_call_id
+    return fields
 
 
 def _extract_action_requests(interrupt_chunk: Any) -> list[tuple[str, dict[str, Any]]]:

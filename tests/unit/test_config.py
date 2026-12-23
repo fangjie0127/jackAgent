@@ -218,6 +218,11 @@ def test_mcp_group_enabled_by_default() -> None:
     assert "mcp" in Config().tools.enabled
 
 
+def test_subagent_group_enabled_by_default() -> None:
+    assert "subagent" in DEFAULT_ENABLED_TOOLS
+    assert "subagent" in Config().tools.enabled
+
+
 def test_default_config_template_has_hindsight_mcp_example() -> None:
     assert "[mcp.servers.hindsight]" in DEFAULT_CONFIG_TOML
     assert 'url = "http://localhost:8888/mcp/{bank_id}/"' in DEFAULT_CONFIG_TOML

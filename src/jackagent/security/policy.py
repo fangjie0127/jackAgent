@@ -205,6 +205,7 @@ class ApprovalRequest:
     summary: str
     dangerous: bool
     can_remember: bool
+    agent: str | None = None
 
 
 class ApprovalError(Exception):

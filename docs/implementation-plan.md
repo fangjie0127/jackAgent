@@ -205,10 +205,10 @@
   - `FilesystemMiddleware`：提供 `ls/read_file/write_file/edit_file/delete/glob/grep`；通过 backend、`permissions`、工具 allowlist 接入我们的 Workspace 边界与分组开关（该中间件不可整体移除）。
   - `TodoListMiddleware`：提供 `write_todos`（opt-in），状态可在流中展示。
   - 上下文摘要与工具输出 offload：复用其机制，阈值与保留策略按我们的配置（见 5.5）。
-  - 子 Agent（`task` 工具）：**MVP 不启用**（通过 harness profile / 配置隐藏），M4 配置 `explore`、`office-worker` 后启用。
+  - 子 Agent（`task` 工具）：由 `subagent` 分组开关控制；启用时配置 `explore`（只读代码搜索）与 `office-worker`（多步办公文档），子 Agent 继承 Workspace 边界与 Approval Policy，嵌套调用在 Event 流与 trace 中带 `agent`/`parent_call_id` 可见，不进入主 Agent 会话历史。
   - Skills：MVP 的「Skill」仍指 Mode 选中的提示词包；deepagents 的按需加载 Skills（`SKILL.md` 目录）机制放到 M4 作为用户自定义技能接入。
   - Memory：`JACKAGENT.md`（无则 `AGENTS.md`）经 `memory` 参数或系统提示词注入，保持我们的优先级与截断规则；跨会话长期记忆由 Hindsight 承担（见 5.6）。
-- **子 Agent（M4）**：
+- **子 Agent（explore / office-worker）**：
   - `explore`：只读，专门在代码库中搜索定位（限制上下文占用）。
   - `office-worker`：专门执行多步骤文档生成/修改。
   - 基于 deepagents 的 `task` 工具与子 Agent 配置，主 Agent 负责编排。
@@ -417,7 +417,7 @@ class ToolMeta:
 | `office_edit(command, args)` | office | write | 唯一写入口：白名单子命令 `add`/`set`/`remove`/`batch`/`merge`/`raw-set` |
 | `ask_user(question, options?)` | ask_user | readonly | 向用户澄清；非 TTY 下返回结构化错误 |
 | `view_image(path)` | image | readonly | 把本地图片喂给多模态模型；仅 `supports_vision = true` 时注册 |
-| `task(...)` | subagent | exec | deepagents 内置子 Agent 工具；**MVP 隐藏，M4 启用**（explore / office-worker） |
+| `task(...)` | subagent | exec | deepagents 内置子 Agent 工具；启用时提供 `explore`（只读代码搜索）与 `office-worker`（多步办公文档），`readonly` 审批策略下隐藏 |
 | `web_search(query)` / `web_fetch(url)` | web | network | M4 可选，需配置搜索后端 |
 
 > 自动 recall/retain 是 harness 级行为（由 `[memory]` 配置控制），不作为模型工具；模型主动操作记忆时使用上表的 memory 工具。`memory` 分组仅在 Hindsight 可用且启用时注册。
@@ -425,7 +425,7 @@ class ToolMeta:
 **deepagents 内置工具的裁剪**：
 
 - fs 组通过 `FilesystemMiddleware(tools=[...])` 的 allowlist 控制（`read_file` 必须保留）；`readonly` 审批策略下只保留 `ls/read_file/glob/grep`。
-- 模型可见工具面用 `HarnessProfile(excluded_tools=...)` 隐藏（如 MVP 的 `task`、`execute`）。
+- 模型可见工具面用 `HarnessProfile(excluded_tools=...)` 隐藏 `execute`；`task` 由 `subagent` 分组开关控制，关闭时不向 `create_deep_agent` 传 `subagents`，deepagents 不会创建 `task` 工具。
 - `FilesystemMiddleware` 不可整体移除，只做上述裁剪。
 
 **Office 工具封装要点**：
@@ -596,7 +596,7 @@ class ToolMeta:
 - 自托管优先（Docker Compose / Helm），凭证只从环境变量读取：`LANGFUSE_PUBLIC_KEY`、`LANGFUSE_SECRET_KEY`、`LANGFUSE_BASE_URL`。
 - 通过 LangChain/LangGraph 的 `CallbackHandler` 接入模型与工具调用追踪；`session_id = session.id`，metadata 带模型、模式、审批策略、memory bank，便于按会话/维度筛选。
 - 也可通过 `[observability] otlp_endpoint` 使用通用 OTLP HTTP 端点（Langfuse 或 collector）；Langfuse 是 OpenTelemetry 原生平台。
-- deepagents 的 callback 透传（含中间件与 M4 子 Agent 嵌套）需在 M4 实测；若 callback 不完整，改用 OTel / 自定义 instrumentation 包装。
+- deepagents 的 callback 透传（含中间件与子 Agent 嵌套）已按 explore / office-worker 实测；若后续接入更深的嵌套，callback 不完整时改用 OTel / 自定义 instrumentation 包装。
 - 自托管 Langfuse 需设置 `TELEMETRY_ENABLED=false`（默认会向 PostHog 上报基础使用统计，不含 trace 内容）。
 - 提示词管理不迁移：系统提示词与 `skills/*.md` 继续由仓库与 git 管理；Langfuse 的 Prompt Management / Playground / Datasets / 评测可在后续按需使用，不作为 MVP 依赖。
 - token 用量与延迟统计：本地 trace 直接汇总；启用 Langfuse 时可在面板查看更细的成本/延迟/质量视图。
@@ -711,7 +711,6 @@ jackagent doctor                   # 环境自检
 ### M4 — 扩展与稳定
 
 - `mcp/manager.py`：通用 MCP 客户端（接入 deepagents / LangChain MCP 适配器，stdio / streamable HTTP），配置驱动；可将 Hindsight MCP 端点作为接入示例
-- 启用 deepagents 子 Agent（`task`）：配置 `explore`（只读搜索）与 `office-worker`（多步文档）
 - 接入 deepagents Skills 机制（`SKILL.md` 目录，用户自定义 `~/.jackagent/skills/`）；与 Mode 提示词包的关系在文档中说明
 - `core/observability.py`：本地 trace JSONL、脱敏、`capture_tool_io` 开关、`--no-trace`；可选 Langfuse 上报（LangChain callback / OTLP）、失败降级
 - token/费用统计展示（本地汇总；启用 Langfuse 时可用其面板）

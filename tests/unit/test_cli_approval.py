@@ -136,6 +136,11 @@ def test_tools_command_lists_groups_tools_risk_and_enabled_state(workdir: Path) 
     assert "exec" in shell_line
     assert "启用" in shell_line
     assert "未启用" not in shell_line
+    task_line = _line_for(result.stdout, "task")
+    assert "subagent" in task_line
+    assert "exec" in task_line
+    assert "启用" in task_line
+    assert "未启用" not in task_line
 
 
 def test_tools_command_reflects_disabled_memory_group(workdir: Path) -> None:

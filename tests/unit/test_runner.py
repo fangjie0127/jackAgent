@@ -118,6 +118,7 @@ def test_run_turn_executes_read_file_tool_and_streams_events(workdir: Path) -> N
         "ls",
         "read_file",
         "run_shell",
+        "task",
         "write_file",
         "write_todos",
     ]

@@ -26,6 +26,7 @@ DEFAULT_ENABLED_TOOLS: tuple[ToolName, ...] = (
     "image",
     "memory",
     "mcp",
+    "subagent",
 )
 McpRisk = Literal["readonly", "write", "exec", "network"]
 MCP_SERVER_NAME_PATTERN = re.compile(r"[A-Za-z0-9_-]+")
@@ -183,7 +184,7 @@ mode = "auto"                          # 模式：auto | code | office
 workspace_extra_dirs = []              # 允许访问的工作区外目录
 
 [tools]
-enabled = ["fs", "shell", "office", "todo", "ask_user", "image", "memory", "mcp"]
+enabled = ["fs", "shell", "office", "todo", "ask_user", "image", "memory", "mcp", "subagent"]
 shell_timeout_s = 120
 shell_max_output_chars = 30000
 read_file_max_lines = 2000

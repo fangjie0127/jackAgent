@@ -377,6 +377,7 @@ def test_cli_one_shot_calls_read_only_file_tools(
         "ls",
         "read_file",
         "run_shell",
+        "task",
         "write_file",
         "write_todos",
     ]
@@ -1369,9 +1370,7 @@ def test_cli_stats_shows_counts_tokens_durations_and_cost(
 
     _write(
         workdir / ".jackagent" / "config.toml",
-        "[observability]\n"
-        "input_cost_per_1m_tokens = 1.0\n"
-        "output_cost_per_1m_tokens = 2.0\n",
+        "[observability]\ninput_cost_per_1m_tokens = 1.0\noutput_cost_per_1m_tokens = 2.0\n",
     )
     priced = runner.invoke(app, ["stats"])
     assert priced.exit_code == 0

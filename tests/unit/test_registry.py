@@ -30,6 +30,7 @@ def test_catalog_order_and_risks() -> None:
         ("memory", "hindsight_recall", RiskLevel.READONLY),
         ("memory", "hindsight_reflect", RiskLevel.READONLY),
         ("memory", "hindsight_retain", RiskLevel.WRITE),
+        ("subagent", "task", RiskLevel.EXEC),
     ]
 
 
@@ -39,9 +40,7 @@ def test_resolve_default_config_enables_all_catalog_tools() -> None:
         meta.name for meta in TOOL_CATALOG if meta.name != "view_image"
     ]
     assert registry.is_enabled("view_image") is False
-    assert all(
-        entry.enabled for entry in registry.entries() if entry.meta.name != "view_image"
-    )
+    assert all(entry.enabled for entry in registry.entries() if entry.meta.name != "view_image")
 
 
 def test_resolve_gates_view_image_on_supports_vision() -> None:
@@ -122,7 +121,15 @@ def test_resolve_readonly_policy_hides_write_tool() -> None:
         "office_render",
         "office_help",
     ]
-    for name in ("write_file", "edit_file", "delete", "run_shell", "office_create", "office_edit"):
+    for name in (
+        "write_file",
+        "edit_file",
+        "delete",
+        "run_shell",
+        "office_create",
+        "office_edit",
+        "task",
+    ):
         assert registry.is_enabled(name) is False
 
 
@@ -138,6 +145,7 @@ def test_enabled_names_filters_by_group() -> None:
         "grep",
     ]
     assert registry.enabled_names("ask_user") == ["ask_user"]
+    assert registry.enabled_names("subagent") == ["task"]
     assert registry.enabled_names("missing") == []
 
 

@@ -1016,9 +1016,7 @@ def test_office_render_png_missing_output_file_returns_render_failed(
     monkeypatch.setattr(office_module, "detect_headless_browser", lambda: "/usr/bin/google-chrome")
     tools = _tools(workdir)
 
-    payload = _payload(
-        _call_tool(tools["office_render"], {"path": "report.docx", "format": "png"})
-    )
+    payload = _payload(_call_tool(tools["office_render"], {"path": "report.docx", "format": "png"}))
 
     assert payload["code"] == "render_failed"
 

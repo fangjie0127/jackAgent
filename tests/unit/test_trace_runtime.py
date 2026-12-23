@@ -205,9 +205,7 @@ def test_approval_allow_records_approval_and_tool_decision(home_dir: Path, workd
     fake = ScriptedChatModel(
         script=[_write_file_call("call_w", "out.txt"), AIMessage(content="已写入")]
     )
-    runtime, session = _make_runtime(
-        workdir, fake, config=config, model_name="m", approve=approve
-    )
+    runtime, session = _make_runtime(workdir, fake, config=config, model_name="m", approve=approve)
 
     list(runtime.run_turn("写文件"))
 
@@ -241,9 +239,7 @@ def test_approval_remember_records_remember_decision_once(home_dir: Path, workdi
             AIMessage(content="完成"),
         ]
     )
-    runtime, session = _make_runtime(
-        workdir, fake, config=config, model_name="m", approve=approve
-    )
+    runtime, session = _make_runtime(workdir, fake, config=config, model_name="m", approve=approve)
 
     list(runtime.run_turn("写两个文件"))
 
@@ -373,9 +369,7 @@ def test_auto_compaction_records_auto_trigger(home_dir: Path, workdir: Path) -> 
     assert _single(records, "turn")["ok"] is True
 
 
-def test_model_failure_records_failed_turn_and_model_call(
-    home_dir: Path, workdir: Path
-) -> None:
+def test_model_failure_records_failed_turn_and_model_call(home_dir: Path, workdir: Path) -> None:
     fake = ScriptedChatModel(script=[], fail_with="auth")
     runtime, session = _make_runtime(workdir, fake)
 

@@ -22,6 +22,8 @@ def format_approval_prompt(request: ApprovalRequest) -> str:
         f"风险等级：{request.risk.value}",
         f"摘要：{request.summary}",
     ]
+    if request.agent is not None:
+        lines.insert(2, f"子 Agent：{request.agent}")
     if request.dangerous:
         lines.append(f"{ANSI_RED}{DANGEROUS_WARNING}{ANSI_RESET}")
     if request.can_remember:
