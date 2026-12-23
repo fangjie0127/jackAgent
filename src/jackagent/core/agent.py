@@ -71,6 +71,7 @@ def build_agent(
     checkpointer: InMemorySaver,
     image_tools: Sequence[BaseTool] = (),
     system_prompt: str | None = None,
+    mcp_tools: Sequence[BaseTool] = (),
 ) -> AgentGraph:
     fs_tools = [cast(FsToolName, name) for name in registry.enabled_names("fs")]
     known_fs_tools = frozenset(get_args(FsToolName)) - {"execute"}
@@ -103,6 +104,7 @@ def build_agent(
         tools.append(shell_tool)
     tools.extend(office_tools)
     tools.extend(image_tools)
+    tools.extend(mcp_tools)
     interrupt_on = (
         _build_interrupt_on(registry, policy_engine, boundary)
         if policy_engine.policy is ApprovalPolicy.ASK

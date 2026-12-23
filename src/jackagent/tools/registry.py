@@ -73,8 +73,19 @@ class ToolRegistry:
         *,
         memory_available: bool,
         office_available: bool,
+        mcp_tools: Sequence[ToolMeta] = (),
     ) -> ToolRegistry:
         _validate_catalog()
+        catalog_names = {meta.name for meta in TOOL_CATALOG}
+        extra_names: set[str] = set()
+        for meta in mcp_tools:
+            if meta.group != "mcp":
+                raise ConfigError(f"额外工具分组必须为 mcp：{meta.name}（分组 {meta.group}）")
+            if meta.name in catalog_names:
+                raise ConfigError(f"工具名与 catalog 冲突：{meta.name}")
+            if meta.name in extra_names:
+                raise ConfigError(f"工具名重复：{meta.name}")
+            extra_names.add(meta.name)
         enabled_groups = set(config.tools.enabled)
         readonly_only = config.agent.approval == "readonly"
         entries: list[ToolEntry] = []
@@ -85,6 +96,11 @@ class ToolRegistry:
                 and (meta.group != "memory" or memory_available)
                 and (meta.group != "office" or office_available)
                 and (meta.group != "image" or config.model.supports_vision)
+            )
+            entries.append(ToolEntry(meta=meta, enabled=enabled))
+        for meta in mcp_tools:
+            enabled = meta.group in enabled_groups and (
+                not readonly_only or meta.risk == RiskLevel.READONLY
             )
             entries.append(ToolEntry(meta=meta, enabled=enabled))
         return cls(entries)

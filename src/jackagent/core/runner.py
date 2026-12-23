@@ -61,6 +61,7 @@ from jackagent.core.session import (
     session_tmp_dir,
 )
 from jackagent.core.skills import Mode, SkillName, load_skill_prompt, resolve_skill
+from jackagent.mcp import McpManager, McpToolSpec, McpToolsProvider
 from jackagent.security.paths import WorkspaceBoundary
 from jackagent.security.policy import (
     MAX_CONSECUTIVE_REJECTIONS,
@@ -206,6 +207,7 @@ class SessionRuntime:
         memory: MemoryService | None,
         approve: ApprovalCallback | None = None,
         trace_enabled: bool = True,
+        mcp: McpToolsProvider | None = None,
     ) -> None:
         self._config = config
         self._session = session
@@ -218,13 +220,9 @@ class SessionRuntime:
             ApprovalPolicy(config.agent.approval),
             RememberedApprovals(),
         )
-        self._registry = ToolRegistry.resolve(
-            config,
-            memory_available=memory is not None,
-            office_available=(
-                "office" in config.tools.enabled and office_tools_module.office_tools_available()
-            ),
-        )
+        self._mcp: McpToolsProvider = McpManager(config, self.workspace) if mcp is None else mcp
+        self._mcp_tools: list[McpToolSpec] = self._mcp.load_tools()
+        self._registry = self._resolve_registry()
         self._mode = Mode(config.agent.mode)
         self._active_skill = resolve_skill(self._mode, "")
         self._tracer = TraceRecorder(config.observability, enabled=trace_enabled)
@@ -244,6 +242,18 @@ class SessionRuntime:
 
     def close(self) -> None:
         self._langfuse.close()
+        self._mcp.close()
+
+    def _resolve_registry(self) -> ToolRegistry:
+        return ToolRegistry.resolve(
+            self._config,
+            memory_available=self._memory is not None,
+            office_available=(
+                "office" in self._config.tools.enabled
+                and office_tools_module.office_tools_available()
+            ),
+            mcp_tools=[spec.meta for spec in self._mcp_tools],
+        )
 
     def _callbacks(self) -> list[BaseCallbackHandler]:
         callbacks: list[BaseCallbackHandler] = [self._trace_handler]
@@ -303,6 +313,7 @@ class SessionRuntime:
         self._switch_skill(resolve_skill(self._mode, user_text))
 
     def switch_session(self, session: Session) -> None:
+        previous_workspace = self.workspace.resolve()
         self._session = session
         self._model_name = session.meta.model
         self._events = EventFactory(session.meta.id)
@@ -310,6 +321,11 @@ class SessionRuntime:
         self._policy_engine.remembered.clear()
         if self._memory is not None:
             self._memory.rebind(self.workspace)
+        if self.workspace.resolve() != previous_workspace:
+            self._mcp.close()
+            self._mcp = McpManager(self._config, self.workspace)
+            self._mcp_tools = self._mcp.load_tools()
+            self._registry = self._resolve_registry()
         self._context = load_project_context(self.workspace)
         self._tracer.bind_session(session.meta.id)
         self._record_session_span()
@@ -751,6 +767,10 @@ class SessionRuntime:
         image_tools = [
             tool for tool in raw_image_tools if self._registry.is_enabled(tool.name)
         ]
+        self._registry.validate_group_tools("mcp", [spec.meta.name for spec in self._mcp_tools])
+        mcp_tools = [
+            spec.tool for spec in self._mcp_tools if self._registry.is_enabled(spec.meta.name)
+        ]
         self._checkpointer = InMemorySaver()
         return build_agent(
             self._config,
@@ -770,6 +790,7 @@ class SessionRuntime:
                 self._context,
                 skill_prompt=load_skill_prompt(self._active_skill),
             ),
+            mcp_tools=mcp_tools,
         )
 
     def _on_messages_chunk(self, chunk: Any, state: _TurnState) -> Event | None:

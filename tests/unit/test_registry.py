@@ -199,3 +199,99 @@ def test_validate_group_tools_reports_missing_and_extra() -> None:
     assert "工具注册不一致（分组 shell）" in message
     assert "catalog 缺少实现：run_shell" in message
     assert "实现未登记到 catalog：shell_exec" in message
+
+
+def _mcp_metas() -> list[ToolMeta]:
+    return [
+        ToolMeta("mcp__echo__echo", "mcp", RiskLevel.WRITE, "echo"),
+        ToolMeta("mcp__echo__read", "mcp", RiskLevel.READONLY, "read"),
+        ToolMeta("mcp__echo__run", "mcp", RiskLevel.EXEC, "run"),
+        ToolMeta("mcp__echo__fetch", "mcp", RiskLevel.NETWORK, "fetch"),
+    ]
+
+
+def test_resolve_appends_mcp_tools_with_group_and_risk() -> None:
+    registry = ToolRegistry.resolve(
+        Config(),
+        memory_available=True,
+        office_available=True,
+        mcp_tools=_mcp_metas(),
+    )
+    assert [entry.meta.name for entry in registry.entries()][-4:] == [
+        "mcp__echo__echo",
+        "mcp__echo__read",
+        "mcp__echo__run",
+        "mcp__echo__fetch",
+    ]
+    assert registry.enabled_names("mcp") == [
+        "mcp__echo__echo",
+        "mcp__echo__read",
+        "mcp__echo__run",
+        "mcp__echo__fetch",
+    ]
+    assert registry.meta("mcp__echo__echo") == ToolMeta(
+        "mcp__echo__echo", "mcp", RiskLevel.WRITE, "echo"
+    )
+    assert registry.risk("mcp__echo__run") == RiskLevel.EXEC
+    assert registry.risk("mcp__echo__fetch") == RiskLevel.NETWORK
+
+
+def test_resolve_readonly_policy_hides_non_readonly_mcp_tools() -> None:
+    config = Config.model_validate({"agent": {"approval": "readonly"}})
+    registry = ToolRegistry.resolve(
+        config,
+        memory_available=True,
+        office_available=True,
+        mcp_tools=_mcp_metas(),
+    )
+    assert registry.enabled_names("mcp") == ["mcp__echo__read"]
+    assert registry.is_enabled("mcp__echo__echo") is False
+    assert registry.is_enabled("mcp__echo__run") is False
+    assert registry.is_enabled("mcp__echo__fetch") is False
+
+
+def test_resolve_disables_mcp_group_when_not_enabled() -> None:
+    config = Config.model_validate({"tools": {"enabled": ["fs"]}})
+    registry = ToolRegistry.resolve(
+        config,
+        memory_available=True,
+        office_available=True,
+        mcp_tools=_mcp_metas(),
+    )
+    assert registry.enabled_names("mcp") == []
+    assert registry.is_enabled("mcp__echo__read") is False
+    assert registry.meta("mcp__echo__read") is not None
+
+
+def test_resolve_rejects_mcp_tool_name_colliding_with_catalog() -> None:
+    with pytest.raises(ConfigError, match="工具名与 catalog 冲突：ls"):
+        ToolRegistry.resolve(
+            Config(),
+            memory_available=True,
+            office_available=True,
+            mcp_tools=[ToolMeta("ls", "mcp", RiskLevel.READONLY, "冲突")],
+        )
+
+
+def test_resolve_rejects_duplicate_mcp_tool_names() -> None:
+    metas = [
+        ToolMeta("mcp__echo__dup", "mcp", RiskLevel.READONLY, "第一个"),
+        ToolMeta("mcp__echo__dup", "mcp", RiskLevel.WRITE, "第二个"),
+    ]
+    with pytest.raises(ConfigError, match="工具名重复：mcp__echo__dup"):
+        ToolRegistry.resolve(
+            Config(),
+            memory_available=True,
+            office_available=True,
+            mcp_tools=metas,
+        )
+
+
+def test_resolve_rejects_extra_tool_with_non_mcp_group() -> None:
+    with pytest.raises(ConfigError, match="额外工具分组必须为 mcp：bad_tool"):
+        ToolRegistry.resolve(
+            Config(),
+            memory_available=True,
+            office_available=True,
+            mcp_tools=[ToolMeta("bad_tool", "fs", RiskLevel.READONLY, "分组错误")],
+        )
