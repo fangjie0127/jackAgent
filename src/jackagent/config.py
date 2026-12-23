@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import os
+import re
 import tomllib
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 GLOBAL_CONFIG_DIR = ".jackagent"
 PROJECT_CONFIG_DIR = ".jackagent"
@@ -14,7 +15,7 @@ CONFIG_FILE_NAME = "config.toml"
 CLI_OVERRIDE_SOURCE = "命令行参数"
 
 ToolName = Literal[
-    "fs", "shell", "office", "todo", "ask_user", "image", "memory", "subagent", "web"
+    "fs", "shell", "office", "todo", "ask_user", "image", "memory", "mcp", "subagent", "web"
 ]
 DEFAULT_ENABLED_TOOLS: tuple[ToolName, ...] = (
     "fs",
@@ -24,7 +25,10 @@ DEFAULT_ENABLED_TOOLS: tuple[ToolName, ...] = (
     "ask_user",
     "image",
     "memory",
+    "mcp",
 )
+McpRisk = Literal["readonly", "write", "exec", "network"]
+MCP_SERVER_NAME_PATTERN = re.compile(r"[A-Za-z0-9_-]+")
 
 
 class ConfigError(Exception):
@@ -97,6 +101,46 @@ class ObservabilityConfig(BaseModel):
     output_cost_per_1m_tokens: float = Field(default=0.0, ge=0)
 
 
+class McpServerConfig(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    enabled: bool = True
+    transport: Literal["stdio", "streamable_http"] = "stdio"
+    command: str = ""
+    args: list[str] = Field(default_factory=list)
+    env: dict[str, str] = Field(default_factory=dict)
+    cwd: str = ""
+    url: str = ""
+    headers: dict[str, str] = Field(default_factory=dict)
+    timeout_s: float = Field(default=30.0, gt=0)
+    risk: McpRisk = "write"
+    tool_risks: dict[str, McpRisk] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _validate_transport_fields(self) -> McpServerConfig:
+        if self.transport == "stdio" and not self.command.strip():
+            raise ValueError("stdio transport 必须配置 command")
+        if self.transport == "streamable_http" and not self.url.strip():
+            raise ValueError("streamable_http transport 必须配置 url")
+        return self
+
+
+class McpConfig(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    servers: dict[str, McpServerConfig] = Field(default_factory=dict)
+
+    @field_validator("servers")
+    @classmethod
+    def _validate_server_names(
+        cls, value: dict[str, McpServerConfig]
+    ) -> dict[str, McpServerConfig]:
+        for name in value:
+            if MCP_SERVER_NAME_PATTERN.fullmatch(name) is None:
+                raise ValueError(f"server 名称 '{name}' 无效，只能包含字母、数字、下划线和连字符")
+        return value
+
+
 class UiConfig(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
 
@@ -114,6 +158,7 @@ class Config(BaseModel):
     memory: MemoryConfig = Field(default_factory=MemoryConfig)
     observability: ObservabilityConfig = Field(default_factory=ObservabilityConfig)
     ui: UiConfig = Field(default_factory=UiConfig)
+    mcp: McpConfig = Field(default_factory=McpConfig)
 
 
 DEFAULT_CONFIG_TOML = """\
@@ -138,7 +183,7 @@ mode = "auto"                          # 模式：auto | code | office
 workspace_extra_dirs = []              # 允许访问的工作区外目录
 
 [tools]
-enabled = ["fs", "shell", "office", "todo", "ask_user", "image", "memory"]
+enabled = ["fs", "shell", "office", "todo", "ask_user", "image", "memory", "mcp"]
 shell_timeout_s = 120
 shell_max_output_chars = 30000
 read_file_max_lines = 2000
@@ -170,6 +215,41 @@ output_cost_per_1m_tokens = 0.0        # 输出 token 单价（每百万 token�
 theme = "dark"
 show_tool_calls = true
 stream = true
+
+# [mcp]
+# 通过 [mcp.servers.<name>] 声明 MCP server，name 只能包含字母、数字、下划线和连字符
+# 工具分组固定为 mcp，工具名格式为 mcp__<server>__<tool>
+# risk 为该 server 下工具的默认风险等级，tool_risks 可按原始工具名单独覆盖
+# write / exec 风险的工具按 approval 策略审批：ask 需确认，readonly 隐藏，auto 直接执行
+#
+# 示例：Hindsight MCP 端点（streamable HTTP）
+# {bank_id} 会替换为当前 Workspace 对应的 Memory Bank；${ENV_VAR} 从环境变量展开
+# [mcp.servers.hindsight]
+# enabled = true
+# transport = "streamable_http"
+# url = "http://localhost:8888/mcp/{bank_id}/"
+# timeout_s = 30.0
+# risk = "write"
+#
+# [mcp.servers.hindsight.headers]
+# Authorization = "Bearer ${HINDSIGHT_API_KEY}"
+#
+# [mcp.servers.hindsight.tool_risks]
+# recall = "readonly"
+# reflect = "readonly"
+#
+# 示例：本地 stdio MCP server
+# [mcp.servers.echo]
+# enabled = true
+# transport = "stdio"
+# command = "python"
+# args = ["-m", "my_mcp_server"]
+# cwd = "."
+# timeout_s = 30.0
+# risk = "write"
+#
+# [mcp.servers.echo.env]
+# MY_VAR = "${MY_VAR}"
 """
 
 

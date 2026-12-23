@@ -7,6 +7,7 @@ import pytest
 
 from jackagent.config import (
     DEFAULT_CONFIG_TOML,
+    DEFAULT_ENABLED_TOOLS,
     Config,
     ConfigError,
     MissingApiKeyError,
@@ -140,3 +141,100 @@ def test_custom_api_key_env_honored(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("MY_KEY", "value")
     config = Config.model_validate({"model": {"api_key_env": "MY_KEY"}})
     assert require_model_api_key(config) == "value"
+
+
+def test_mcp_stdio_and_http_servers_load(workdir: Path) -> None:
+    _write(
+        workdir / ".jackagent" / "config.toml",
+        "[mcp.servers.echo]\n"
+        'command = "python"\n'
+        'args = ["-m", "echo_server"]\n'
+        'cwd = "."\n'
+        'risk = "exec"\n'
+        "timeout_s = 12\n"
+        "[mcp.servers.echo.env]\n"
+        'GREETING = "你好"\n'
+        "[mcp.servers.echo.tool_risks]\n"
+        'echo = "readonly"\n'
+        "[mcp.servers.hindsight]\n"
+        'transport = "streamable_http"\n'
+        'url = "http://localhost:8888/mcp/{bank_id}/"\n'
+        "[mcp.servers.hindsight.headers]\n"
+        'Authorization = "Bearer ${HINDSIGHT_API_KEY}"\n',
+    )
+    config = load_config()
+    echo = config.mcp.servers["echo"]
+    assert echo.enabled is True
+    assert echo.transport == "stdio"
+    assert echo.command == "python"
+    assert echo.args == ["-m", "echo_server"]
+    assert echo.env == {"GREETING": "你好"}
+    assert echo.cwd == "."
+    assert echo.timeout_s == 12.0
+    assert echo.risk == "exec"
+    assert echo.tool_risks == {"echo": "readonly"}
+    hindsight = config.mcp.servers["hindsight"]
+    assert hindsight.transport == "streamable_http"
+    assert hindsight.url == "http://localhost:8888/mcp/{bank_id}/"
+    assert hindsight.headers == {"Authorization": "Bearer ${HINDSIGHT_API_KEY}"}
+    assert hindsight.risk == "write"
+
+
+def test_mcp_stdio_requires_command(home_dir: Path, workdir: Path) -> None:
+    _write(workdir / ".jackagent" / "config.toml", '[mcp.servers.echo]\ntransport = "stdio"\n')
+    with pytest.raises(ConfigError, match="stdio transport 必须配置 command"):
+        load_config()
+
+
+def test_mcp_http_requires_url(home_dir: Path, workdir: Path) -> None:
+    _write(
+        workdir / ".jackagent" / "config.toml",
+        '[mcp.servers.web]\ntransport = "streamable_http"\n',
+    )
+    with pytest.raises(ConfigError, match="streamable_http transport 必须配置 url"):
+        load_config()
+
+
+def test_mcp_invalid_server_name_rejected(home_dir: Path, workdir: Path) -> None:
+    _write(
+        workdir / ".jackagent" / "config.toml",
+        '[mcp.servers."bad name"]\ncommand = "python"\n',
+    )
+    with pytest.raises(ConfigError, match="server 名称"):
+        load_config()
+
+
+def test_mcp_invalid_risk_rejected(home_dir: Path, workdir: Path) -> None:
+    _write(
+        workdir / ".jackagent" / "config.toml",
+        '[mcp.servers.echo]\ncommand = "python"\nrisk = "dangerous"\n',
+    )
+    with pytest.raises(ConfigError, match=r"mcp\.servers\.echo\.risk"):
+        load_config()
+
+
+def test_mcp_group_enabled_by_default() -> None:
+    assert "mcp" in DEFAULT_ENABLED_TOOLS
+    assert "mcp" in Config().tools.enabled
+
+
+def test_default_config_template_has_hindsight_mcp_example() -> None:
+    assert "[mcp.servers.hindsight]" in DEFAULT_CONFIG_TOML
+    assert 'url = "http://localhost:8888/mcp/{bank_id}/"' in DEFAULT_CONFIG_TOML
+    assert 'Authorization = "Bearer ${HINDSIGHT_API_KEY}"' in DEFAULT_CONFIG_TOML
+    example = Config.model_validate(
+        {
+            "mcp": {
+                "servers": {
+                    "hindsight": {
+                        "transport": "streamable_http",
+                        "url": "http://localhost:8888/mcp/{bank_id}/",
+                        "headers": {"Authorization": "Bearer ${HINDSIGHT_API_KEY}"},
+                        "risk": "write",
+                        "tool_risks": {"recall": "readonly", "reflect": "readonly"},
+                    }
+                }
+            }
+        }
+    )
+    assert example.mcp.servers["hindsight"].tool_risks["recall"] == "readonly"
