@@ -59,6 +59,7 @@ from jackagent.core.session import (
     UserMessageRecord,
 )
 from jackagent.core.skills import Mode
+from jackagent.mcp import McpManager, McpServerStatus
 from jackagent.security.policy import ApprovalCallback, ApprovalError, ApprovalPolicy
 from jackagent.security.redact import redact_mapping
 from jackagent.tools import office as office_tools
@@ -342,11 +343,21 @@ def _run_one_shot(runtime: SessionRuntime, renderer: Renderer, prompt: str) -> i
 @_handle_errors
 def tools_command() -> None:
     config = load_config()
-    registry = ToolRegistry.resolve(
-        config,
-        memory_available=memory_enabled(config.memory),
-        office_available=office_tools.office_tools_available(),
-    )
+    mcp = McpManager(config, Path.cwd(), warn=_warn_stderr)
+    try:
+        try:
+            specs = mcp.load_tools()
+        except Exception as exc:
+            _warn_stderr(f"MCP 工具加载失败：{exc}")
+            specs = []
+        registry = ToolRegistry.resolve(
+            config,
+            memory_available=memory_enabled(config.memory),
+            office_available=office_tools.office_tools_available(),
+            mcp_tools=[spec.meta for spec in specs],
+        )
+    finally:
+        mcp.close()
     table = Table(title="工具列表")
     table.add_column("分组")
     table.add_column("工具")
@@ -655,6 +666,45 @@ def _check_langfuse(config: Config) -> _Check | None:
     return _Check("Langfuse", False, status.detail, warn=True)
 
 
+def _check_mcp(config: Config) -> list[_Check]:
+    enabled = [name for name, server in config.mcp.servers.items() if server.enabled]
+    if not enabled:
+        return []
+    manager = McpManager(config, Path.cwd(), warn=lambda _message: None, timeout_cap=5.0)
+    try:
+        try:
+            manager.load_tools()
+            statuses = manager.statuses()
+        except Exception as exc:
+            detail = " ".join(str(exc).split()) or type(exc).__name__
+            statuses = [
+                McpServerStatus(name=name, ok=False, detail=detail, tools=()) for name in enabled
+            ]
+    finally:
+        manager.close()
+    checks: list[_Check] = []
+    for status in statuses:
+        if status.ok:
+            tools = "、".join(status.tools) if status.tools else "无"
+            checks.append(
+                _Check(
+                    f"MCP {status.name}",
+                    True,
+                    f"已连接，发现 {len(status.tools)} 个工具：{tools}",
+                )
+            )
+            continue
+        checks.append(
+            _Check(
+                f"MCP {status.name}",
+                False,
+                f"{status.detail}；已跳过该 server，不影响其他能力",
+                warn=True,
+            )
+        )
+    return checks
+
+
 @app.command("doctor")
 @_handle_errors
 def doctor() -> None:
@@ -673,6 +723,7 @@ def doctor() -> None:
     langfuse_check = _check_langfuse(config)
     if langfuse_check is not None:
         checks.append(langfuse_check)
+    checks.extend(_check_mcp(config))
     for check in checks:
         if check.ok:
             status = "[OK]"

@@ -94,3 +94,43 @@ docker compose up -d
 在 `docker-compose.yml` 中为 `langfuse-web` 与 `langfuse-worker` 设置 `TELEMETRY_ENABLED: "false"`，关闭默认遥测；随后把 `LANGFUSE_BASE_URL` 指向自托管地址（如 `http://localhost:3000`）。
 
 提示词与 `skills/*.md` 仍由仓库和 git 管理，不迁移到 Langfuse Prompt Management。
+
+## MCP 客户端
+
+通过配置接入外部 MCP server，支持 `stdio` 与 `streamable_http` 两种 transport，可同时声明多个 server。MCP 工具统一归入 `mcp` 分组，工具名格式为 `mcp__<server>__<tool>`。
+
+```toml
+[mcp.servers.echo]
+enabled = true
+transport = "stdio"
+command = "python"
+args = ["-m", "my_mcp_server"]
+cwd = "."
+timeout_s = 30.0
+risk = "write"
+
+[mcp.servers.echo.env]
+MY_VAR = "${MY_VAR}"
+```
+
+Hindsight MCP 端点示例（`{bank_id}` 替换为当前 Workspace 对应的 Memory Bank，`${ENV_VAR}` 从环境变量展开）：
+
+```toml
+[mcp.servers.hindsight]
+enabled = true
+transport = "streamable_http"
+url = "http://localhost:8888/mcp/{bank_id}/"
+timeout_s = 30.0
+risk = "write"
+
+[mcp.servers.hindsight.headers]
+Authorization = "Bearer ${HINDSIGHT_API_KEY}"
+
+[mcp.servers.hindsight.tool_risks]
+recall = "readonly"
+reflect = "readonly"
+```
+
+`risk` 为该 server 下工具的默认风险等级（`readonly` | `write` | `exec` | `network`，默认 `write`），`tool_risks` 按 MCP 原始工具名覆盖单个工具。`write` 与 `exec` 等非只读工具在 `ask` 策略下执行前需要审批，在 `readonly` 策略下隐藏，在 `auto` 策略下直接执行；`readonly` 风险的工具在只读策略下仍可使用。
+
+MCP server 不可用或超时只告警并跳过该 server，不影响其余工具与对话；`jackagent doctor` 会逐个检查已配置的 MCP server（异常显示 WARN，不导致失败），`jackagent tools` 会列出当前可用的 MCP 工具及其分组与风险等级。
