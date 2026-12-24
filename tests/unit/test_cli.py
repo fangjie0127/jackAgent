@@ -784,6 +784,85 @@ def test_doctor_missing_headless_browser_warns_without_failing(
     assert "[FAIL]" not in result.stdout
 
 
+def test_doctor_web_unconfigured_warns_without_failing(
+    monkeypatch: pytest.MonkeyPatch, workdir: Path
+) -> None:
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    _patch_model(monkeypatch, ScriptedChatModel(script=[]))
+    _patch_probes(monkeypatch)
+    _patch_officecli(monkeypatch)
+    _patch_browser(monkeypatch)
+    _write(workdir / ".jackagent" / "config.toml", "[memory]\nenabled = false\n")
+    result = runner.invoke(app, ["doctor"])
+    assert result.exit_code == 0
+    expected = (
+        "[WARN] web：未配置搜索后端（[web] search_provider = none）；"
+        "web 分组工具不会注册，其余能力不受影响"
+    )
+    assert expected in result.stdout
+    assert "[FAIL]" not in result.stdout
+
+
+def test_doctor_web_reports_ok_when_backend_configured(
+    monkeypatch: pytest.MonkeyPatch, workdir: Path
+) -> None:
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    _patch_model(monkeypatch, ScriptedChatModel(script=[]))
+    _patch_probes(monkeypatch)
+    _patch_officecli(monkeypatch)
+    _patch_browser(monkeypatch)
+    _write(
+        workdir / ".jackagent" / "config.toml",
+        "[memory]\nenabled = false\n"
+        '[web]\nsearch_provider = "searxng"\nbase_url = "http://localhost:8080"\n',
+    )
+    result = runner.invoke(app, ["doctor"])
+    assert result.exit_code == 0
+    assert "[OK] web：searxng 搜索后端已配置（http://localhost:8080）" in result.stdout
+    assert "[WARN]" not in result.stdout
+
+
+def test_doctor_omits_web_check_when_group_disabled(
+    monkeypatch: pytest.MonkeyPatch, workdir: Path
+) -> None:
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    _patch_model(monkeypatch, ScriptedChatModel(script=[]))
+    _patch_probes(monkeypatch)
+    _patch_officecli(monkeypatch)
+    _patch_browser(monkeypatch)
+    _write(
+        workdir / ".jackagent" / "config.toml",
+        '[tools]\nenabled = ["fs"]\n[memory]\nenabled = false\n',
+    )
+    result = runner.invoke(app, ["doctor"])
+    assert result.exit_code == 0
+    assert "[OK] web" not in result.stdout
+    assert "[WARN] web" not in result.stdout
+
+
+def test_tools_command_marks_web_tools_disabled_without_backend(workdir: Path) -> None:
+    result = runner.invoke(app, ["tools"])
+    assert result.exit_code == 0
+    line = next(line for line in result.stdout.splitlines() if "web_fetch" in line)
+    assert "web" in line
+    assert "network" in line
+    assert "未启用" in line
+
+
+def test_tools_command_enables_web_tools_with_backend(workdir: Path) -> None:
+    _write(
+        workdir / ".jackagent" / "config.toml",
+        '[web]\nsearch_provider = "searxng"\nbase_url = "http://localhost:8080"\n',
+    )
+    result = runner.invoke(app, ["tools"])
+    assert result.exit_code == 0
+    for name in ("web_search", "web_fetch"):
+        line = next(line for line in result.stdout.splitlines() if name in line)
+        assert "network" in line
+        assert "启用" in line
+        assert "未启用" not in line
+
+
 def test_doctor_missing_api_key_fails(workdir: Path) -> None:
     result = runner.invoke(app, ["doctor"])
     assert result.exit_code == 1
@@ -1184,6 +1263,10 @@ def test_doctor_memory_connected_with_bank(monkeypatch: pytest.MonkeyPatch, work
     _patch_memory(monkeypatch, fake_client)
     _patch_officecli(monkeypatch)
     _patch_browser(monkeypatch)
+    _write(
+        workdir / ".jackagent" / "config.toml",
+        '[web]\nsearch_provider = "searxng"\nbase_url = "http://localhost:8080"\n',
+    )
     result = runner.invoke(app, ["doctor"])
     assert result.exit_code == 0
     bank = resolve_bank("auto", workdir)
@@ -1238,7 +1321,11 @@ def test_doctor_memory_disabled_reports_not_enabled(
     _patch_probes(monkeypatch)
     _patch_officecli(monkeypatch)
     _patch_browser(monkeypatch)
-    _write(workdir / ".jackagent" / "config.toml", "[memory]\nenabled = false\n")
+    _write(
+        workdir / ".jackagent" / "config.toml",
+        "[memory]\nenabled = false\n"
+        '[web]\nsearch_provider = "searxng"\nbase_url = "http://localhost:8080"\n',
+    )
     result = runner.invoke(app, ["doctor"])
     assert result.exit_code == 0
     assert "[OK] 长期记忆：未启用" in result.stdout

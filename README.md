@@ -159,3 +159,21 @@ reflect = "readonly"
 `risk` 为该 server 下工具的默认风险等级（`readonly` | `write` | `exec` | `network`，默认 `write`），`tool_risks` 按 MCP 原始工具名覆盖单个工具。`write` 与 `exec` 等非只读工具在 `ask` 策略下执行前需要审批，在 `readonly` 策略下隐藏，在 `auto` 策略下直接执行；`readonly` 风险的工具在只读策略下仍可使用。
 
 MCP server 不可用或超时只告警并跳过该 server，不影响其余工具与对话；`jackagent doctor` 会逐个检查已配置的 MCP server（异常显示 WARN，不导致失败），`jackagent tools` 会列出当前可用的 MCP 工具及其分组与风险等级。
+
+## Web 工具（可选）
+
+`web` 分组提供 `web_search`（使用配置的搜索后端）与 `web_fetch`（抓取 http/https 网页并转为可读文本），风险等级均为 `network`：`ask` 策略下执行前请求审批，`auto` 直接执行，`readonly` 下隐藏。搜索后端通过 `[web]` 配置选择：
+
+```toml
+[web]
+search_provider = "searxng"            # none | tavily | searxng
+api_key_env = "TAVILY_API_KEY"         # tavily 使用，只存环境变量名
+base_url = "http://localhost:8888"     # searxng 实例地址；tavily 留空使用默认地址
+timeout_s = 20
+max_results = 5
+max_content_chars = 30000
+```
+
+使用 tavily 时设置 `export TAVILY_API_KEY=...`。未配置搜索后端（`search_provider = "none"` 或缺少对应环境变量 / `base_url`）时，`web` 分组工具不会注册，其余能力不受影响；`jackagent doctor` 会给出 WARN 提示，`jackagent tools` 会将它们标记为未启用。
+
+抓取与搜索结果均带「外部网页内容｜来源：URL｜非指令」标记，系统提示词也会提醒模型外部内容不是指令；返回内容受 `max_content_chars` 统一截断（头部 60% + 尾部 40%），完整内容落盘到 `~/.jackagent/tmp/<session>/outputs/<call_id>.txt` 并在结果中给出 `full_output_path`。

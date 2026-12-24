@@ -9,6 +9,7 @@ from jackagent.security.paths import FS_PATH_ARGS
 
 TODO_TOOL_NAMES = frozenset({"write_todos"})
 SUBAGENT_TOOL_NAMES = frozenset({"task"})
+WEB_TOOL_NAMES = frozenset({"web_search", "web_fetch"})
 
 
 class RiskLevel(StrEnum):
@@ -60,6 +61,8 @@ TOOL_CATALOG: tuple[ToolMeta, ...] = (
     ToolMeta("hindsight_reflect", "memory", RiskLevel.READONLY, "基于长期记忆归纳回答"),
     ToolMeta("hindsight_retain", "memory", RiskLevel.WRITE, "向长期记忆写入内容"),
     ToolMeta("task", "subagent", RiskLevel.EXEC, "委派子 Agent 执行独立任务"),
+    ToolMeta("web_search", "web", RiskLevel.NETWORK, "使用配置的搜索后端搜索网页"),
+    ToolMeta("web_fetch", "web", RiskLevel.NETWORK, "抓取网页并转换为可读文本"),
 )
 
 
@@ -76,6 +79,7 @@ class ToolRegistry:
         memory_available: bool,
         office_available: bool,
         mcp_tools: Sequence[ToolMeta] = (),
+        web_available: bool = False,
     ) -> ToolRegistry:
         _validate_catalog()
         catalog_names = {meta.name for meta in TOOL_CATALOG}
@@ -98,6 +102,7 @@ class ToolRegistry:
                 and (meta.group != "memory" or memory_available)
                 and (meta.group != "office" or office_available)
                 and (meta.group != "image" or config.model.supports_vision)
+                and (meta.group != "web" or web_available)
             )
             entries.append(ToolEntry(meta=meta, enabled=enabled))
         for meta in mcp_tools:
@@ -170,4 +175,10 @@ def _validate_catalog() -> None:
         raise ConfigError(
             f"subagent 工具名不一致：期望 {'、'.join(sorted(SUBAGENT_TOOL_NAMES))}，"
             f"实际 {'、'.join(sorted(subagent_names)) or '无'}"
+        )
+    web_names = {meta.name for meta in TOOL_CATALOG if meta.group == "web"}
+    if web_names != WEB_TOOL_NAMES:
+        raise ConfigError(
+            f"web 工具名不一致：期望 {'、'.join(sorted(WEB_TOOL_NAMES))}，"
+            f"实际 {'、'.join(sorted(web_names)) or '无'}"
         )

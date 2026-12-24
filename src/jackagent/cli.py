@@ -65,6 +65,7 @@ from jackagent.security.redact import redact_mapping
 from jackagent.tools import office as office_tools
 from jackagent.tools.ask_user import non_interactive_ask
 from jackagent.tools.registry import ToolRegistry
+from jackagent.tools.web import web_availability, web_tools_available
 from jackagent.ui.approval import make_approval_callback
 from jackagent.ui.render import JsonRenderer, Renderer, TextRenderer
 from jackagent.ui.repl import run_repl
@@ -355,6 +356,7 @@ def tools_command() -> None:
             memory_available=memory_enabled(config.memory),
             office_available=office_tools.office_tools_available(),
             mcp_tools=[spec.meta for spec in specs],
+            web_available=web_tools_available(config),
         )
     finally:
         mcp.close()
@@ -619,6 +621,20 @@ def _check_git() -> _Check:
     return _Check("git", True, git_path)
 
 
+def _check_web(config: Config) -> _Check | None:
+    if "web" not in config.tools.enabled:
+        return None
+    availability = web_availability(config)
+    if availability.available:
+        return _Check("web", True, availability.detail)
+    return _Check(
+        "web",
+        False,
+        f"{availability.detail}；web 分组工具不会注册，其余能力不受影响",
+        warn=True,
+    )
+
+
 def _check_memory(config: Config) -> _Check:
     if not memory_enabled(config.memory):
         return _Check("长期记忆", True, "未启用")
@@ -720,6 +736,9 @@ def doctor() -> None:
         _check_headless_browser(),
         _check_git(),
     ]
+    web_check = _check_web(config)
+    if web_check is not None:
+        checks.append(web_check)
     langfuse_check = _check_langfuse(config)
     if langfuse_check is not None:
         checks.append(langfuse_check)

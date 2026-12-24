@@ -53,7 +53,15 @@ def test_skill_prompts_load_in_chinese_with_english_tool_names(skill: SkillName)
 
 def test_default_system_prompt_is_chinese_with_english_tool_names() -> None:
     assert re.search(r"[\u4e00-\u9fff]", SYSTEM_PROMPT) is not None
-    for name in ("read_file", "write_file", "edit_file", "run_shell", "ask_user"):
+    for name in (
+        "read_file",
+        "write_file",
+        "edit_file",
+        "run_shell",
+        "ask_user",
+        "web_search",
+        "web_fetch",
+    ):
         assert name in SYSTEM_PROMPT
 
 

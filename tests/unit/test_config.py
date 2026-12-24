@@ -223,6 +223,41 @@ def test_subagent_group_enabled_by_default() -> None:
     assert "subagent" in Config().tools.enabled
 
 
+def test_web_group_enabled_by_default_without_backend() -> None:
+    assert "web" in DEFAULT_ENABLED_TOOLS
+    assert "web" in Config().tools.enabled
+    config = Config()
+    assert config.web.search_provider == "none"
+    assert config.web.max_results == 5
+    assert config.web.max_content_chars == 30000
+
+
+def test_web_searxng_requires_base_url(home_dir: Path, workdir: Path) -> None:
+    _write(workdir / ".jackagent" / "config.toml", '[web]\nsearch_provider = "searxng"\n')
+    with pytest.raises(ConfigError, match="base_url"):
+        load_config()
+
+
+def test_web_invalid_provider_rejected(home_dir: Path, workdir: Path) -> None:
+    _write(workdir / ".jackagent" / "config.toml", '[web]\nsearch_provider = "bing"\n')
+    with pytest.raises(ConfigError, match=r"web\.search_provider"):
+        load_config()
+
+
+def test_web_backend_config_loads(home_dir: Path, workdir: Path) -> None:
+    _write(
+        workdir / ".jackagent" / "config.toml",
+        '[web]\nsearch_provider = "searxng"\nbase_url = "http://localhost:8888"\n'
+        "timeout_s = 10\nmax_results = 3\nmax_content_chars = 1000\n",
+    )
+    config = load_config()
+    assert config.web.search_provider == "searxng"
+    assert config.web.base_url == "http://localhost:8888"
+    assert config.web.timeout_s == 10
+    assert config.web.max_results == 3
+    assert config.web.max_content_chars == 1000
+
+
 def test_default_config_template_has_hindsight_mcp_example() -> None:
     assert "[mcp.servers.hindsight]" in DEFAULT_CONFIG_TOML
     assert 'url = "http://localhost:8888/mcp/{bank_id}/"' in DEFAULT_CONFIG_TOML

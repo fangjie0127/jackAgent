@@ -251,6 +251,10 @@ def describe_tool_call(tool: str, args: Mapping[str, Any]) -> str:
         return f"路径：{_short(args.get('path'))}"
     if tool == "office_edit":
         return _describe_office_edit(args)
+    if tool == "web_search":
+        return f"搜索：{_short(args.get('query'))}"
+    if tool == "web_fetch":
+        return f"抓取：{_short(args.get('url'))}"
     if "command" in args:
         return f"命令：{_short(args.get('command'))}"
     path = args.get("file_path") or args.get("path")

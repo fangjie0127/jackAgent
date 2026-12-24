@@ -19,6 +19,7 @@ dependencies = [
     "pydantic",
     "pypdf>=7.4.2",
     "mcp>=2.4.1",
+    "httpx>=0.27",
 ]
 
 [project.optional-dependencies]

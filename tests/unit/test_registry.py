@@ -31,11 +31,18 @@ def test_catalog_order_and_risks() -> None:
         ("memory", "hindsight_reflect", RiskLevel.READONLY),
         ("memory", "hindsight_retain", RiskLevel.WRITE),
         ("subagent", "task", RiskLevel.EXEC),
+        ("web", "web_search", RiskLevel.NETWORK),
+        ("web", "web_fetch", RiskLevel.NETWORK),
     ]
 
 
 def test_resolve_default_config_enables_all_catalog_tools() -> None:
-    registry = ToolRegistry.resolve(Config(), memory_available=True, office_available=True)
+    registry = ToolRegistry.resolve(
+        Config(),
+        memory_available=True,
+        office_available=True,
+        web_available=True,
+    )
     assert registry.enabled_names() == [
         meta.name for meta in TOOL_CATALOG if meta.name != "view_image"
     ]
@@ -45,7 +52,12 @@ def test_resolve_default_config_enables_all_catalog_tools() -> None:
 
 def test_resolve_gates_view_image_on_supports_vision() -> None:
     vision_config = Config.model_validate({"model": {"supports_vision": True}})
-    registry = ToolRegistry.resolve(vision_config, memory_available=True, office_available=True)
+    registry = ToolRegistry.resolve(
+        vision_config,
+        memory_available=True,
+        office_available=True,
+        web_available=True,
+    )
     assert registry.enabled_names() == [meta.name for meta in TOOL_CATALOG]
     assert registry.enabled_names("image") == ["view_image"]
     assert registry.is_enabled("view_image") is True
@@ -58,6 +70,7 @@ def test_resolve_gates_view_image_on_supports_vision() -> None:
         readonly_config,
         memory_available=True,
         office_available=True,
+        web_available=True,
     )
     assert readonly_registry.is_enabled("view_image") is True
 
@@ -134,7 +147,12 @@ def test_resolve_readonly_policy_hides_write_tool() -> None:
 
 
 def test_enabled_names_filters_by_group() -> None:
-    registry = ToolRegistry.resolve(Config(), memory_available=True, office_available=True)
+    registry = ToolRegistry.resolve(
+        Config(),
+        memory_available=True,
+        office_available=True,
+        web_available=True,
+    )
     assert registry.enabled_names("fs") == [
         "ls",
         "read_file",
@@ -146,7 +164,39 @@ def test_enabled_names_filters_by_group() -> None:
     ]
     assert registry.enabled_names("ask_user") == ["ask_user"]
     assert registry.enabled_names("subagent") == ["task"]
+    assert registry.enabled_names("web") == ["web_search", "web_fetch"]
     assert registry.enabled_names("missing") == []
+
+
+def test_resolve_gates_web_group_on_backend_availability() -> None:
+    registry = ToolRegistry.resolve(
+        Config(),
+        memory_available=True,
+        office_available=True,
+        web_available=False,
+    )
+    assert registry.enabled_names("web") == []
+    assert registry.is_enabled("web_search") is False
+    assert registry.is_enabled("web_fetch") is False
+    assert registry.risk("web_search") == RiskLevel.NETWORK
+    assert registry.risk("web_fetch") == RiskLevel.NETWORK
+
+    available = ToolRegistry.resolve(
+        Config(),
+        memory_available=True,
+        office_available=True,
+        web_available=True,
+    )
+    assert available.enabled_names("web") == ["web_search", "web_fetch"]
+
+    readonly_config = Config.model_validate({"agent": {"approval": "readonly"}})
+    readonly_registry = ToolRegistry.resolve(
+        readonly_config,
+        memory_available=True,
+        office_available=True,
+        web_available=True,
+    )
+    assert readonly_registry.enabled_names("web") == []
 
 
 def test_unknown_tool_defaults_to_readonly_and_disabled() -> None:

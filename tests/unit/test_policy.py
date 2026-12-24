@@ -200,6 +200,27 @@ def test_describe_tool_call_shows_office_write_tools() -> None:
     assert len(summary) < 260
 
 
+def test_describe_tool_call_shows_web_tools() -> None:
+    assert describe_tool_call("web_search", {"query": "jackAgent"}) == "搜索：jackAgent"
+    assert describe_tool_call("web_fetch", {"url": "https://example.com/a"}) == (
+        "抓取：https://example.com/a"
+    )
+
+
+def test_network_risk_asks_under_ask_policy_and_allows_under_auto() -> None:
+    args = {"url": "https://example.com/a"}
+    ask_engine = ApprovalPolicyEngine(ApprovalPolicy.ASK)
+    assert ask_engine.action_for(RiskLevel.NETWORK, "web_fetch", args) == ApprovalAction.ASK
+    assert ask_engine.requires_interrupt(RiskLevel.NETWORK, "web_fetch", args) is True
+    assert ask_engine.can_remember(RiskLevel.NETWORK, "web_fetch", args) is True
+    assert ask_engine.remember(RiskLevel.NETWORK, "web_fetch", args) is True
+    assert ask_engine.action_for(RiskLevel.NETWORK, "web_fetch", args) == ApprovalAction.ALLOW
+
+    auto_engine = ApprovalPolicyEngine(ApprovalPolicy.AUTO)
+    assert auto_engine.action_for(RiskLevel.NETWORK, "web_fetch", args) == ApprovalAction.ALLOW
+    assert auto_engine.requires_interrupt(RiskLevel.NETWORK, "web_fetch", args) is False
+
+
 def test_non_interactive_approval_raises_unavailable_with_both_flags() -> None:
     request = ApprovalRequest(
         call_id="c1",

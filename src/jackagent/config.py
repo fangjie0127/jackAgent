@@ -27,8 +27,10 @@ DEFAULT_ENABLED_TOOLS: tuple[ToolName, ...] = (
     "memory",
     "mcp",
     "subagent",
+    "web",
 )
 McpRisk = Literal["readonly", "write", "exec", "network"]
+WebSearchProvider = Literal["none", "tavily", "searxng"]
 MCP_SERVER_NAME_PATTERN = re.compile(r"[A-Za-z0-9_-]+")
 
 
@@ -73,6 +75,23 @@ class ToolsConfig(BaseModel):
     read_file_max_lines: int = Field(default=2000, gt=0)
     grep_max_matches: int = Field(default=200, gt=0)
     office_view_max_rows: int = Field(default=500, gt=0)
+
+
+class WebConfig(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    search_provider: WebSearchProvider = "none"
+    api_key_env: str = Field(default="TAVILY_API_KEY", min_length=1)
+    base_url: str = ""
+    timeout_s: int = Field(default=20, gt=0)
+    max_results: int = Field(default=5, gt=0, le=20)
+    max_content_chars: int = Field(default=30000, gt=0)
+
+    @model_validator(mode="after")
+    def _validate_backend_fields(self) -> WebConfig:
+        if self.search_provider == "searxng" and not self.base_url.strip():
+            raise ValueError("search_provider = searxng 时必须配置 base_url")
+        return self
 
 
 class MemoryConfig(BaseModel):
@@ -157,6 +176,7 @@ class Config(BaseModel):
     agent: AgentConfig = Field(default_factory=AgentConfig)
     tools: ToolsConfig = Field(default_factory=ToolsConfig)
     memory: MemoryConfig = Field(default_factory=MemoryConfig)
+    web: WebConfig = Field(default_factory=WebConfig)
     observability: ObservabilityConfig = Field(default_factory=ObservabilityConfig)
     ui: UiConfig = Field(default_factory=UiConfig)
     mcp: McpConfig = Field(default_factory=McpConfig)
@@ -184,12 +204,20 @@ mode = "auto"                          # 模式：auto | code | office
 workspace_extra_dirs = []              # 允许访问的工作区外目录
 
 [tools]
-enabled = ["fs", "shell", "office", "todo", "ask_user", "image", "memory", "mcp", "subagent"]
+enabled = ["fs", "shell", "office", "todo", "ask_user", "image", "memory", "mcp", "subagent", "web"]
 shell_timeout_s = 120
 shell_max_output_chars = 30000
 read_file_max_lines = 2000
 grep_max_matches = 200
 office_view_max_rows = 500
+
+[web]
+search_provider = "none"               # none | tavily | searxng；配置搜索后端后注册 web 分组工具
+api_key_env = "TAVILY_API_KEY"         # tavily 使用，只存环境变量名，不存明文 key
+base_url = ""                          # searxng 实例地址；tavily 留空使用默认 https://api.tavily.com
+timeout_s = 20                         # 搜索与抓取请求超时（秒）
+max_results = 5                        # web_search 默认返回结果数（1..20）
+max_content_chars = 30000              # 外部内容返回上限，完整内容落盘到会话 outputs 目录
 
 [memory]
 enabled = true                         # false 等价于 provider = "none"

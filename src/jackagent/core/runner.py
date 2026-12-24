@@ -92,6 +92,11 @@ from jackagent.tools.image import ImageSettings, create_image_tools
 from jackagent.tools.memory import create_memory_tools
 from jackagent.tools.registry import RiskLevel, ToolRegistry
 from jackagent.tools.shell import ShellSettings, create_run_shell_tool
+from jackagent.tools.web import (
+    create_web_tools,
+    web_settings_from_config,
+    web_tools_available,
+)
 
 
 def history_from_records(records: Sequence[SessionRecord]) -> list[AnyMessage]:
@@ -275,6 +280,7 @@ class SessionRuntime:
                 and office_tools_module.office_tools_available()
             ),
             mcp_tools=[spec.meta for spec in self._mcp_tools],
+            web_available=web_tools_available(self._config),
         )
 
     def _callbacks(self) -> list[BaseCallbackHandler]:
@@ -824,6 +830,11 @@ class SessionRuntime:
         mcp_tools = [
             spec.tool for spec in self._mcp_tools if self._registry.is_enabled(spec.meta.name)
         ]
+        raw_web_tools = create_web_tools(
+            web_settings_from_config(self._config, self._session.meta.id)
+        )
+        self._registry.validate_group_tools("web", [tool.name for tool in raw_web_tools])
+        web_tools = [tool for tool in raw_web_tools if self._registry.is_enabled(tool.name)]
         self._checkpointer = InMemorySaver()
         return build_agent(
             self._config,
@@ -844,6 +855,7 @@ class SessionRuntime:
                 skill_prompt=load_skill_prompt(self._active_skill),
             ),
             mcp_tools=mcp_tools,
+            web_tools=web_tools,
             skills_sources=self._skill_sources(),
         )
 
