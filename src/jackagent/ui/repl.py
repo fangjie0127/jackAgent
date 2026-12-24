@@ -18,6 +18,7 @@ HELP_TEXT = """可用命令：
 /model <name>      临时切换当前会话模型（不写回配置）
 /mode              查看当前模式与生效的 Skill
 /mode <mode>       切换模式：auto | code | office（只选择 Skill 提示词，不改变可用工具）
+/tools             列出工具分组、风险等级与启用状态
 /sessions          列出当前 Workspace 的会话
 /sessions <id>     切换到指定会话
 /clear             结束当前会话并开始新会话（旧会话保留）
@@ -100,6 +101,9 @@ def _handle_command(runtime: SessionRuntime, renderer: Renderer, text: str) -> b
     if command == "/mode":
         _handle_mode(runtime, renderer, argument)
         return False
+    if command == "/tools":
+        _list_tools(runtime, renderer)
+        return False
     if command == "/sessions":
         if argument:
             _switch_session(runtime, renderer, argument)
@@ -129,6 +133,14 @@ def _handle_mode(runtime: SessionRuntime, renderer: Renderer, argument: str) -> 
         return
     runtime.set_mode(mode)
     renderer.human(f"已切换模式为 {mode.value}；生效 Skill：{runtime.active_skill.value}。")
+
+
+def _list_tools(runtime: SessionRuntime, renderer: Renderer) -> None:
+    lines = ["分组  工具  风险等级  启用状态"]
+    for entry in runtime.registry.entries():
+        state = "启用" if entry.enabled else "未启用"
+        lines.append(f"{entry.meta.group}  {entry.meta.name}  {entry.meta.risk.value}  {state}")
+    renderer.human("\n".join(lines))
 
 
 def _list_sessions(runtime: SessionRuntime, renderer: Renderer) -> None:

@@ -1,13 +1,15 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from types import SimpleNamespace
+from typing import Any, cast
 
 import httpx
 import openai
 import pytest
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage
 from langchain_core.outputs import ChatGenerationChunk
-from langchain_core.runnables import RunnableLambda
+from langchain_core.runnables import Runnable, RunnableLambda
 from langchain_openai import ChatOpenAI
 from pydantic import SecretStr
 
@@ -24,6 +26,31 @@ from jackagent.core.model import (
 from tests.unit.fakes import ScriptedChatModel, make_openai_error
 
 
+def make_litellm_rate_limit_error() -> Exception:
+    error_cls: type[Exception] = type(
+        "RateLimitError", (Exception,), {"__module__": "litellm.exceptions"}
+    )
+    return error_cls("rate limit")
+
+
+class FakeChatLiteLLM:
+    def __init__(self, **kwargs: Any) -> None:
+        self.kwargs = kwargs
+        self.bind_calls: list[tuple[Any, dict[str, Any]]] = []
+        self.attempts = 0
+
+    def bind_tools(self, tools: Any, **kwargs: Any) -> Runnable[Any, str]:
+        self.bind_calls.append((tools, dict(kwargs)))
+
+        def call(messages: Any) -> str:
+            self.attempts += 1
+            if self.attempts < 3:
+                raise make_litellm_rate_limit_error()
+            return "ok"
+
+        return RunnableLambda(call)
+
+
 def test_classify_auth_errors_mentions_env_var() -> None:
     auth = classify_model_error(make_openai_error("auth"), "DEEPSEEK_API_KEY")
     assert auth.code == "auth"
@@ -35,6 +62,12 @@ def test_classify_auth_errors_mentions_env_var() -> None:
 
 def test_classify_rate_limit_mentions_retries() -> None:
     error = classify_model_error(make_openai_error("rate_limit"), "K")
+    assert error.code == "rate_limit"
+    assert "3 次" in error.message
+
+
+def test_classify_litellm_rate_limit_mentions_retries() -> None:
+    error = classify_model_error(make_litellm_rate_limit_error(), "K")
     assert error.code == "rate_limit"
     assert "3 次" in error.message
 
@@ -114,6 +147,34 @@ def test_retry_rate_limited_does_not_retry_other_errors() -> None:
     assert attempts == 1
 
 
+def test_retry_rate_limited_retries_litellm_rate_limit() -> None:
+    attempts = 0
+
+    def flaky(value: str) -> str:
+        nonlocal attempts
+        attempts += 1
+        if attempts < 3:
+            raise make_litellm_rate_limit_error()
+        return f"ok:{value}"
+
+    result = retry_rate_limited(RunnableLambda(flaky), initial_delay_s=0.0).invoke("x")
+    assert result == "ok:x"
+    assert attempts == 3
+
+
+def test_retry_rate_limited_litellm_stops_after_four_attempts() -> None:
+    attempts = 0
+
+    def always_fail(value: str) -> str:
+        nonlocal attempts
+        attempts += 1
+        raise make_litellm_rate_limit_error()
+
+    with pytest.raises(Exception, match="rate limit"):
+        retry_rate_limited(RunnableLambda(always_fail), initial_delay_s=0.0).invoke("x")
+    assert attempts == 4
+
+
 def test_build_chat_model_openai_uses_config_and_model_name() -> None:
     model_config = ModelConfig(
         name="deepseek-chat",
@@ -171,6 +232,33 @@ def test_build_chat_model_litellm_missing_dependency(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(model_module, "import_module", fake_import)
     with pytest.raises(ConfigError, match="langchain-litellm"):
         build_chat_model(ModelConfig(provider="litellm"), "key", "deepseek/deepseek-chat")
+
+
+def test_built_litellm_model_retries_rate_limit_when_invoking_bound_tools(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(model_module, "RATE_LIMIT_INITIAL_DELAY_S", 0.0)
+    fake_module = SimpleNamespace(ChatLiteLLM=FakeChatLiteLLM)
+    monkeypatch.setattr(model_module, "import_module", lambda name: fake_module)
+    model_config = ModelConfig(
+        provider="litellm",
+        base_url="https://litellm.example.com",
+        temperature=0.3,
+        max_output_tokens=1024,
+    )
+    model = build_chat_model(model_config, "key", "deepseek/deepseek-chat")
+    fake_model = cast(FakeChatLiteLLM, model)
+    assert fake_model.kwargs == {
+        "model": "deepseek/deepseek-chat",
+        "api_key": "key",
+        "temperature": 0.3,
+        "max_tokens": 1024,
+        "api_base": "https://litellm.example.com",
+    }
+    result = model.bind_tools([], parallel_tool_calls=False).invoke([HumanMessage(content="hi")])
+    assert result == "ok"
+    assert fake_model.bind_calls == [([], {"parallel_tool_calls": False})]
+    assert fake_model.attempts == 3
 
 
 def test_probe_connectivity_passes_with_scripted_model() -> None:

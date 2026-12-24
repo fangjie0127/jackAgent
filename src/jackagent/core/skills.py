@@ -13,6 +13,7 @@ _REQUIRED_FRONTMATTER_FIELDS = (
     ("name", re.compile(r"^name\s*:\s*\S", re.MULTILINE)),
     ("description", re.compile(r"^description\s*:\s*\S", re.MULTILINE)),
 )
+_NAME_VALUE_PATTERN = re.compile(r"^name\s*:\s*(.+?)\s*$", re.MULTILINE)
 CUSTOM_SKILL_PRIORITY_NOTE = (
     "自定义 Skill 仅作按需补充；与系统提示词、Mode 内置 Skill、审批策略或工作区边界冲突时，"
     "以后者为准。"
@@ -147,7 +148,17 @@ def _skill_dir_problem(skill_dir: Path) -> str | None:
     ]
     if missing:
         return f"SKILL.md frontmatter 缺少必填字段 {'、'.join(missing)}"
+    name_match = _NAME_VALUE_PATTERN.search(frontmatter)
+    declared_name = "" if name_match is None else _unquote(name_match.group(1))
+    if declared_name != skill_dir.name:
+        return f"frontmatter 中 name '{declared_name}' 与目录名 '{skill_dir.name}' 不一致"
     return None
+
+
+def _unquote(value: str) -> str:
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in {'"', "'"}:
+        return value[1:-1]
+    return value
 
 
 def _any_keyword_matches(text: str, keywords: Iterable[str]) -> bool:

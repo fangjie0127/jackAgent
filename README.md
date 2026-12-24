@@ -111,6 +111,7 @@ REPL 斜杠命令：
 | `/help` | 显示帮助 |
 | `/model [name]` | 查看或临时切换当前会话模型 |
 | `/mode [auto\|code\|office]` | 查看或切换 Mode |
+| `/tools` | 列出工具分组、风险等级与启用状态 |
 | `/sessions [id]` | 列出当前 Workspace 的会话，或切换到指定会话 |
 | `/clear` | 结束当前会话并开始新会话，旧会话保留 |
 | `/compact` | 压缩早期对话并生成摘要 |
@@ -173,7 +174,6 @@ max_output_tokens = 8192
 
 [agent]
 approval = "ask"                       # auto | ask | readonly
-max_turns = 50
 mode = "auto"                          # auto | code | office
 workspace_extra_dirs = []              # Workspace 之外允许访问的目录
 
@@ -181,7 +181,6 @@ workspace_extra_dirs = []              # Workspace 之外允许访问的目录
 enabled = ["fs", "shell", "office", "todo", "ask_user", "image", "memory", "mcp", "subagent", "web"]
 shell_timeout_s = 120
 shell_max_output_chars = 30000
-read_file_max_lines = 2000
 grep_max_matches = 200
 office_view_max_rows = 500
 ```

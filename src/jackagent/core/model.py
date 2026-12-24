@@ -66,7 +66,7 @@ def classify_model_error(exc: BaseException, env_var: str) -> ModelError:
             "auth",
             f"模型鉴权失败：请检查环境变量 {env_var} 中的 API Key 是否正确、有效且有权访问该模型。",
         )
-    if any(isinstance(node, openai.RateLimitError) for node in chain):
+    if any(_is_rate_limit_error(node) for node in chain):
         return ModelError(
             "rate_limit",
             "模型请求被限流：已按指数退避重试 3 次仍失败，请稍后再试或降低请求频率。",
@@ -90,7 +90,7 @@ def retry_rate_limited(
     initial_delay_s: float,
 ) -> Runnable[InputT, OutputT]:
     return runnable.with_retry(
-        retry_if_exception_type=(openai.RateLimitError,),
+        retry_if_exception_type=_is_rate_limit_error,
         wait_exponential_jitter=True,
         exponential_jitter_params={
             "initial": initial_delay_s,
@@ -171,7 +171,15 @@ def _build_litellm_model(model_config: ModelConfig, api_key: str, model_name: st
     }
     if model_config.base_url:
         kwargs["api_base"] = model_config.base_url
-    return cast(BaseChatModel, chat_cls(**kwargs))
+    return cast(BaseChatModel, _make_retrying_litellm_cls(chat_cls)(**kwargs))
+
+
+def _make_retrying_litellm_cls(chat_cls: Any) -> Any:
+    def bind_tools(self: Any, tools: Any, **kwargs: Any) -> Runnable[Any, AIMessage]:
+        bound = chat_cls.bind_tools(self, tools, **kwargs)
+        return retry_rate_limited(bound, initial_delay_s=RATE_LIMIT_INITIAL_DELAY_S)
+
+    return type("_RetryingChatLiteLLM", (chat_cls,), {"bind_tools": bind_tools})
 
 
 def _exception_chain(exc: BaseException) -> list[BaseException]:
@@ -183,6 +191,13 @@ def _exception_chain(exc: BaseException) -> list[BaseException]:
         chain.append(current)
         current = current.__cause__ if current.__cause__ is not None else current.__context__
     return chain
+
+
+def _is_rate_limit_error(exc: BaseException) -> bool:
+    if isinstance(exc, openai.RateLimitError):
+        return True
+    cls = type(exc)
+    return cls.__name__ == "RateLimitError" and cls.__module__.startswith("litellm")
 
 
 def _is_context_length_error(exc: BaseException) -> bool:

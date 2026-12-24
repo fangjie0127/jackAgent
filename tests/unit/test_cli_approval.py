@@ -98,7 +98,10 @@ def _line_for(stdout: str, needle: str) -> str:
     return next(line for line in stdout.splitlines() if needle in line)
 
 
-def test_tools_command_lists_groups_tools_risk_and_enabled_state(workdir: Path) -> None:
+def test_tools_command_lists_groups_tools_risk_and_enabled_state(
+    monkeypatch: pytest.MonkeyPatch, workdir: Path
+) -> None:
+    _patch_memory(monkeypatch, FakeHindsightClient())
     result = runner.invoke(app, ["tools"])
     assert result.exit_code == 0
     assert "分组" in result.stdout
@@ -153,7 +156,10 @@ def test_tools_command_reflects_disabled_memory_group(workdir: Path) -> None:
     assert "未启用" not in _line_for(result.stdout, "read_file")
 
 
-def test_tools_command_reflects_readonly_policy(workdir: Path) -> None:
+def test_tools_command_reflects_readonly_policy(
+    monkeypatch: pytest.MonkeyPatch, workdir: Path
+) -> None:
+    _patch_memory(monkeypatch, FakeHindsightClient())
     _write(workdir / ".jackagent" / "config.toml", '[agent]\napproval = "readonly"\n')
     result = runner.invoke(app, ["tools"])
     assert result.exit_code == 0
@@ -165,6 +171,20 @@ def test_tools_command_reflects_readonly_policy(workdir: Path) -> None:
         assert "未启用" in _line_for(result.stdout, name)
     read_line = _line_for(result.stdout, "read_file")
     assert "未启用" not in read_line
+
+
+def test_tools_command_marks_memory_disabled_when_hindsight_unreachable(
+    monkeypatch: pytest.MonkeyPatch, workdir: Path
+) -> None:
+    fake_client = FakeHindsightClient()
+    fake_client.fail_version = RuntimeError("connection refused")
+    _patch_memory(monkeypatch, fake_client)
+    result = runner.invoke(app, ["tools"])
+    assert result.exit_code == 0
+    for name in ("hindsight_recall", "hindsight_reflect", "hindsight_retain"):
+        assert "未启用" in _line_for(result.stdout, name)
+    assert "警告：长期记忆不可用" in result.stderr
+    assert "connection refused" in result.stderr
 
 
 def test_cli_ask_non_tty_with_write_call_fails_with_alternatives(

@@ -170,6 +170,41 @@ def test_discover_custom_skills_returns_no_source_when_only_invalid(tmp_path: Pa
     assert "broken" in result.warnings[0]
 
 
+def test_discover_custom_skills_skips_name_mismatch_with_warning(tmp_path: Path) -> None:
+    root = tmp_path / "skills"
+    _write_skill(
+        root,
+        "release-notes",
+        frontmatter="---\nname: release\ndescription: 发布说明\n---\n",
+    )
+
+    result = discover_custom_skills(root)
+
+    assert result.source is None
+    assert len(result.warnings) == 1
+    assert "release-notes" in result.warnings[0]
+    assert "不一致" in result.warnings[0]
+
+
+def test_discover_custom_skills_accepts_quoted_matching_name(tmp_path: Path) -> None:
+    root = tmp_path / "skills"
+    _write_skill(
+        root,
+        "double-quoted",
+        frontmatter='---\nname: "double-quoted"\ndescription: 双引号\n---\n',
+    )
+    _write_skill(
+        root,
+        "single-quoted",
+        frontmatter="---\nname: 'single-quoted'\ndescription: 单引号\n---\n",
+    )
+
+    result = discover_custom_skills(root)
+
+    assert result.source == root.resolve()
+    assert result.warnings == ()
+
+
 def test_discover_custom_skills_warns_when_path_is_file(tmp_path: Path) -> None:
     root = tmp_path / "skills"
     root.write_text("not a directory", encoding="utf-8")

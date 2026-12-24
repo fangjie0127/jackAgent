@@ -1,13 +1,13 @@
 # 用 Langfuse 作为可选的可观察后端
 
-默认使用本地 trace JSONL（零依赖、离线可用），同时支持把 Langfuse 作为可选的、自托管优先的可观察后端，通过 LangChain/LangGraph callback handler 或 OTLP 上报，计划在 M4 实现。选择原因：Langfuse 基于 OpenTelemetry，提供 traces/sessions、延迟与成本、评测与 prompt 管理等能力，官方支持 LangChain/LangGraph callback，采用 MIT 许可（`ee/` 目录除外）且可完全本地自托管，符合本地优先与隐私要求；但不设为默认依赖，避免把 Postgres + ClickHouse + Redis + MinIO 的运维负担强加给每个 CLI 用户。
+默认使用本地 trace JSONL（零依赖、离线可用），同时支持把 Langfuse 作为可选的、自托管优先的可观察后端，通过 LangChain/LangGraph callback handler 上报，计划在 M4 实现。选择原因：Langfuse 基于 OpenTelemetry，提供 traces/sessions、延迟与成本、评测与 prompt 管理等能力，官方支持 LangChain/LangGraph callback，采用 MIT 许可（`ee/` 目录除外）且可完全本地自托管，符合本地优先与隐私要求；但不设为默认依赖，避免把 Postgres + ClickHouse + Redis + MinIO 的运维负担强加给每个 CLI 用户。
 
 ## Considered Options
 
 - **只用本地 trace JSONL**：零依赖、简单、可审计；但没有可视化面板、成本聚合与评测能力，需要时再升级。
 - **LangSmith**：与 deepagents/LangChain 生态最接近，但偏商业云、隐私不友好，默认不启用（不设 `LANGCHAIN_TRACING_V2` / `LANGSMITH_API_KEY`）。
 - **Langfuse Cloud**：免运维，但不符合默认本地自托管的取向；未来可作为可选，不默认使用。
-- **Phoenix 等其他 OTel 方案**：通过通用 `otlp_endpoint` 兼容，后续可替换，不绑定单一后端。
+- **Phoenix 等其他 OTel 方案**：Langfuse 基于 OpenTelemetry，后续可作为可选后端替换，不绑定单一后端。
 
 ## Consequences
 

@@ -61,7 +61,6 @@ class AgentConfig(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
 
     approval: Literal["auto", "ask", "readonly"] = "ask"
-    max_turns: int = Field(default=50, gt=0)
     mode: Literal["auto", "code", "office"] = "auto"
     workspace_extra_dirs: list[str] = Field(default_factory=list)
 
@@ -72,7 +71,6 @@ class ToolsConfig(BaseModel):
     enabled: list[ToolName] = Field(default_factory=lambda: list(DEFAULT_ENABLED_TOOLS))
     shell_timeout_s: int = Field(default=120, gt=0)
     shell_max_output_chars: int = Field(default=30000, gt=0)
-    read_file_max_lines: int = Field(default=2000, gt=0)
     grep_max_matches: int = Field(default=200, gt=0)
     office_view_max_rows: int = Field(default=500, gt=0)
 
@@ -116,7 +114,6 @@ class ObservabilityConfig(BaseModel):
     capture_tool_io: bool = True
     redact: bool = True
     trace_dir: str = "~/.jackagent/traces"
-    otlp_endpoint: str = ""
     input_cost_per_1m_tokens: float = Field(default=0.0, ge=0)
     output_cost_per_1m_tokens: float = Field(default=0.0, ge=0)
 
@@ -161,14 +158,6 @@ class McpConfig(BaseModel):
         return value
 
 
-class UiConfig(BaseModel):
-    model_config = ConfigDict(strict=True, extra="forbid")
-
-    theme: str = "dark"
-    show_tool_calls: bool = True
-    stream: bool = True
-
-
 class Config(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
 
@@ -178,7 +167,6 @@ class Config(BaseModel):
     memory: MemoryConfig = Field(default_factory=MemoryConfig)
     web: WebConfig = Field(default_factory=WebConfig)
     observability: ObservabilityConfig = Field(default_factory=ObservabilityConfig)
-    ui: UiConfig = Field(default_factory=UiConfig)
     mcp: McpConfig = Field(default_factory=McpConfig)
 
 
@@ -199,7 +187,6 @@ max_output_tokens = 8192               # 单次最大输出 token 数
 
 [agent]
 approval = "ask"                       # 审批策略：auto | ask | readonly
-max_turns = 50                         # 单次会话最大轮数
 mode = "auto"                          # 模式：auto | code | office
 workspace_extra_dirs = []              # 允许访问的工作区外目录
 
@@ -207,7 +194,6 @@ workspace_extra_dirs = []              # 允许访问的工作区外目录
 enabled = ["fs", "shell", "office", "todo", "ask_user", "image", "memory", "mcp", "subagent", "web"]
 shell_timeout_s = 120
 shell_max_output_chars = 30000
-read_file_max_lines = 2000
 grep_max_matches = 200
 office_view_max_rows = 500
 
@@ -236,14 +222,8 @@ provider = "local"                     # none | local | langfuse
 capture_tool_io = true                 # 是否记录工具参数与输出
 redact = true                          # 落盘/上报前统一脱敏
 trace_dir = "~/.jackagent/traces"      # 本地 trace 输出目录
-otlp_endpoint = ""                     # 可选 OTLP HTTP 端点
 input_cost_per_1m_tokens = 0.0         # 输入 token 单价（每百万 token），0 表示未配置
 output_cost_per_1m_tokens = 0.0        # 输出 token 单价（每百万 token），0 表示未配置
-
-[ui]
-theme = "dark"
-show_tool_calls = true
-stream = true
 
 # [mcp]
 # 通过 [mcp.servers.<name>] 声明 MCP server，name 只能包含字母、数字、下划线和连字符

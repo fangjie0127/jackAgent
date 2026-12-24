@@ -70,6 +70,7 @@ def test_repl_commands_help_model_sessions_and_exit(
     captured = capsys.readouterr()
     assert "jackAgent 交互式会话" in captured.out
     assert "/help" in captured.out
+    assert "/tools" in captured.out
     assert "/sessions" in captured.out
     assert "/clear" in captured.out
     assert "当前模型：deepseek-chat" in captured.out
@@ -77,6 +78,25 @@ def test_repl_commands_help_model_sessions_and_exit(
     assert f"* {session.meta.id}" in captured.out
     assert runtime.model_name == "other-model"
     assert created == ["deepseek-chat", "other-model"]
+    assert captured.err == ""
+
+
+def test_repl_tools_lists_groups_risk_and_enabled_state(
+    home_dir: Path, workdir: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    session = SessionStore().create(cwd=workdir, workspace_extra_dirs=[], model="deepseek-chat")
+    runtime = _runtime_for(session, ScriptedChatModel(script=[]))
+    run_repl(runtime, TextRenderer(), _input_fn(["/tools", "/exit"]))
+
+    captured = capsys.readouterr()
+    read_line = next(line for line in captured.out.splitlines() if "read_file" in line)
+    assert "fs" in read_line
+    assert "readonly" in read_line
+    assert "启用" in read_line
+    assert "未启用" not in read_line
+    recall_line = next(line for line in captured.out.splitlines() if "hindsight_recall" in line)
+    assert "memory" in recall_line
+    assert "未启用" in recall_line
     assert captured.err == ""
 
 

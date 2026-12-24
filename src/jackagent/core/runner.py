@@ -321,6 +321,10 @@ class SessionRuntime:
     def workspace(self) -> Path:
         return Path(self._session.meta.cwd)
 
+    @property
+    def registry(self) -> ToolRegistry:
+        return self._registry
+
     def set_model(self, model_name: str) -> None:
         self._model_name = model_name
         self._agent = self._build_agent()

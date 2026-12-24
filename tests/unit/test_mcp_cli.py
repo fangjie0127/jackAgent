@@ -3,17 +3,34 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 from typer.testing import CliRunner
 
 from jackagent import cli as cli_module
 from jackagent.cli import app
+from jackagent.config import MemoryConfig
+from jackagent.core.memory import MemoryService
 from jackagent.tools import office as office_module
-from tests.unit.fakes import ScriptedChatModel
+from tests.unit.fakes import FakeHindsightClient, ScriptedChatModel
 
 runner = CliRunner()
 FIXTURE_SERVER = Path(__file__).resolve().parents[1] / "fixtures" / "mcp_echo_server.py"
+
+
+def _patch_memory(monkeypatch: pytest.MonkeyPatch, fake_client: FakeHindsightClient) -> None:
+    def factory(
+        config: MemoryConfig,
+        workspace: Path,
+        *,
+        client: Any = None,
+        warn: Any = None,
+        timeout: float = 10.0,
+    ) -> MemoryService:
+        return MemoryService(config, workspace, client=fake_client, warn=warn, timeout=timeout)
+
+    monkeypatch.setattr(cli_module, "MemoryService", factory)
 
 
 def _write(path: Path, text: str) -> Path:
@@ -84,7 +101,10 @@ def test_doctor_omits_mcp_checks_when_no_servers_configured(doctor_env: Path) ->
     assert "MCP" not in result.stdout
 
 
-def test_tools_command_lists_mcp_tools_when_configured(workdir: Path) -> None:
+def test_tools_command_lists_mcp_tools_when_configured(
+    monkeypatch: pytest.MonkeyPatch, workdir: Path
+) -> None:
+    _patch_memory(monkeypatch, FakeHindsightClient())
     _write(workdir / ".jackagent" / "config.toml", _stdio_server_toml("echo"))
 
     result = runner.invoke(app, ["tools"])
@@ -96,7 +116,10 @@ def test_tools_command_lists_mcp_tools_when_configured(workdir: Path) -> None:
     assert "启用" in tool_line
 
 
-def test_tools_command_survives_unavailable_mcp_server(workdir: Path) -> None:
+def test_tools_command_survives_unavailable_mcp_server(
+    monkeypatch: pytest.MonkeyPatch, workdir: Path
+) -> None:
+    _patch_memory(monkeypatch, FakeHindsightClient())
     _write(
         workdir / ".jackagent" / "config.toml",
         '[mcp.servers.bad]\ncommand = "/nonexistent/mcp-binary-for-test"\ntimeout_s = 3.0\n',

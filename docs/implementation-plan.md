@@ -118,7 +118,7 @@
 | **本地 trace JSONL（默认）** | **默认** | 零依赖、离线、与 Session JSONL 同源思路；记录 model/tool/approval/memory/compaction 的耗时与 token；无可视化面板 |
 | **Langfuse**（可选后端） | **可选** | 开源 MIT（`ee/` 目录除外），被 ClickHouse 收购，非常活跃；基于 OpenTelemetry；traces / sessions / 延迟与成本 / 评测（LLM-as-judge、用户反馈）/ prompt management / datasets；官方支持 LangChain / LangGraph callback handler，可接 OTLP；自托管 Docker Compose / Helm（Postgres + ClickHouse + Redis + MinIO），也提供 Cloud（我们不默认用） |
 | LangSmith | 不启用 | 与 deepagents 生态最近，但偏商业云、隐私不友好；默认不设 tracing 环境变量 |
-| Phoenix 等其他 OTel 方案 | 兼容 | 只要实现了 OTLP 导出，后续可作为 `otlp_endpoint` 接收端 |
+| Phoenix 等其他 OTel 方案 | 兼容 | Langfuse 基于 OpenTelemetry，后续可作为可选后端替换，不绑定单一后端 |
 
 **设计原则**：
 
@@ -303,7 +303,6 @@ max_output_tokens = 8192
 
 [agent]
 approval = "ask"                       # auto | ask | readonly
-max_turns = 50
 mode = "auto"                          # auto | code | office
 workspace_extra_dirs = []              # 允许访问的工作区外目录
 
@@ -311,7 +310,6 @@ workspace_extra_dirs = []              # 允许访问的工作区外目录
 enabled = ["fs", "shell", "office", "todo", "ask_user", "image", "memory"]
 shell_timeout_s = 120
 shell_max_output_chars = 30000
-read_file_max_lines = 2000
 grep_max_matches = 200
 office_view_max_rows = 500
 
@@ -332,13 +330,7 @@ provider = "local"                     # none | local | langfuse
 capture_tool_io = true                 # 是否记录工具参数/输出；false 只记元数据
 redact = true                          # 落盘/上报前统一脱敏
 trace_dir = "~/.jackagent/traces"      # local provider 输出目录
-otlp_endpoint = ""                     # 可选：通用 OTLP HTTP 端点（Langfuse / collector）
 # Langfuse 凭证只从环境变量读取：LANGFUSE_PUBLIC_KEY / LANGFUSE_SECRET_KEY / LANGFUSE_BASE_URL
-
-[ui]
-theme = "dark"
-show_tool_calls = true
-stream = true
 
 [mcp.servers]                          # M4 启用
 # [mcp.servers.example]
@@ -397,7 +389,7 @@ class ToolMeta:
 | 工具 | 分组 | 风险 | 提供方 / 说明 |
 | --- | --- | --- | --- |
 | `ls(path?)` | fs | readonly | deepagents `FilesystemMiddleware` 内置 |
-| `read_file(path, offset?, limit?)` | fs | readonly | 内置；带行号读取，上限按 `read_file_max_lines`（默认 2000） |
+| `read_file(path, offset?, limit?)` | fs | readonly | 内置；带行号读取 |
 | `write_file(path, content)` | fs | write | 内置；创建/覆盖文件 |
 | `edit_file(path, old, new, replace_all?)` | fs | write | 内置；精确字符串替换 |
 | `delete(path)` | fs | write | 内置（deepagents >= 0.7）；删除文件/目录 |
@@ -595,7 +587,6 @@ class ToolMeta:
 
 - 自托管优先（Docker Compose / Helm），凭证只从环境变量读取：`LANGFUSE_PUBLIC_KEY`、`LANGFUSE_SECRET_KEY`、`LANGFUSE_BASE_URL`。
 - 通过 LangChain/LangGraph 的 `CallbackHandler` 接入模型与工具调用追踪；`session_id = session.id`，metadata 带模型、模式、审批策略、memory bank，便于按会话/维度筛选。
-- 也可通过 `[observability] otlp_endpoint` 使用通用 OTLP HTTP 端点（Langfuse 或 collector）；Langfuse 是 OpenTelemetry 原生平台。
 - deepagents 的 callback 透传（含中间件与子 Agent 嵌套）已按 explore / office-worker 实测；若后续接入更深的嵌套，callback 不完整时改用 OTel / 自定义 instrumentation 包装。
 - 自托管 Langfuse 需设置 `TELEMETRY_ENABLED=false`（默认会向 PostHog 上报基础使用统计，不含 trace 内容）。
 - 提示词管理不迁移：系统提示词与 `skills/*.md` 继续由仓库与 git 管理；Langfuse 的 Prompt Management / Playground / Datasets / 评测可在后续按需使用，不作为 MVP 依赖。

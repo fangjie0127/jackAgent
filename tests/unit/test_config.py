@@ -71,11 +71,26 @@ def test_lists_replace_instead_of_merge(home_dir: Path, workdir: Path) -> None:
 
 
 def test_project_config_discovered_from_nested_cwd(workdir: Path) -> None:
-    project_config = _write(workdir / ".jackagent" / "config.toml", '[ui]\ntheme = "light"\n')
+    project_config = _write(workdir / ".jackagent" / "config.toml", '[agent]\nmode = "code"\n')
     nested = workdir / "a" / "b"
     nested.mkdir(parents=True)
     assert find_project_config(nested) == project_config
-    assert load_config(cwd=nested).ui.theme == "light"
+    assert load_config(cwd=nested).agent.mode == "code"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "[agent]\nmax_turns = 10\n",
+        "[tools]\nread_file_max_lines = 100\n",
+        '[observability]\notlp_endpoint = "http://localhost:4318"\n',
+        '[ui]\ntheme = "light"\n',
+    ],
+)
+def test_removed_config_keys_rejected(home_dir: Path, workdir: Path, text: str) -> None:
+    _write(workdir / ".jackagent" / "config.toml", text)
+    with pytest.raises(ConfigError, match="未知配置键"):
+        load_config()
 
 
 def test_unknown_key_reports_path_and_key(home_dir: Path, workdir: Path) -> None:

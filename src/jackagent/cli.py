@@ -308,6 +308,16 @@ def _build_memory_service(config: Config, workspace: Path) -> MemoryService | No
     return service
 
 
+def _probe_memory_available(config: Config) -> bool:
+    if not memory_enabled(config.memory):
+        return False
+    service = MemoryService(config.memory, Path.cwd(), warn=_warn_stderr, timeout=3.0)
+    try:
+        return service.probe()
+    finally:
+        service.close()
+
+
 def _make_ask_callback() -> Callable[[str, list[str] | None], str]:
     if not sys.stdin.isatty():
         return non_interactive_ask
@@ -353,7 +363,7 @@ def tools_command() -> None:
             specs = []
         registry = ToolRegistry.resolve(
             config,
-            memory_available=memory_enabled(config.memory),
+            memory_available=_probe_memory_available(config),
             office_available=office_tools.office_tools_available(),
             mcp_tools=[spec.meta for spec in specs],
             web_available=web_tools_available(config),
