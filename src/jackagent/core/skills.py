@@ -2,8 +2,17 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable
+from dataclasses import dataclass
 from enum import StrEnum
 from importlib import resources
+from pathlib import Path
+
+USER_SKILLS_DIR = (".jackagent", "skills")
+_FRONTMATTER_PATTERN = re.compile(r"^---\s*\n(.*?)\n---\s*\n", re.DOTALL)
+_REQUIRED_FRONTMATTER_FIELDS = (
+    ("name", re.compile(r"^name\s*:\s*\S", re.MULTILINE)),
+    ("description", re.compile(r"^description\s*:\s*\S", re.MULTILINE)),
+)
 
 
 class Mode(StrEnum):
@@ -78,6 +87,63 @@ def resolve_skill(mode: Mode, user_text: str) -> SkillName:
 def load_skill_prompt(skill: SkillName) -> str:
     prompt_file = resources.files("jackagent.skills").joinpath(f"{skill.value}.md")
     return prompt_file.read_text(encoding="utf-8").strip()
+
+
+@dataclass(frozen=True)
+class CustomSkills:
+    source: Path | None
+    warnings: tuple[str, ...]
+
+
+def custom_skills_dir() -> Path:
+    return Path.home().joinpath(*USER_SKILLS_DIR)
+
+
+def discover_custom_skills(skills_dir: Path | None = None) -> CustomSkills:
+    root = custom_skills_dir() if skills_dir is None else skills_dir.expanduser()
+    if not root.exists():
+        return CustomSkills(None, ())
+    if not root.is_dir():
+        return CustomSkills(None, (f"自定义 Skills 路径 {root} 不是目录，已忽略。",))
+    try:
+        resolved = root.resolve()
+        entries = sorted(resolved.iterdir(), key=lambda entry: entry.name)
+    except OSError as exc:
+        return CustomSkills(None, (f"无法读取自定义 Skills 目录 {root}：{exc}；已跳过。",))
+    warnings: list[str] = []
+    has_valid_skill = False
+    for entry in entries:
+        if entry.name.startswith(".") or not entry.is_dir():
+            continue
+        problem = _skill_dir_problem(entry)
+        if problem is None:
+            has_valid_skill = True
+            continue
+        warnings.append(f"自定义 Skill 目录 {entry} 无效：{problem}；已跳过。")
+    source = resolved if has_valid_skill else None
+    return CustomSkills(source, tuple(warnings))
+
+
+def _skill_dir_problem(skill_dir: Path) -> str | None:
+    skill_file = skill_dir / "SKILL.md"
+    if not skill_file.is_file():
+        return "缺少 SKILL.md"
+    try:
+        content = skill_file.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        return f"无法读取 SKILL.md：{exc}"
+    match = _FRONTMATTER_PATTERN.match(content)
+    if match is None:
+        return "SKILL.md 缺少有效的 YAML frontmatter"
+    frontmatter = match.group(1)
+    missing = [
+        name
+        for name, pattern in _REQUIRED_FRONTMATTER_FIELDS
+        if pattern.search(frontmatter) is None
+    ]
+    if missing:
+        return f"SKILL.md frontmatter 缺少必填字段 {'、'.join(missing)}"
+    return None
 
 
 def _any_keyword_matches(text: str, keywords: Iterable[str]) -> bool:

@@ -34,6 +34,31 @@ jackagent doctor
 
 配置优先级为命令行参数 > 项目级 `.jackagent/config.toml` > 全局 `~/.jackagent/config.toml` > 内置默认值；列表字段由高优先级整体覆盖。模型 API Key 只从环境变量读取，不在配置文件中保存明文。
 
+## Mode 与 Skills
+
+Mode 只选择内置 Mode Skill 提示词包，不改变可用工具。`--mode auto|code|office`、REPL `/mode` 或配置 `[agent] mode` 决定注入 `general` / `coding` / `office` 中的哪一个；`auto` 使用本地关键词规则，不额外调用模型。
+
+自定义 Skill 放在 `~/.jackagent/skills/<skill-name>/SKILL.md`，`SKILL.md` 需包含 YAML frontmatter，且 `name` 与目录名一致：
+
+```markdown
+---
+name: release-notes
+description: 根据 git 提交记录生成发布说明
+---
+
+# Release Notes
+
+先查看 git log，再按分类整理发布说明。
+```
+
+启动时会扫描 `~/.jackagent/skills/`：
+
+- 有效 Skill 的名称与描述会列入系统提示词；Agent 判断任务匹配后，通过 `read_file` 按需读取完整 `SKILL.md` 及其目录内的辅助文件。
+- 自定义 Skill 目录作为只读根接入 Workspace 边界，文件工具可以读取但不能写入。
+- 缺少 `SKILL.md`、frontmatter 无效或缺少 `name`/`description` 的目录会向 stderr 告警并跳过，不影响对话。
+
+关系与优先级：Mode Skill 始终生效，是当前模式的基础工作流；自定义 Skill 是叠加的按需补充，不替换 Mode Skill。若内容冲突，以系统提示词、Mode Skill、Approval Policy 与 Workspace 边界为准。
+
 ## 可观察性配置
 
 默认在本地写入 trace JSONL，路径为 `~/.jackagent/traces/<session_id>.jsonl`，记录每个 Turn 的模型调用、工具调用、审批、记忆与压缩耗时及 token。可在全局或项目级配置文件中调整：

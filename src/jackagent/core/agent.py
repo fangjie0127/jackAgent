@@ -45,6 +45,10 @@ SYSTEM_PROMPT = (
     "回答简洁、准确，不编造工具未返回的内容。"
 )
 EXCLUDED_TOOLS = frozenset({"execute"})
+CUSTOM_SKILL_PRIORITY_NOTE = (
+    "自定义 Skill 仅作按需补充；与系统提示词、Mode 内置 Skill、审批策略或工作区边界冲突时，"
+    "以后者为准。"
+)
 
 
 def register_default_harness_profile(model: BaseChatModel) -> None:
@@ -73,6 +77,7 @@ def build_agent(
     image_tools: Sequence[BaseTool] = (),
     system_prompt: str | None = None,
     mcp_tools: Sequence[BaseTool] = (),
+    skills_sources: Sequence[str] = (),
 ) -> AgentGraph:
     fs_tools = [cast(FsToolName, name) for name in registry.enabled_names("fs")]
     known_fs_tools = frozenset(get_args(FsToolName)) - {"execute"}
@@ -140,6 +145,8 @@ def build_agent(
         else []
     )
     prompt = SYSTEM_PROMPT if system_prompt is None else system_prompt
+    if skills_sources:
+        prompt = f"{prompt}\n{CUSTOM_SKILL_PRIORITY_NOTE}"
     hint = build_subagent_prompt_hint(subagents)
     if hint:
         prompt = f"{prompt}\n{hint}"
@@ -151,6 +158,7 @@ def build_agent(
         permissions=permissions,
         backend=backend,
         subagents=subagents or None,
+        skills=list(skills_sources) or None,
         interrupt_on=interrupt_on,
         checkpointer=checkpointer,
     )

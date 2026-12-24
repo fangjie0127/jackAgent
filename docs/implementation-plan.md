@@ -206,7 +206,7 @@
   - `TodoListMiddleware`：提供 `write_todos`（opt-in），状态可在流中展示。
   - 上下文摘要与工具输出 offload：复用其机制，阈值与保留策略按我们的配置（见 5.5）。
   - 子 Agent（`task` 工具）：由 `subagent` 分组开关控制；启用时配置 `explore`（只读代码搜索）与 `office-worker`（多步办公文档），子 Agent 继承 Workspace 边界与 Approval Policy，嵌套调用在 Event 流与 trace 中带 `agent`/`parent_call_id` 可见，不进入主 Agent 会话历史。
-  - Skills：MVP 的「Skill」仍指 Mode 选中的提示词包；deepagents 的按需加载 Skills（`SKILL.md` 目录）机制放到 M4 作为用户自定义技能接入。
+  - Skills：**Mode Skill** 是 Mode 选中的内置提示词包（coding、office、general），始终注入系统提示词；**Custom Skill** 是用户放在 `~/.jackagent/skills/<name>/SKILL.md` 的 deepagents 按需 Skill，启动时校验目录并在无效时告警跳过，有效 Skill 列在系统提示词中由主 Agent 用 `read_file` 按需加载，其目录作为只读根接入 Workspace 边界。Custom Skill 叠加在 Mode Skill 之上，不替换内置提示词；冲突时以系统提示词、Mode Skill、Approval Policy 与 Workspace 边界为准。
   - Memory：`JACKAGENT.md`（无则 `AGENTS.md`）经 `memory` 参数或系统提示词注入，保持我们的优先级与截断规则；跨会话长期记忆由 Hindsight 承担（见 5.6）。
 - **子 Agent（explore / office-worker）**：
   - `explore`：只读，专门在代码库中搜索定位（限制上下文占用）。
@@ -711,7 +711,6 @@ jackagent doctor                   # 环境自检
 ### M4 — 扩展与稳定
 
 - `mcp/manager.py`：通用 MCP 客户端（接入 deepagents / LangChain MCP 适配器，stdio / streamable HTTP），配置驱动；可将 Hindsight MCP 端点作为接入示例
-- 接入 deepagents Skills 机制（`SKILL.md` 目录，用户自定义 `~/.jackagent/skills/`）；与 Mode 提示词包的关系在文档中说明
 - `core/observability.py`：本地 trace JSONL、脱敏、`capture_tool_io` 开关、`--no-trace`；可选 Langfuse 上报（LangChain callback / OTLP）、失败降级
 - token/费用统计展示（本地汇总；启用 Langfuse 时可用其面板）
 - `doctor` 增加 Langfuse 连通性检查（按配置）
@@ -781,7 +780,7 @@ jackagent doctor                   # 环境自检
 | 默认模型 | DeepSeek（`deepseek-chat`，`https://api.deepseek.com`） |
 | 交互语言 | 界面、审批提示、系统提示词默认中文；工具名/斜杠命令/配置键英文 |
 | 平台 | macOS / Linux；代码保持跨平台写法，不适配 Windows |
-| Mode / Skill | Mode 只选提示词（Skill），不禁用工具；`auto` 用本地关键词规则；deepagents 按需 Skills 机制放 M4 |
+| Mode / Skill | Mode 只选 Mode Skill 提示词，不禁用工具；`auto` 用本地关键词规则；Custom Skill 从 `~/.jackagent/skills/` 按需加载，叠加在内置提示词之上，不替换内置 Skill |
 | 文件系统 / todo | 复用 deepagents `FilesystemMiddleware`（ls/read_file/write_file/edit_file/delete/glob/grep）与 `TodoListMiddleware`（write_todos） |
 | shell | 自定义 `run_shell`（本地）；不启用 deepagents 沙箱 `execute` |
 | 审批 | 默认 `ask`；基于 `interrupt_on` + `when` 谓词 + LangGraph interrupt + checkpointer；`allowed_decisions` 仅 approve/reject；拒绝后返回结构化错误继续，连续 3 次自动停止 |

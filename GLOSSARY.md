@@ -31,11 +31,19 @@ _Avoid_: 记忆库、知识库
 _Avoid_: 项目目录、沙箱根
 
 **Skill**:
-一组注入系统提示词的领域指令包，描述某类任务的做事方式；MVP 内置 coding、office、general 三个。
+一组描述某类任务做事方式的领域指令包，分为内置的 **Mode Skill** 与用户自定义的 **Custom Skill**。
 _Avoid_: 插件、技能包
 
+**Mode Skill**:
+由 **Mode** 选中的内置 Skill 提示词包（coding、office、general），始终注入系统提示词，是当前模式的基础工作流。
+_Avoid_: 内置技能
+
+**Custom Skill**:
+用户放在 `~/.jackagent/skills/<name>/SKILL.md` 的自定义 Skill，列在系统提示词中，由 **Agent** 按需读取，是 **Mode Skill** 的补充而不替换它。
+_Avoid_: 外部技能、插件
+
 **Mode**:
-当前选定的 **Skill**，只影响提示词，不限制可用的 **Tool**。
+当前选定的 **Mode Skill**，只影响提示词，不限制可用的 **Tool**。
 _Avoid_: 工具白名单、角色
 
 **Tool**:

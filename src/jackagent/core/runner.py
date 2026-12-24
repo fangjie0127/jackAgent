@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import sys
 import time
 from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -60,7 +61,14 @@ from jackagent.core.session import (
     save_tool_result_archive,
     session_tmp_dir,
 )
-from jackagent.core.skills import Mode, SkillName, load_skill_prompt, resolve_skill
+from jackagent.core.skills import (
+    CustomSkills,
+    Mode,
+    SkillName,
+    discover_custom_skills,
+    load_skill_prompt,
+    resolve_skill,
+)
 from jackagent.mcp import McpManager, McpToolSpec, McpToolsProvider
 from jackagent.security.paths import WorkspaceBoundary
 from jackagent.security.policy import (
@@ -217,6 +225,7 @@ class SessionRuntime:
         approve: ApprovalCallback | None = None,
         trace_enabled: bool = True,
         mcp: McpToolsProvider | None = None,
+        warn: Callable[[str], None] | None = None,
     ) -> None:
         self._config = config
         self._session = session
@@ -225,6 +234,7 @@ class SessionRuntime:
         self._ask = ask
         self._memory = memory
         self._approve = non_interactive_approval if approve is None else approve
+        self._warn = _stderr_warn if warn is None else warn
         self._policy_engine = ApprovalPolicyEngine(
             ApprovalPolicy(config.agent.approval),
             RememberedApprovals(),
@@ -245,6 +255,9 @@ class SessionRuntime:
         self._events = EventFactory(session.meta.id)
         self._history = history_from_records(session.records)
         self._context = load_project_context(self.workspace)
+        self._custom_skills: CustomSkills = discover_custom_skills()
+        for warning in self._custom_skills.warnings:
+            self._warn(warning)
         self._model: BaseChatModel
         self._agent = self._build_agent()
         self._langfuse = LangfuseReporter(config.observability, enabled=trace_enabled)
@@ -772,10 +785,13 @@ class SessionRuntime:
             memory_tools = [
                 tool for tool in raw_memory_tools if self._registry.is_enabled(tool.name)
             ]
+        readonly_dirs: list[Path] = [session_tmp_dir(self._session.meta.id)]
+        if self._custom_skills.source is not None:
+            readonly_dirs.append(self._custom_skills.source)
         boundary = WorkspaceBoundary.from_paths(
             self.workspace,
             self._session.meta.workspace_extra_dirs,
-            readonly_dirs=(session_tmp_dir(self._session.meta.id),),
+            readonly_dirs=readonly_dirs,
         )
         raw_shell_tools = [
             create_run_shell_tool(
@@ -828,7 +844,12 @@ class SessionRuntime:
                 skill_prompt=load_skill_prompt(self._active_skill),
             ),
             mcp_tools=mcp_tools,
+            skills_sources=self._skill_sources(),
         )
+
+    def _skill_sources(self) -> tuple[str, ...]:
+        source = self._custom_skills.source
+        return () if source is None else (source.as_posix(),)
 
     def _on_messages_chunk(
         self,
@@ -1175,3 +1196,8 @@ def _extract_text(content: Any) -> str:
 
 def _elapsed_ms(started: float) -> int:
     return int((time.monotonic() - started) * 1000)
+
+
+def _stderr_warn(message: str) -> None:
+    sys.stderr.write(f"警告：{message}\n")
+    sys.stderr.flush()
