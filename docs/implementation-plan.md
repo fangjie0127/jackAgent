@@ -206,7 +206,7 @@
   - `TodoListMiddleware`：提供 `write_todos`（opt-in），状态可在流中展示。
   - 上下文摘要与工具输出 offload：复用其机制，阈值与保留策略按我们的配置（见 5.5）。
   - 子 Agent（`task` 工具）：由 `subagent` 分组开关控制；启用时配置 `explore`（只读代码搜索）与 `office-worker`（多步办公文档），子 Agent 继承 Workspace 边界与 Approval Policy，嵌套调用在 Event 流与 trace 中带 `agent`/`parent_call_id` 可见，不进入主 Agent 会话历史。
-  - Skills：**Mode Skill** 是 Mode 选中的内置提示词包（coding、office、general），始终注入系统提示词；**Custom Skill** 是用户放在 `~/.jackagent/skills/<name>/SKILL.md` 的 deepagents 按需 Skill，启动时校验目录并在无效时告警跳过，有效 Skill 列在系统提示词中由主 Agent 用 `read_file` 按需加载，其目录作为只读根接入 Workspace 边界。Custom Skill 叠加在 Mode Skill 之上，不替换内置提示词；冲突时以系统提示词、Mode Skill、Approval Policy 与 Workspace 边界为准。
+  - Skills：**Mode Skill** 是 Mode 选中的内置提示词包（coding、office、general），始终注入系统提示词；**Custom Skill** 是用户放在 `~/.jackagent/skills/<name>/SKILL.md` 的 deepagents 按需 Skill，启动时校验目录并在无效时告警跳过，有效 Skill 列在系统提示词中由主 Agent 与 explore / office-worker 子 Agent 用 `read_file` 按需加载，其目录作为只读根接入 Workspace 边界。Custom Skill 叠加在 Mode Skill 之上，不替换内置提示词；冲突时以系统提示词、Mode Skill、Approval Policy 与 Workspace 边界为准。
   - Memory：`JACKAGENT.md`（无则 `AGENTS.md`）经 `memory` 参数或系统提示词注入，保持我们的优先级与截断规则；跨会话长期记忆由 Hindsight 承担（见 5.6）。
 - **子 Agent（explore / office-worker）**：
   - `explore`：只读，专门在代码库中搜索定位（限制上下文占用）。

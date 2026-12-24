@@ -39,7 +39,7 @@ _Avoid_: 插件、技能包
 _Avoid_: 内置技能
 
 **Custom Skill**:
-用户放在 `~/.jackagent/skills/<name>/SKILL.md` 的自定义 Skill，列在系统提示词中，由 **Agent** 按需读取，是 **Mode Skill** 的补充而不替换它。
+用户放在 `~/.jackagent/skills/<name>/SKILL.md` 的自定义 Skill，列在主 Agent 与子 Agent 的系统提示词中并按需读取，是 **Mode Skill** 的补充而不替换它。
 _Avoid_: 外部技能、插件
 
 **Mode**:

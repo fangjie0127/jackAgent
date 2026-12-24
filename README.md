@@ -53,7 +53,7 @@ description: 根据 git 提交记录生成发布说明
 
 启动时会扫描 `~/.jackagent/skills/`：
 
-- 有效 Skill 的名称与描述会列入系统提示词；Agent 判断任务匹配后，通过 `read_file` 按需读取完整 `SKILL.md` 及其目录内的辅助文件。
+- 有效 Skill 的名称与描述会列入主 Agent 与子 Agent（explore、office-worker）的系统提示词；Agent 判断任务匹配后，通过 `read_file` 按需读取完整 `SKILL.md` 及其目录内的辅助文件。
 - 自定义 Skill 目录作为只读根接入 Workspace 边界，文件工具可以读取但不能写入。
 - 缺少 `SKILL.md`、frontmatter 无效或缺少 `name`/`description` 的目录会向 stderr 告警并跳过，不影响对话。
 

@@ -13,6 +13,10 @@ _REQUIRED_FRONTMATTER_FIELDS = (
     ("name", re.compile(r"^name\s*:\s*\S", re.MULTILINE)),
     ("description", re.compile(r"^description\s*:\s*\S", re.MULTILINE)),
 )
+CUSTOM_SKILL_PRIORITY_NOTE = (
+    "自定义 Skill 仅作按需补充；与系统提示词、Mode 内置 Skill、审批策略或工作区边界冲突时，"
+    "以后者为准。"
+)
 
 
 class Mode(StrEnum):

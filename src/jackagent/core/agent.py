@@ -27,6 +27,7 @@ from jackagent.core.middleware import (
     ToolVisibilityMiddleware,
     WorkspaceGuardMiddleware,
 )
+from jackagent.core.skills import CUSTOM_SKILL_PRIORITY_NOTE
 from jackagent.core.subagents import build_subagent_prompt_hint, build_subagents
 from jackagent.security.paths import WorkspaceBoundary
 from jackagent.security.policy import ApprovalPolicy, ApprovalPolicyEngine
@@ -45,10 +46,6 @@ SYSTEM_PROMPT = (
     "回答简洁、准确，不编造工具未返回的内容。"
 )
 EXCLUDED_TOOLS = frozenset({"execute"})
-CUSTOM_SKILL_PRIORITY_NOTE = (
-    "自定义 Skill 仅作按需补充；与系统提示词、Mode 内置 Skill、审批策略或工作区边界冲突时，"
-    "以后者为准。"
-)
 
 
 def register_default_harness_profile(model: BaseChatModel) -> None:
@@ -140,6 +137,7 @@ def build_agent(
             hidden_fs_tools=hidden_tools,
             office_tools=office_tools,
             image_tools=image_tools,
+            skills_sources=skills_sources,
         )
         if registry.is_enabled("task")
         else []

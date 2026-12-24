@@ -14,7 +14,7 @@ from jackagent.core.middleware import (
     ToolVisibilityMiddleware,
     WorkspaceGuardMiddleware,
 )
-from jackagent.core.skills import SkillName, load_skill_prompt
+from jackagent.core.skills import CUSTOM_SKILL_PRIORITY_NOTE, SkillName, load_skill_prompt
 from jackagent.security.paths import READONLY_FS_TOOLS, WorkspaceBoundary
 from jackagent.security.policy import ApprovalPolicyEngine
 from jackagent.tools.registry import ToolRegistry
@@ -60,6 +60,7 @@ def build_subagents(
     hidden_fs_tools: frozenset[str],
     office_tools: Sequence[BaseTool],
     image_tools: Sequence[BaseTool],
+    skills_sources: Sequence[str] = (),
 ) -> list[SubAgent]:
     subagents: list[SubAgent] = []
     explore = _build_explore(
@@ -70,6 +71,7 @@ def build_subagents(
         permissions=permissions,
         registry=registry,
         policy_engine=policy_engine,
+        skills_sources=skills_sources,
     )
     if explore is not None:
         subagents.append(explore)
@@ -86,6 +88,7 @@ def build_subagents(
             hidden_fs_tools=hidden_fs_tools,
             office_tools=office_tools,
             image_tools=image_tools,
+            skills_sources=skills_sources,
         )
     )
     return subagents
@@ -114,6 +117,7 @@ def _build_explore(
     permissions: list[FilesystemPermission],
     registry: ToolRegistry,
     policy_engine: ApprovalPolicyEngine,
+    skills_sources: Sequence[str] = (),
 ) -> SubAgent | None:
     readonly_names = [name for name in registry.enabled_names("fs") if name in READONLY_FS_TOOLS]
     if not readonly_names:
@@ -129,14 +133,15 @@ def _build_explore(
         WorkspaceGuardMiddleware(boundary),
         ToolVisibilityMiddleware(hidden),
     ]
-    return SubAgent(
+    spec = SubAgent(
         name=EXPLORE_AGENT_NAME,
         description=EXPLORE_DESCRIPTION,
-        system_prompt=EXPLORE_SYSTEM_PROMPT,
+        system_prompt=_with_skill_priority(EXPLORE_SYSTEM_PROMPT, skills_sources),
         model=model,
         tools=[],
         middleware=middleware,
     )
+    return _with_custom_skills(spec, skills_sources)
 
 
 def _build_office_worker(
@@ -152,6 +157,7 @@ def _build_office_worker(
     hidden_fs_tools: frozenset[str],
     office_tools: Sequence[BaseTool],
     image_tools: Sequence[BaseTool],
+    skills_sources: Sequence[str] = (),
 ) -> SubAgent:
     middleware: list[Any] = [
         _filesystem(config, backend, permissions, list(fs_tools)),
@@ -159,8 +165,12 @@ def _build_office_worker(
         WorkspaceGuardMiddleware(boundary),
         ToolVisibilityMiddleware(hidden_fs_tools),
     ]
-    system_prompt = f"{OFFICE_WORKER_SYSTEM_PROMPT_PREFIX}\n\n{load_skill_prompt(SkillName.OFFICE)}"
-    return SubAgent(
+    office_skill_prompt = load_skill_prompt(SkillName.OFFICE)
+    system_prompt = _with_skill_priority(
+        f"{OFFICE_WORKER_SYSTEM_PROMPT_PREFIX}\n\n{office_skill_prompt}",
+        skills_sources,
+    )
+    spec = SubAgent(
         name=OFFICE_WORKER_AGENT_NAME,
         description=OFFICE_WORKER_DESCRIPTION,
         system_prompt=system_prompt,
@@ -168,6 +178,19 @@ def _build_office_worker(
         tools=[*office_tools, *image_tools],
         middleware=middleware,
     )
+    return _with_custom_skills(spec, skills_sources)
+
+
+def _with_skill_priority(prompt: str, skills_sources: Sequence[str]) -> str:
+    if not skills_sources:
+        return prompt
+    return f"{prompt}\n{CUSTOM_SKILL_PRIORITY_NOTE}"
+
+
+def _with_custom_skills(spec: SubAgent, skills_sources: Sequence[str]) -> SubAgent:
+    if skills_sources:
+        spec["skills"] = list(skills_sources)
+    return spec
 
 
 def _filesystem(

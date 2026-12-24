@@ -13,10 +13,10 @@ from typer.testing import CliRunner
 from jackagent import cli as cli_module
 from jackagent.cli import app
 from jackagent.config import Config
-from jackagent.core.agent import CUSTOM_SKILL_PRIORITY_NOTE
 from jackagent.core.runner import SessionRuntime
 from jackagent.core.session import SessionStore
 from jackagent.core.skills import (
+    CUSTOM_SKILL_PRIORITY_NOTE,
     SkillName,
     custom_skills_dir,
     discover_custom_skills,
@@ -52,6 +52,14 @@ def _call(name: str, args: dict[str, Any], call_id: str) -> AIMessage:
     return AIMessage(
         content="",
         tool_calls=[{"name": name, "args": args, "id": call_id, "type": "tool_call"}],
+    )
+
+
+def _task_call(subagent_type: str, description: str, call_id: str = "call-task") -> AIMessage:
+    return _call(
+        "task",
+        {"description": description, "subagent_type": subagent_type},
+        call_id,
     )
 
 
@@ -94,6 +102,17 @@ def _system_text(messages: Sequence[Any]) -> str:
             if isinstance(block, dict) and isinstance(block.get("text"), str)
         )
     raise AssertionError("未找到 SystemMessage")
+
+
+def _subagent_system_text(fake: ScriptedChatModel, marker: str) -> str:
+    for messages in fake.seen_messages:
+        try:
+            system = _system_text(messages)
+        except AssertionError:
+            continue
+        if marker in system:
+            return system
+    raise AssertionError(f"未找到包含 {marker} 的 SystemMessage")
 
 
 def test_custom_skills_dir_points_to_home(home_dir: Path) -> None:
@@ -218,6 +237,58 @@ def test_invalid_custom_skill_warns_without_breaking_conversation(
     deltas = "".join(event.text or "" for event in events if event.type == "text_delta")
     assert deltas == "正常回答"
     assert events[-1].type == "turn_end"
+
+
+def test_custom_skill_is_injected_into_explore_subagent(workdir: Path, home_dir: Path) -> None:
+    root = home_dir / ".jackagent" / "skills"
+    skill_file = _write_skill(
+        root,
+        "release-notes",
+        description="根据 git 提交记录生成发布说明",
+        body="# Release Notes\n先执行 git log。",
+    ).resolve()
+    runtime, fake = _runtime(
+        workdir,
+        [
+            _task_call("explore", "读取 release-notes Skill"),
+            _call("read_file", {"file_path": str(skill_file)}, "sub-1"),
+            AIMessage(content="结论：Skill 可读取"),
+            AIMessage(content="最终回答"),
+        ],
+    )
+
+    events = list(runtime.run_turn("找一下 release-notes"))
+
+    system = _subagent_system_text(fake, "你是 jackAgent 的 explore 子 Agent")
+    assert "release-notes" in system
+    assert "根据 git 提交记录生成发布说明" in system
+    assert str(skill_file) in system
+    assert CUSTOM_SKILL_PRIORITY_NOTE in system
+    nested_end = next(event for event in events if event.type == "tool_call_end" and event.agent)
+    assert nested_end.ok is True
+    assert "先执行 git log" in (nested_end.text or "")
+
+
+def test_custom_skill_is_injected_into_office_worker_subagent(
+    workdir: Path, home_dir: Path
+) -> None:
+    root = home_dir / ".jackagent" / "skills"
+    _write_skill(root, "release-notes", description="根据 git 提交记录生成发布说明")
+    runtime, fake = _runtime(
+        workdir,
+        [
+            _task_call("office-worker", "生成发布说明"),
+            AIMessage(content="已完成"),
+            AIMessage(content="最终回答"),
+        ],
+    )
+
+    list(runtime.run_turn("生成发布说明"))
+
+    system = _subagent_system_text(fake, "你是 jackAgent 的 office-worker 子 Agent")
+    assert "release-notes" in system
+    assert "根据 git 提交记录生成发布说明" in system
+    assert CUSTOM_SKILL_PRIORITY_NOTE in system
 
 
 def test_custom_skill_directory_is_readonly(workdir: Path, home_dir: Path) -> None:
