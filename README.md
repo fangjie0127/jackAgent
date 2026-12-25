@@ -77,6 +77,7 @@ jackagent "帮我修一下这个 bug"           # 一次性执行后退出
 jackagent --continue                   # 继续当前 Workspace 的最近会话
 jackagent --resume <session_id>        # 恢复指定 Session
 jackagent --model <name>               # 临时覆盖模型，不写回配置
+jackagent --provider <name>            # 临时覆盖 provider 或 profile 名称，不写回配置
 jackagent --mode auto|code|office      # 选择 Mode Skill，不改变可用工具
 jackagent --approval auto|ask|readonly # 覆盖审批策略
 jackagent --no-memory                  # 本次跳过长期记忆的 recall / retain，且不注册 memory 工具
@@ -163,10 +164,10 @@ jackagent "读一下 contract.docx，提取关键条款做成 Excel 表"
 
 ```toml
 [model]
-provider = "openai"                    # openai | litellm
-name = "deepseek-chat"
-base_url = "https://api.deepseek.com"
-api_key_env = "DEEPSEEK_API_KEY"
+provider = "deepseek"                  # 内置预设、自定义 profile 名称或 openai_compatible
+name = "deepseek-chat"                 # 模型名称；显式配置优先于预设默认值
+base_url = "https://api.deepseek.com"  # 接口地址；原生 SDK 可留空使用默认地址
+api_key_env = "DEEPSEEK_API_KEY"       # 只存环境变量名；留空表示无需 API Key
 context_window = 131072
 supports_vision = false                # true 时注册 view_image
 temperature = 0.2
@@ -184,6 +185,44 @@ shell_max_output_chars = 30000
 grep_max_matches = 200
 office_view_max_rows = 500
 ```
+
+### 模型 provider 与 profile
+
+`provider` 内置预设，显式配置的字段优先于预设默认值：
+
+| provider | adapter | 默认模型 | 默认 base_url | 默认 api_key_env |
+| --- | --- | --- | --- | --- |
+| `deepseek`（默认） | openai | `deepseek-chat` | `https://api.deepseek.com` | `DEEPSEEK_API_KEY` |
+| `openai` | openai | `gpt-4o-mini` | `https://api.openai.com/v1` | `OPENAI_API_KEY` |
+| `anthropic` | anthropic | `claude-sonnet-4-5` | 空（SDK 默认） | `ANTHROPIC_API_KEY` |
+| `gemini` | gemini | `gemini-2.5-flash` | 空（SDK 默认） | `GEMINI_API_KEY` |
+| `qwen` | openai | `qwen-plus` | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `DASHSCOPE_API_KEY` |
+| `openrouter` | openai | `deepseek/deepseek-chat` | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` |
+| `ollama` | openai | `llama3.1` | `http://localhost:11434/v1` | 空（无需 Key） |
+| `openai_compatible` | openai | 必须显式配置 | 必须显式配置 | 空（无需 Key） |
+| `litellm` | litellm | `deepseek/deepseek-chat` | 空 | 空（由 LiteLLM 读取厂商环境变量） |
+
+- `adapter = "openai"` 使用 `ChatOpenAI`，适用于任意 OpenAI Chat Completions 兼容端点；`anthropic` / `gemini` 使用官方 LangChain 集成；`litellm` 使用 `ChatLiteLLM`。
+- `api_key_env` 留空表示无需 API Key（例如本地 Ollama / vLLM），`require_model_api_key` 会跳过校验。
+- 接入公司内网关或未内置的厂商时，定义自定义 profile，并把 `provider` 设为 profile 名称：
+
+```toml
+[model]
+provider = "my-llm"
+
+[model.profiles.my-llm]
+adapter = "openai"                     # openai | anthropic | gemini | litellm
+name = "my-model"
+base_url = "http://localhost:8000/v1"
+api_key_env = "MY_LLM_API_KEY"         # 留空表示无需 API Key
+context_window = 131072
+supports_vision = false
+max_output_tokens = 8192
+```
+
+profile 名称只能包含字母、数字、下划线和连字符，且不能与内置 provider 重名。profile 可以定义在全局配置中，再在项目配置里通过 `provider` 选择。
+
+`--provider` 与 `--model` 一样只对当前进程生效，不写回配置。
 
 `provider = "litellm"` 需要安装 `litellm` extra：
 
@@ -392,7 +431,7 @@ docker compose up -d
 | --- | --- | --- |
 | Python | 版本是否 >= 3.11 | 升级 Python，或使用 uv 管理的 Python |
 | 配置 | 当前模型、全局与项目配置路径 | 解析失败时用 `jackagent config path` 找到文件并检查，未知键会被拒绝 |
-| 模型 API Key | `model.api_key_env` 指定的环境变量是否存在 | 执行 `export <ENV_VAR>=...` |
+| 模型 API Key | `model.api_key_env` 指定的环境变量是否存在；`api_key_env` 为空时显示无需 API Key | 执行 `export <ENV_VAR>=...` |
 | 模型连通性 | 调用模型接口确认可连接 | 检查 Key、`base_url`、网络与账户额度 |
 | 模型工具调用 | 确认模型支持工具调用 | 换用支持 tool calling 的模型 |
 | 长期记忆 | Hindsight 可达性与 Memory Bank 状态，未启用时显示未启用 | 启动 Hindsight 或检查 `memory.base_url`；不需要时设置 `[memory] enabled = false` 或使用 `--no-memory` |

@@ -53,7 +53,7 @@
 | Agent 框架 | **deepagents**（LangChain agent harness，基于 LangGraph + `create_agent`） | 内置文件系统工具与权限、上下文摘要/offload、子 Agent、todo、Skills、HITL 审批、MCP；MIT、活跃、模型无关 |
 | CLI 交互 | Typer + Rich + prompt_toolkit | Typer 做子命令，Rich 做流式 Markdown/表格/diff 渲染，prompt_toolkit 做带补全的 REPL |
 | 办公文档 | **OfficeCLI**（`iOfficeAI/OfficeCLI`）+ MarkItDown / pypdf | OfficeCLI 专为 agent 设计，单二进制、免装 Office，支持 docx/xlsx/pptx 读写与渲染预览；MarkItDown/pypdf 补 PDF 等只读格式 |
-| 模型接入 | LangChain chat models：`langchain-openai`（默认 DeepSeek 兼容端点）+ `langchain-litellm` 可选 extra | 默认 `ChatOpenAI` 走 OpenAI Chat Completions 兼容接口；LiteLLM 可选覆盖 Anthropic/Gemini/Ollama 原生等 |
+| 模型接入 | LangChain chat models：`langchain-openai` + `langchain-anthropic` + `langchain-google-genai` + `langchain-litellm` 可选 extra | provider 预设与自定义 profile 分派到 OpenAI 兼容、Anthropic、Gemini 原生适配器或 LiteLLM；支持无 Key 本地端点 |
 | 长期记忆 | **Hindsight**（本地自托管，`hindsight-client` + `hindsight-langgraph`） | agent 原生记忆系统（retain/recall/reflect、bank 隔离、四路检索 + rerank、Memory Defense），MIT，支持 DeepSeek，可完全本地部署 |
 | 可观察 | 默认本地 JSONL trace；可选 **Langfuse**（自托管，LangChain/LangGraph callback 或 OTLP） | 零依赖默认可用；需要面板/成本统计/评测时再启用 Langfuse（OTel 原生、MIT 除 ee、活跃） |
 | 配置 | TOML（`~/.jackagent/config.toml`）+ pydantic 校验 | 全局默认 + 项目级覆盖（列表字段整体覆盖，不合并） |
@@ -64,7 +64,7 @@
 
 **默认运行环境结论**：
 
-- 默认 provider/模型：DeepSeek 的 OpenAI 兼容端点（`provider = "openai"`、`base_url = "https://api.deepseek.com"`、`name = "deepseek-chat"`、`api_key_env = "DEEPSEEK_API_KEY"`）。
+- 默认 provider/模型：DeepSeek（`provider = "deepseek"`，预设解析为 `base_url = "https://api.deepseek.com"`、`name = "deepseek-chat"`、`api_key_env = "DEEPSEEK_API_KEY"`）。
 - 交互语言：界面文案、审批提示、系统提示词默认全中文；工具名、斜杠命令、配置键保持英文；不做多语言切换。
 - 平台：MVP 只保证 macOS / Linux；代码保持跨平台写法（pathlib 等），不为 Windows 做适配和测试。
 - LangSmith：`langsmith` 是 deepagents 的传递依赖，但默认不启用上报（不设 `LANGCHAIN_TRACING_V2` / `LANGSMITH_API_KEY`）。
@@ -145,7 +145,7 @@
 │   runner.py    LangGraph stream/invoke、interrupt/resume、│
 │                checkpointer、事件映射                     │
 │   model.py     LangChain ChatModel 工厂                   │
-│                （ChatOpenAI / ChatLiteLLM）               │
+│                （ChatOpenAI / ChatAnthropic / Gemini / ChatLiteLLM）│
 │   memory.py    Hindsight 客户端封装：bank 解析、           │
 │                自动 recall/retain、降级处理                │
 │   observability.py 本地 trace 记录、脱敏与可选 Langfuse 上报│
@@ -292,14 +292,24 @@ jackAgent/
 
 ```toml
 [model]
-provider = "openai"                    # openai（ChatOpenAI，OpenAI 兼容）| litellm（可选 extra）
-name = "deepseek-chat"                 # 或 litellm 模型串，如 "deepseek/deepseek-chat"
-base_url = "https://api.deepseek.com"  # 兼容接口地址，空则用官方默认
-api_key_env = "DEEPSEEK_API_KEY"       # 只存环境变量名，不存明文 key
+provider = "deepseek"                  # 内置预设：deepseek/openai/anthropic/gemini/qwen/openrouter/ollama/openai_compatible/litellm；或 model.profiles.<name>
+name = "deepseek-chat"                 # 模型名称；显式配置优先于预设默认值
+base_url = "https://api.deepseek.com"  # 接口地址；原生 SDK 可留空使用官方默认
+api_key_env = "DEEPSEEK_API_KEY"       # 只存环境变量名；留空表示无需 API Key
 context_window = 131072                # 用于上下文压缩阈值
 supports_vision = false                # 为 false 时不注册 view_image
 temperature = 0.2
 max_output_tokens = 8192
+
+# 自定义 provider profile 示例
+# [model.profiles.my-llm]
+# adapter = "openai"                   # openai | anthropic | gemini | litellm
+# name = "my-model"
+# base_url = "http://localhost:8000/v1"
+# api_key_env = "MY_LLM_API_KEY"       # 留空表示无需 API Key
+# context_window = 131072
+# supports_vision = false
+# max_output_tokens = 8192
 
 [agent]
 approval = "ask"                       # auto | ask | readonly
@@ -342,7 +352,7 @@ trace_dir = "~/.jackagent/traces"      # local provider 输出目录
 **首次运行与 API Key**：
 
 - 无配置文件时直接使用内置默认值（DeepSeek）。
-- 所选 provider 的 `api_key_env` 未设置时，启动即报错并提示 `export <ENV>=...`，不进入 REPL。
+- 所选 provider 的 `api_key_env` 非空且未设置时，启动即报错并提示 `export <ENV>=...`，不进入 REPL；`api_key_env` 留空表示无需 API Key（如本地 Ollama）。
 - 只从环境变量读取 key；`jackagent config show` 输出时脱敏；日志与 trace 中统一脱敏。
 - `jackagent config init` 默认生成全局 `~/.jackagent/config.toml`（带注释的默认配置）；`--project` 生成当前目录 `.jackagent/config.toml`。
 - 不启用 LangSmith 上报：不设置 `LANGCHAIN_TRACING_V2` / `LANGSMITH_API_KEY`；需要 tracing 时用本地 JSONL 或 Langfuse（M4）。
@@ -361,12 +371,11 @@ trace_dir = "~/.jackagent/traces"      # local provider 输出目录
 
 ### 5.2 模型工厂（`core/model.py`）
 
-- `provider = "openai"`：构造 `ChatOpenAI`（`langchain-openai`），通过 `base_url` 指向任意 OpenAI Chat Completions 兼容端点（默认 DeepSeek，也支持 Qwen、本地 vLLM/Ollama 等）。
-- `provider = "litellm"`：构造 `ChatLiteLLM`（`langchain-litellm`，作为可选 extra `jackagent[litellm]`）；未安装但配置了该 provider 时报错并提示安装命令。
-- deepagents 本身已带 `langchain-anthropic` 与 `langchain-google-genai`，后续可按需扩展 provider，不改架构。
+- provider 预设（deepseek / openai / anthropic / gemini / qwen / openrouter / ollama / openai_compatible / litellm）与自定义 profile 解析：显式配置字段优先于预设默认值，可跨配置层合并；profile 名称不能与内置 provider 冲突。
+- 按 adapter 分派：`openai` 构造 `ChatOpenAI`（OpenAI 兼容端点，支持无 Key 时占位 Key）；`anthropic` 构造 `ChatAnthropic`；`gemini` 构造 `ChatGoogleGenerativeAI`；`litellm` 构造 `ChatLiteLLM`（可选 extra `jackagent[litellm]`，未安装时报错并提示安装命令）。
 - `context_window` 用于上下文压缩阈值；`supports_vision` 控制是否注册 `view_image`；MVP 不引入独立视觉模型配置。
-- `jackagent doctor` 做模型连通性与工具调用能力检查并输出结果。
-- 统一错误映射：鉴权失败、限流（指数退避重试 3 次）、上下文超限（触发压缩）、网络错误（明确提示）。
+- `jackagent doctor` 做模型连通性与工具调用能力检查并输出结果；`--provider` / `--model` 可临时覆盖配置。
+- 统一错误映射：鉴权失败、限流（指数退避重试 3 次）、上下文超限（触发压缩）、网络错误（明确提示），覆盖 OpenAI、Anthropic、Gemini 与 LiteLLM 的错误类型与 HTTP 状态码。
 - Hindsight 服务端的 LLM 由服务端独立配置，jackAgent 只通过 HTTP 访问（除可选的 `api_key_env` 服务鉴权），不向 Hindsight 传递模型 key。
 
 ### 5.3 工具系统（`tools/`）

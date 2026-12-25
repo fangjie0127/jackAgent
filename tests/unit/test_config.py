@@ -158,6 +158,115 @@ def test_custom_api_key_env_honored(monkeypatch: pytest.MonkeyPatch) -> None:
     assert require_model_api_key(config) == "value"
 
 
+def test_empty_api_key_env_means_no_key_required(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    config = Config.model_validate({"model": {"api_key_env": ""}})
+    assert require_model_api_key(config) == ""
+
+
+def test_provider_preset_applies_defaults(home_dir: Path, workdir: Path) -> None:
+    _write(global_config_path(), '[model]\nprovider = "anthropic"\n')
+    config = load_config()
+    assert config.model.name == "claude-sonnet-4-5"
+    assert config.model.base_url == ""
+    assert config.model.api_key_env == "ANTHROPIC_API_KEY"
+    assert config.model.context_window == 200000
+    assert config.model.supports_vision is True
+    assert config.model.adapter == "anthropic"
+
+
+def test_provider_preset_explicit_fields_override_defaults(home_dir: Path, workdir: Path) -> None:
+    _write(
+        global_config_path(),
+        '[model]\nprovider = "openai"\nname = "gpt-custom"\ncontext_window = 32000\n',
+    )
+    config = load_config()
+    assert config.model.name == "gpt-custom"
+    assert config.model.context_window == 32000
+    assert config.model.base_url == "https://api.openai.com/v1"
+    assert config.model.api_key_env == "OPENAI_API_KEY"
+
+
+def test_provider_preset_defaults_merge_across_layers(home_dir: Path, workdir: Path) -> None:
+    _write(global_config_path(), '[model]\nprovider = "openai"\n')
+    _write(workdir / ".jackagent" / "config.toml", '[model]\nname = "project-model"\n')
+    config = load_config()
+    assert config.model.provider == "openai"
+    assert config.model.name == "project-model"
+    assert config.model.base_url == "https://api.openai.com/v1"
+    assert config.model.api_key_env == "OPENAI_API_KEY"
+
+
+def test_custom_model_profile_resolves_defaults(home_dir: Path, workdir: Path) -> None:
+    _write(
+        workdir / ".jackagent" / "config.toml",
+        '[model]\nprovider = "my-llm"\n\n'
+        "[model.profiles.my-llm]\n"
+        'adapter = "anthropic"\n'
+        'name = "claude-custom"\n'
+        'base_url = "https://gateway.example.com"\n'
+        'api_key_env = "MY_LLM_KEY"\n'
+        "context_window = 64000\n"
+        "supports_vision = true\n"
+        "max_output_tokens = 2048\n",
+    )
+    config = load_config()
+    assert config.model.provider == "my-llm"
+    assert config.model.adapter == "anthropic"
+    assert config.model.name == "claude-custom"
+    assert config.model.base_url == "https://gateway.example.com"
+    assert config.model.api_key_env == "MY_LLM_KEY"
+    assert config.model.context_window == 64000
+    assert config.model.supports_vision is True
+    assert config.model.max_output_tokens == 2048
+
+
+def test_custom_profile_defined_in_global_can_be_selected_in_project(
+    home_dir: Path, workdir: Path
+) -> None:
+    _write(
+        global_config_path(),
+        "[model.profiles.my-llm]\n"
+        'adapter = "openai"\n'
+        'name = "my-model"\n'
+        'base_url = "http://localhost:8000/v1"\n',
+    )
+    _write(workdir / ".jackagent" / "config.toml", '[model]\nprovider = "my-llm"\n')
+    config = load_config()
+    assert config.model.provider == "my-llm"
+    assert config.model.name == "my-model"
+    assert config.model.base_url == "http://localhost:8000/v1"
+    assert config.model.api_key_env == ""
+    assert config.model.adapter == "openai"
+
+
+def test_unknown_provider_rejected(home_dir: Path, workdir: Path) -> None:
+    _write(workdir / ".jackagent" / "config.toml", '[model]\nprovider = "bogus"\n')
+    with pytest.raises(ConfigError, match="不支持的模型 provider"):
+        load_config()
+
+
+def test_openai_compatible_requires_base_url_and_name(home_dir: Path, workdir: Path) -> None:
+    _write(workdir / ".jackagent" / "config.toml", '[model]\nprovider = "openai_compatible"\n')
+    with pytest.raises(ConfigError, match=r"model\.name 不能为空"):
+        load_config()
+    _write(
+        workdir / ".jackagent" / "config.toml",
+        '[model]\nprovider = "openai_compatible"\nname = "my-model"\n',
+    )
+    with pytest.raises(ConfigError, match=r"model\.base_url"):
+        load_config()
+
+
+def test_profile_name_cannot_shadow_builtin_provider(home_dir: Path, workdir: Path) -> None:
+    _write(
+        workdir / ".jackagent" / "config.toml",
+        '[model.profiles.openai]\nname = "shadow"\n',
+    )
+    with pytest.raises(ConfigError, match="与内置 provider 冲突"):
+        load_config()
+
+
 def test_mcp_stdio_and_http_servers_load(workdir: Path) -> None:
     _write(
         workdir / ".jackagent" / "config.toml",

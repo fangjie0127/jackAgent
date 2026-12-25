@@ -654,6 +654,45 @@ def test_cli_model_override_is_temporary(monkeypatch: pytest.MonkeyPatch, workdi
     assert models == ["custom-model", "deepseek-chat"]
 
 
+def test_cli_provider_override_is_temporary(monkeypatch: pytest.MonkeyPatch, workdir: Path) -> None:
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "dummy")
+    captured: list[tuple[str, str, str]] = []
+    fake = ScriptedChatModel(script=[AIMessage(content="回答")])
+
+    def fake_build(model_config: ModelConfig, api_key: str, model_name: str) -> BaseChatModel:
+        captured.append((model_config.provider, api_key, model_name))
+        return fake
+
+    monkeypatch.setattr(cli_module, "build_chat_model", fake_build)
+
+    result = runner.invoke(app, ["问题", "--provider", "anthropic", "--model", "claude-custom"])
+
+    assert result.exit_code == 0
+    assert captured == [("anthropic", "dummy", "claude-custom")]
+    assert load_config().model.provider == "deepseek"
+
+
+def test_doctor_provider_without_api_key_passes(
+    monkeypatch: pytest.MonkeyPatch, workdir: Path
+) -> None:
+    _write(
+        workdir / ".jackagent" / "config.toml",
+        '[model]\nprovider = "ollama"\n\n[memory]\nenabled = false\n',
+    )
+    fake = ScriptedChatModel(script=[])
+    _patch_model(monkeypatch, fake)
+    _patch_probes(monkeypatch)
+    _patch_officecli(monkeypatch)
+    _patch_browser(monkeypatch)
+
+    result = runner.invoke(app, ["doctor"])
+
+    assert result.exit_code == 0
+    assert "[OK] 模型 API Key：当前 provider 无需 API Key" in result.stdout
+    assert "[OK] 模型连通性：ollama/llama3.1 可连接" in result.stdout
+    assert "[OK] 模型工具调用：ollama/llama3.1 支持工具调用" in result.stdout
+
+
 def test_cli_resume_uses_session_model_unless_overridden(
     monkeypatch: pytest.MonkeyPatch, workdir: Path
 ) -> None:

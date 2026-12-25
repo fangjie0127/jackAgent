@@ -105,7 +105,9 @@ def _handle_errors(func: Callable[P, T]) -> Callable[P, T]:
     return wrapper
 
 
-_ROOT_VALUE_OPTIONS = frozenset({"--model", "--resume", "--output-format", "--approval", "--mode"})
+_ROOT_VALUE_OPTIONS = frozenset(
+    {"--model", "--provider", "--resume", "--output-format", "--approval", "--mode"}
+)
 
 
 def _first_positional(args: list[str]) -> str | None:
@@ -168,6 +170,10 @@ def root(
         str | None,
         typer.Option("--model", help="临时覆盖模型（仅当前会话，不写回配置）。"),
     ] = None,
+    provider: Annotated[
+        str | None,
+        typer.Option("--provider", help="临时覆盖模型 provider 或 profile 名称（不写回配置）。"),
+    ] = None,
     resume: Annotated[
         str | None,
         typer.Option("--resume", help="恢复指定 Session（沿用会话记录的 Workspace）。"),
@@ -224,8 +230,15 @@ def root(
         agent_overrides["approval"] = approval.value
     if mode is not None:
         agent_overrides["mode"] = mode.value
-    overrides: dict[str, Any] | None = {"agent": agent_overrides} if agent_overrides else None
-    config = load_config(cli_overrides=overrides)
+    model_overrides: dict[str, Any] = {}
+    if provider is not None:
+        model_overrides["provider"] = provider
+    overrides: dict[str, Any] = {}
+    if model_overrides:
+        overrides["model"] = model_overrides
+    if agent_overrides:
+        overrides["agent"] = agent_overrides
+    config = load_config(cli_overrides=overrides or None)
     api_key = require_model_api_key(config)
     renderer: Renderer = JsonRenderer() if output_format is OutputFormat.JSON else TextRenderer()
     session = _resolve_session(
@@ -551,6 +564,8 @@ def _check_config(config: Config) -> _Check:
 
 def _check_api_key(config: Config) -> _Check:
     env_var = config.model.api_key_env
+    if not env_var:
+        return _Check("模型 API Key", True, "当前 provider 无需 API Key")
     if os.environ.get(env_var, "").strip():
         return _Check("模型 API Key", True, f"环境变量 {env_var} 已设置")
     return _Check(
@@ -560,11 +575,21 @@ def _check_api_key(config: Config) -> _Check:
     )
 
 
-def _check_model_connectivity(config: Config) -> _Check:
+def _model_api_key_for_check(config: Config) -> tuple[str, str]:
     env_var = config.model.api_key_env
+    if not env_var:
+        return "", ""
     api_key = os.environ.get(env_var, "").strip()
     if not api_key:
-        return _Check("模型连通性", False, f"环境变量 {env_var} 未设置，无法检查")
+        return "", f"环境变量 {env_var} 未设置，无法检查"
+    return api_key, ""
+
+
+def _check_model_connectivity(config: Config) -> _Check:
+    env_var = config.model.api_key_env
+    api_key, problem = _model_api_key_for_check(config)
+    if problem:
+        return _Check("模型连通性", False, problem)
     try:
         model = build_chat_model(config.model, api_key, config.model.name)
         probe_connectivity(model, env_var)
@@ -575,9 +600,9 @@ def _check_model_connectivity(config: Config) -> _Check:
 
 def _check_model_tool_calling(config: Config) -> _Check:
     env_var = config.model.api_key_env
-    api_key = os.environ.get(env_var, "").strip()
-    if not api_key:
-        return _Check("模型工具调用", False, f"环境变量 {env_var} 未设置，无法检查")
+    api_key, problem = _model_api_key_for_check(config)
+    if problem:
+        return _Check("模型工具调用", False, problem)
     try:
         model = build_chat_model(config.model, api_key, config.model.name)
         probe_tool_calling(model, env_var)

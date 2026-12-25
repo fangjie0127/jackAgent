@@ -33,6 +33,39 @@ def make_litellm_rate_limit_error() -> Exception:
     return error_cls("rate limit")
 
 
+def make_provider_error(
+    name: str,
+    module: str,
+    *,
+    status_code: int | None = None,
+) -> Exception:
+    attrs: dict[str, Any] = {"__module__": module}
+    if status_code is not None:
+        attrs["status_code"] = status_code
+    error_cls: type[Exception] = type(name, (Exception,), attrs)
+    return error_cls(f"{name} from {module}")
+
+
+class FakeProviderChat:
+    def __init__(self, **kwargs: Any) -> None:
+        self.kwargs = kwargs
+        self.bind_calls: list[tuple[Any, dict[str, Any]]] = []
+        self.attempts = 0
+
+    def bind_tools(self, tools: Any, **kwargs: Any) -> Runnable[Any, str]:
+        self.bind_calls.append((tools, dict(kwargs)))
+
+        def call(messages: Any) -> str:
+            self.attempts += 1
+            if self.attempts < 2:
+                raise make_provider_error(
+                    "RateLimitError", "anthropic._exceptions", status_code=429
+                )
+            return "ok"
+
+        return RunnableLambda(call)
+
+
 class FakeChatLiteLLM:
     def __init__(self, **kwargs: Any) -> None:
         self.kwargs = kwargs
@@ -302,3 +335,119 @@ def test_probe_tool_calling_fails_without_tool_call() -> None:
         probe_tool_calling(model, "DEEPSEEK_API_KEY")
     assert exc_info.value.code == "tool_calling"
     assert "工具调用" in exc_info.value.message
+
+
+def test_build_chat_model_anthropic_uses_native_adapter(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(model_module, "RATE_LIMIT_INITIAL_DELAY_S", 0.0)
+    fake_module = SimpleNamespace(ChatAnthropic=FakeProviderChat)
+    monkeypatch.setattr(model_module, "import_module", lambda name: fake_module)
+    model_config = ModelConfig(provider="anthropic", temperature=0.3, max_output_tokens=1024)
+
+    model = build_chat_model(model_config, "key", "claude-custom")
+    fake_model = cast(FakeProviderChat, model)
+
+    assert fake_model.kwargs["model"] == "claude-custom"
+    assert isinstance(fake_model.kwargs["api_key"], SecretStr)
+    assert fake_model.kwargs["api_key"].get_secret_value() == "key"
+    assert fake_model.kwargs["temperature"] == 0.3
+    assert fake_model.kwargs["max_tokens"] == 1024
+    assert fake_model.kwargs["max_retries"] == 0
+    assert fake_model.kwargs["streaming"] is True
+    assert fake_model.kwargs["stream_usage"] is True
+    assert "base_url" not in fake_model.kwargs
+
+    result = model.bind_tools([], parallel_tool_calls=False).invoke([HumanMessage(content="hi")])
+    assert result == "ok"
+    assert fake_model.attempts == 2
+
+
+def test_build_chat_model_gemini_uses_native_adapter(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(model_module, "RATE_LIMIT_INITIAL_DELAY_S", 0.0)
+    fake_module = SimpleNamespace(ChatGoogleGenerativeAI=FakeProviderChat)
+    monkeypatch.setattr(model_module, "import_module", lambda name: fake_module)
+    model_config = ModelConfig(
+        provider="gemini",
+        base_url="https://generativelanguage.googleapis.com",
+        temperature=0.3,
+        max_output_tokens=1024,
+    )
+
+    model = build_chat_model(model_config, "key", "gemini-custom")
+    fake_model = cast(FakeProviderChat, model)
+
+    assert fake_model.kwargs["model"] == "gemini-custom"
+    assert fake_model.kwargs["api_key"].get_secret_value() == "key"
+    assert fake_model.kwargs["temperature"] == 0.3
+    assert fake_model.kwargs["max_tokens"] == 1024
+    assert fake_model.kwargs["streaming"] is True
+    assert fake_model.kwargs["base_url"] == "https://generativelanguage.googleapis.com"
+
+
+def test_build_chat_model_openai_uses_placeholder_for_empty_key() -> None:
+    model = build_chat_model(ModelConfig(provider="ollama"), "", "llama3.1")
+    assert isinstance(model, ChatOpenAI)
+    assert isinstance(model.openai_api_key, SecretStr)
+    assert model.openai_api_key.get_secret_value() == "not-needed"
+    assert model.openai_api_base == "http://localhost:11434/v1"
+
+
+def test_build_chat_model_litellm_omits_empty_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_module = SimpleNamespace(ChatLiteLLM=FakeProviderChat)
+    monkeypatch.setattr(model_module, "import_module", lambda name: fake_module)
+    model = build_chat_model(
+        ModelConfig(provider="litellm", temperature=0.3, max_output_tokens=1024),
+        "",
+        "openai/gpt-4o-mini",
+    )
+    fake_model = cast(FakeProviderChat, model)
+    assert fake_model.kwargs == {
+        "model": "openai/gpt-4o-mini",
+        "temperature": 0.3,
+        "max_tokens": 1024,
+    }
+
+
+def test_classify_provider_auth_and_rate_limit_errors() -> None:
+    anthropic_auth = make_provider_error(
+        "AuthenticationError", "anthropic._exceptions", status_code=401
+    )
+    assert classify_model_error(anthropic_auth, "ANTHROPIC_API_KEY").code == "auth"
+    google_auth = make_provider_error("Unauthorized", "google.api_core.exceptions", status_code=403)
+    assert classify_model_error(google_auth, "GEMINI_API_KEY").code == "auth"
+    google_rate = make_provider_error(
+        "ResourceExhausted", "google.api_core.exceptions", status_code=429
+    )
+    assert classify_model_error(google_rate, "GEMINI_API_KEY").code == "rate_limit"
+    anthropic_rate = make_provider_error("RateLimitError", "anthropic._exceptions", status_code=429)
+    assert classify_model_error(anthropic_rate, "ANTHROPIC_API_KEY").code == "rate_limit"
+
+
+def test_classify_auth_without_env_var() -> None:
+    error = classify_model_error(
+        make_provider_error("AuthenticationError", "anthropic._exceptions"),
+        "",
+    )
+    assert error.code == "auth"
+    assert "API Key 配置" in error.message
+
+
+def test_retry_rate_limited_covers_provider_rate_limit_errors() -> None:
+    attempts = 0
+
+    def flaky(value: str) -> str:
+        nonlocal attempts
+        attempts += 1
+        if attempts < 3:
+            raise make_provider_error(
+                "ResourceExhausted", "google.api_core.exceptions", status_code=429
+            )
+        return f"ok:{value}"
+
+    result = retry_rate_limited(RunnableLambda(flaky), initial_delay_s=0.0).invoke("x")
+    assert result == "ok:x"
+    assert attempts == 3
+
+
+def test_classify_provider_network_errors() -> None:
+    error = make_provider_error("APIConnectionError", "anthropic._exceptions")
+    assert classify_model_error(error, "K").code == "network"

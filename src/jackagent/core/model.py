@@ -44,6 +44,25 @@ _HTTPX_NETWORK_ERROR_NAMES = frozenset(
         "RemoteProtocolError",
     }
 )
+_AUTH_ERROR_NAMES = frozenset(
+    {
+        "AuthenticationError",
+        "PermissionDeniedError",
+        "Unauthorized",
+        "PermissionDenied",
+    }
+)
+_RATE_LIMIT_ERROR_NAMES = frozenset(
+    {
+        "RateLimitError",
+        "ResourceExhausted",
+        "TooManyRequests",
+    }
+)
+_NETWORK_ERROR_NAMES = _HTTPX_NETWORK_ERROR_NAMES | {
+    "APIConnectionError",
+    "APITimeoutError",
+}
 
 InputT = TypeVar("InputT")
 OutputT = TypeVar("OutputT")
@@ -61,11 +80,17 @@ def classify_model_error(exc: BaseException, env_var: str) -> ModelError:
         return exc
     chain = _exception_chain(exc)
     auth_errors = (openai.AuthenticationError, openai.PermissionDeniedError)
-    if any(isinstance(node, auth_errors) for node in chain):
-        return ModelError(
-            "auth",
-            f"模型鉴权失败：请检查环境变量 {env_var} 中的 API Key 是否正确、有效且有权访问该模型。",
-        )
+    if any(isinstance(node, auth_errors) for node in chain) or any(
+        _is_auth_error(node) for node in chain
+    ):
+        if env_var:
+            message = (
+                f"模型鉴权失败：请检查环境变量 {env_var} 中的 API Key "
+                "是否正确、有效且有权访问该模型。"
+            )
+        else:
+            message = "模型鉴权失败：请检查 API Key 配置与账号权限。"
+        return ModelError("auth", message)
     if any(_is_rate_limit_error(node) for node in chain):
         return ModelError(
             "rate_limit",
@@ -109,20 +134,77 @@ class _RetryingChatOpenAI(ChatOpenAI):
 
 
 def build_chat_model(model_config: ModelConfig, api_key: str, model_name: str) -> BaseChatModel:
-    if model_config.provider == "openai":
-        return _RetryingChatOpenAI(
-            model=model_name,
-            base_url=model_config.base_url or None,
-            api_key=SecretStr(api_key),
-            temperature=model_config.temperature,
-            max_completion_tokens=model_config.max_output_tokens,
-            max_retries=0,
-            streaming=True,
-            stream_usage=True,
-        )
-    if model_config.provider == "litellm":
+    adapter = model_config.adapter
+    if adapter == "openai":
+        return _build_openai_model(model_config, api_key, model_name)
+    if adapter == "anthropic":
+        return _build_anthropic_model(model_config, api_key, model_name)
+    if adapter == "gemini":
+        return _build_gemini_model(model_config, api_key, model_name)
+    if adapter == "litellm":
         return _build_litellm_model(model_config, api_key, model_name)
-    raise ConfigError(f"不支持的模型 provider：{model_config.provider}")
+    raise ConfigError(f"不支持的模型 adapter：{adapter}")
+
+
+def _build_openai_model(model_config: ModelConfig, api_key: str, model_name: str) -> BaseChatModel:
+    return _RetryingChatOpenAI(
+        model=model_name,
+        base_url=model_config.base_url or None,
+        api_key=SecretStr(api_key or "not-needed"),
+        temperature=model_config.temperature,
+        max_completion_tokens=model_config.max_output_tokens,
+        max_retries=0,
+        streaming=True,
+        stream_usage=True,
+    )
+
+
+def _build_anthropic_model(
+    model_config: ModelConfig, api_key: str, model_name: str
+) -> BaseChatModel:
+    chat_cls = _import_chat_cls(
+        "langchain_anthropic",
+        "ChatAnthropic",
+        "未安装 langchain-anthropic，请执行：pip install langchain-anthropic",
+    )
+    kwargs: dict[str, Any] = {
+        "model": model_name,
+        "api_key": SecretStr(api_key or "not-needed"),
+        "temperature": model_config.temperature,
+        "max_tokens": model_config.max_output_tokens,
+        "max_retries": 0,
+        "streaming": True,
+        "stream_usage": True,
+    }
+    if model_config.base_url:
+        kwargs["base_url"] = model_config.base_url
+    return cast(BaseChatModel, _make_retrying_cls(chat_cls)(**kwargs))
+
+
+def _build_gemini_model(model_config: ModelConfig, api_key: str, model_name: str) -> BaseChatModel:
+    chat_cls = _import_chat_cls(
+        "langchain_google_genai",
+        "ChatGoogleGenerativeAI",
+        "未安装 langchain-google-genai，请执行：pip install langchain-google-genai",
+    )
+    kwargs: dict[str, Any] = {
+        "model": model_name,
+        "api_key": SecretStr(api_key or "not-needed"),
+        "temperature": model_config.temperature,
+        "max_tokens": model_config.max_output_tokens,
+        "streaming": True,
+    }
+    if model_config.base_url:
+        kwargs["base_url"] = model_config.base_url
+    return cast(BaseChatModel, _make_retrying_cls(chat_cls)(**kwargs))
+
+
+def _import_chat_cls(module_name: str, class_name: str, install_hint: str) -> Any:
+    try:
+        module = import_module(module_name)
+    except ImportError as exc:
+        raise ConfigError(install_hint) from exc
+    return getattr(module, class_name)
 
 
 def probe_connectivity(model: BaseChatModel, env_var: str) -> None:
@@ -165,21 +247,22 @@ def _build_litellm_model(model_config: ModelConfig, api_key: str, model_name: st
     chat_cls = cast(Any, module).ChatLiteLLM
     kwargs: dict[str, Any] = {
         "model": model_name,
-        "api_key": api_key,
         "temperature": model_config.temperature,
         "max_tokens": model_config.max_output_tokens,
     }
+    if api_key:
+        kwargs["api_key"] = api_key
     if model_config.base_url:
         kwargs["api_base"] = model_config.base_url
-    return cast(BaseChatModel, _make_retrying_litellm_cls(chat_cls)(**kwargs))
+    return cast(BaseChatModel, _make_retrying_cls(chat_cls)(**kwargs))
 
 
-def _make_retrying_litellm_cls(chat_cls: Any) -> Any:
+def _make_retrying_cls(chat_cls: Any) -> Any:
     def bind_tools(self: Any, tools: Any, **kwargs: Any) -> Runnable[Any, AIMessage]:
         bound = chat_cls.bind_tools(self, tools, **kwargs)
         return retry_rate_limited(bound, initial_delay_s=RATE_LIMIT_INITIAL_DELAY_S)
 
-    return type("_RetryingChatLiteLLM", (chat_cls,), {"bind_tools": bind_tools})
+    return type(f"_Retrying{chat_cls.__name__}", (chat_cls,), {"bind_tools": bind_tools})
 
 
 def _exception_chain(exc: BaseException) -> list[BaseException]:
@@ -193,11 +276,28 @@ def _exception_chain(exc: BaseException) -> list[BaseException]:
     return chain
 
 
+def _is_auth_error(exc: BaseException) -> bool:
+    if _http_status(exc) in {401, 403}:
+        return True
+    return type(exc).__name__ in _AUTH_ERROR_NAMES
+
+
 def _is_rate_limit_error(exc: BaseException) -> bool:
     if isinstance(exc, openai.RateLimitError):
         return True
-    cls = type(exc)
-    return cls.__name__ == "RateLimitError" and cls.__module__.startswith("litellm")
+    if _http_status(exc) == 429:
+        return True
+    return type(exc).__name__ in _RATE_LIMIT_ERROR_NAMES
+
+
+def _http_status(exc: BaseException) -> int | None:
+    for attr in ("status_code", "status", "code"):
+        value = getattr(exc, attr, None)
+        if isinstance(value, int):
+            return value
+        if isinstance(value, str) and value.isdigit():
+            return int(value)
+    return None
 
 
 def _is_context_length_error(exc: BaseException) -> bool:
@@ -220,5 +320,10 @@ def _is_network_error(exc: BaseException) -> bool:
         ),
     ):
         return True
-    module = type(exc).__module__.split(".", 1)[0]
-    return module in {"httpx", "httpx2"} and type(exc).__name__ in _HTTPX_NETWORK_ERROR_NAMES
+    cls = type(exc)
+    module = cls.__module__.split(".", 1)[0]
+    if module in {"httpx", "httpx2"}:
+        return cls.__name__ in _HTTPX_NETWORK_ERROR_NAMES
+    if module in {"openai", "anthropic", "google", "litellm"}:
+        return cls.__name__ in _NETWORK_ERROR_NAMES
+    return False

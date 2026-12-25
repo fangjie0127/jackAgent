@@ -4,10 +4,19 @@ import os
 import re
 import tomllib
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 
 GLOBAL_CONFIG_DIR = ".jackagent"
 PROJECT_CONFIG_DIR = ".jackagent"
@@ -31,7 +40,96 @@ DEFAULT_ENABLED_TOOLS: tuple[ToolName, ...] = (
 )
 McpRisk = Literal["readonly", "write", "exec", "network"]
 WebSearchProvider = Literal["none", "tavily", "searxng"]
+ModelAdapter = Literal["openai", "anthropic", "gemini", "litellm"]
 MCP_SERVER_NAME_PATTERN = re.compile(r"[A-Za-z0-9_-]+")
+MODEL_PROFILE_NAME_PATTERN = MCP_SERVER_NAME_PATTERN
+
+
+@dataclass(frozen=True)
+class ModelPreset:
+    adapter: ModelAdapter
+    name: str
+    base_url: str
+    api_key_env: str
+    context_window: int
+    supports_vision: bool
+    max_output_tokens: int = 8192
+
+
+BUILTIN_MODEL_PRESETS: dict[str, ModelPreset] = {
+    "deepseek": ModelPreset(
+        adapter="openai",
+        name="deepseek-chat",
+        base_url="https://api.deepseek.com",
+        api_key_env="DEEPSEEK_API_KEY",
+        context_window=131072,
+        supports_vision=False,
+    ),
+    "openai": ModelPreset(
+        adapter="openai",
+        name="gpt-4o-mini",
+        base_url="https://api.openai.com/v1",
+        api_key_env="OPENAI_API_KEY",
+        context_window=128000,
+        supports_vision=True,
+    ),
+    "anthropic": ModelPreset(
+        adapter="anthropic",
+        name="claude-sonnet-4-5",
+        base_url="",
+        api_key_env="ANTHROPIC_API_KEY",
+        context_window=200000,
+        supports_vision=True,
+    ),
+    "gemini": ModelPreset(
+        adapter="gemini",
+        name="gemini-2.5-flash",
+        base_url="",
+        api_key_env="GEMINI_API_KEY",
+        context_window=1048576,
+        supports_vision=True,
+    ),
+    "qwen": ModelPreset(
+        adapter="openai",
+        name="qwen-plus",
+        base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
+        api_key_env="DASHSCOPE_API_KEY",
+        context_window=131072,
+        supports_vision=False,
+    ),
+    "openrouter": ModelPreset(
+        adapter="openai",
+        name="deepseek/deepseek-chat",
+        base_url="https://openrouter.ai/api/v1",
+        api_key_env="OPENROUTER_API_KEY",
+        context_window=131072,
+        supports_vision=False,
+    ),
+    "ollama": ModelPreset(
+        adapter="openai",
+        name="llama3.1",
+        base_url="http://localhost:11434/v1",
+        api_key_env="",
+        context_window=8192,
+        supports_vision=False,
+    ),
+    "openai_compatible": ModelPreset(
+        adapter="openai",
+        name="",
+        base_url="",
+        api_key_env="",
+        context_window=131072,
+        supports_vision=False,
+    ),
+    "litellm": ModelPreset(
+        adapter="litellm",
+        name="deepseek/deepseek-chat",
+        base_url="",
+        api_key_env="",
+        context_window=131072,
+        supports_vision=False,
+    ),
+}
 
 
 class ConfigError(Exception):
@@ -44,17 +142,101 @@ class MissingApiKeyError(ConfigError):
         super().__init__(f"未设置模型 API Key 环境变量 {env_var}，请先执行：export {env_var}=...")
 
 
+class ModelProfile(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    adapter: ModelAdapter = "openai"
+    name: str = ""
+    base_url: str = ""
+    api_key_env: str = ""
+    context_window: int | None = Field(default=None, gt=0)
+    supports_vision: bool | None = None
+    max_output_tokens: int | None = Field(default=None, gt=0)
+
+
 class ModelConfig(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
 
-    provider: Literal["openai", "litellm"] = "openai"
+    provider: str = "deepseek"
     name: str = "deepseek-chat"
     base_url: str = "https://api.deepseek.com"
-    api_key_env: str = Field(default="DEEPSEEK_API_KEY", min_length=1)
+    api_key_env: str = "DEEPSEEK_API_KEY"
     context_window: int = Field(default=131072, gt=0)
     supports_vision: bool = False
     temperature: float = Field(default=0.2, ge=0, le=2)
     max_output_tokens: int = Field(default=8192, gt=0)
+    profiles: dict[str, ModelProfile] = Field(default_factory=dict)
+
+    @field_validator("profiles")
+    @classmethod
+    def _validate_profile_names(cls, value: dict[str, ModelProfile]) -> dict[str, ModelProfile]:
+        for name in value:
+            if MODEL_PROFILE_NAME_PATTERN.fullmatch(name) is None:
+                raise ValueError(f"profile 名称 '{name}' 无效，只能包含字母、数字、下划线和连字符")
+            if name in BUILTIN_MODEL_PRESETS:
+                raise ValueError(f"profile 名称 '{name}' 与内置 provider 冲突")
+        return value
+
+    @model_validator(mode="after")
+    def _resolve_provider_defaults(self, info: ValidationInfo) -> ModelConfig:
+        defaults = _provider_defaults(self)
+        if defaults is None:
+            if _is_layer_validation(info):
+                return self
+            supported = "、".join(BUILTIN_MODEL_PRESETS)
+            raise ValueError(
+                f"不支持的模型 provider：{self.provider}"
+                f"（可选：{supported} 或已定义的 model.profiles.<name>）"
+            )
+        for field, value in defaults.items():
+            if field not in self.model_fields_set:
+                object.__setattr__(self, field, value)
+        if not self.name.strip():
+            raise ValueError("model.name 不能为空")
+        if self.provider == "openai_compatible" and not self.base_url.strip():
+            raise ValueError("provider = openai_compatible 时必须配置 model.base_url")
+        return self
+
+    @property
+    def adapter(self) -> ModelAdapter:
+        preset = BUILTIN_MODEL_PRESETS.get(self.provider)
+        if preset is not None:
+            return preset.adapter
+        profile = self.profiles.get(self.provider)
+        if profile is not None:
+            return profile.adapter
+        raise ConfigError(f"不支持的模型 provider：{self.provider}")
+
+
+def _provider_defaults(model: ModelConfig) -> dict[str, Any] | None:
+    preset = BUILTIN_MODEL_PRESETS.get(model.provider)
+    if preset is not None:
+        return {
+            "name": preset.name,
+            "base_url": preset.base_url,
+            "api_key_env": preset.api_key_env,
+            "context_window": preset.context_window,
+            "supports_vision": preset.supports_vision,
+            "max_output_tokens": preset.max_output_tokens,
+        }
+    profile = model.profiles.get(model.provider)
+    if profile is None:
+        return None
+    return {
+        "name": profile.name,
+        "base_url": profile.base_url,
+        "api_key_env": profile.api_key_env,
+        "context_window": 131072 if profile.context_window is None else profile.context_window,
+        "supports_vision": False if profile.supports_vision is None else profile.supports_vision,
+        "max_output_tokens": (
+            8192 if profile.max_output_tokens is None else profile.max_output_tokens
+        ),
+    }
+
+
+def _is_layer_validation(info: ValidationInfo) -> bool:
+    context = info.context
+    return isinstance(context, Mapping) and bool(context.get("layer"))
 
 
 class AgentConfig(BaseModel):
@@ -176,14 +358,25 @@ DEFAULT_CONFIG_TOML = """\
 # 列表字段（tools.enabled、agent.workspace_extra_dirs）由高优先级整体覆盖，不合并
 
 [model]
-provider = "openai"                    # openai（OpenAI 兼容接口）| litellm（需安装 litellm extra）
-name = "deepseek-chat"                 # 模型名称
-base_url = "https://api.deepseek.com"  # 兼容接口地址
-api_key_env = "DEEPSEEK_API_KEY"       # 只存环境变量名，不存明文 key
+provider = "deepseek"                  # deepseek | openai | anthropic | gemini | qwen | openrouter
+                                       # ollama | openai_compatible | litellm | profile 名
+name = "deepseek-chat"                 # 模型名称；各 provider 有默认值，显式配置优先
+base_url = "https://api.deepseek.com"  # 接口地址；原生 SDK 可留空使用默认地址
+api_key_env = "DEEPSEEK_API_KEY"       # 只存环境变量名，不存明文 key；留空表示无需 API Key
 context_window = 131072                # 上下文窗口大小，用于压缩阈值
 supports_vision = false                # 是否支持视觉输入
 temperature = 0.2                      # 采样温度（0..2）
 max_output_tokens = 8192               # 单次最大输出 token 数
+#
+# 自定义 provider profile 示例：
+# [model.profiles.my-llm]
+# adapter = "openai"                   # openai | anthropic | gemini | litellm
+# name = "my-model"
+# base_url = "http://localhost:8000/v1"
+# api_key_env = "MY_LLM_API_KEY"       # 留空表示无需 API Key
+# context_window = 131072
+# supports_vision = false
+# max_output_tokens = 8192
 
 [agent]
 approval = "ask"                       # 审批策略：auto | ask | readonly
@@ -297,13 +490,15 @@ def load_config(
         merged = _deep_merge(merged, _validate_layer(raw, source))
 
     try:
-        return Config.model_validate(merged)
+        return Config.model_validate(merged, context={"layer": False})
     except ValidationError as exc:
         raise ConfigError(_format_validation_error("配置合并结果", exc)) from exc
 
 
 def require_model_api_key(config: Config) -> str:
     env_var = config.model.api_key_env
+    if not env_var:
+        return ""
     value = os.environ.get(env_var, "")
     if not value.strip():
         raise MissingApiKeyError(env_var)
@@ -323,7 +518,7 @@ def _read_toml(path: Path) -> dict[str, Any]:
 
 def _validate_layer(raw: Mapping[str, Any], source: str) -> dict[str, Any]:
     try:
-        return Config.model_validate(raw).model_dump(exclude_unset=True)
+        return Config.model_validate(raw, context={"layer": True}).model_dump(exclude_unset=True)
     except ValidationError as exc:
         raise ConfigError(_format_validation_error(source, exc)) from exc
 
