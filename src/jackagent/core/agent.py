@@ -27,7 +27,11 @@ from jackagent.core.middleware import (
     ToolVisibilityMiddleware,
     WorkspaceGuardMiddleware,
 )
-from jackagent.core.skills import CUSTOM_SKILL_PRIORITY_NOTE
+from jackagent.core.skills import (
+    CUSTOM_SKILL_PRIORITY_NOTE,
+    CachingSkillsMiddleware,
+    SkillsMetadataCache,
+)
 from jackagent.core.subagents import build_subagent_prompt_hint, build_subagents
 from jackagent.security.paths import WorkspaceBoundary
 from jackagent.security.policy import ApprovalPolicy, ApprovalPolicyEngine
@@ -78,6 +82,7 @@ def build_agent(
     mcp_tools: Sequence[BaseTool] = (),
     web_tools: Sequence[BaseTool] = (),
     skills_sources: Sequence[str] = (),
+    skills_cache: SkillsMetadataCache | None = None,
 ) -> AgentGraph:
     fs_tools = [cast(FsToolName, name) for name in registry.enabled_names("fs")]
     known_fs_tools = frozenset(get_args(FsToolName)) - {"execute"}
@@ -123,6 +128,15 @@ def build_agent(
         WorkspaceGuardMiddleware(boundary),
         ToolVisibilityMiddleware(hidden_tools),
     ]
+    cache = SkillsMetadataCache() if skills_cache is None else skills_cache
+    if skills_sources:
+        middleware.append(
+            CachingSkillsMiddleware(
+                backend=backend,
+                sources=skills_sources,
+                cache=cache,
+            )
+        )
     if registry.is_enabled("write_todos"):
         todo_middleware = TodoListMiddleware()
         registry.validate_group_tools("todo", [tool.name for tool in todo_middleware.tools])
@@ -142,6 +156,7 @@ def build_agent(
             office_tools=office_tools,
             image_tools=image_tools,
             skills_sources=skills_sources,
+            skills_cache=cache,
         )
         if registry.is_enabled("task")
         else []

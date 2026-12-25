@@ -220,6 +220,13 @@ description: 根据 git 提交记录生成发布说明
 - 自定义 Skill 目录作为只读根接入 Workspace 边界，文件工具可以读取但不能写入。
 - 缺少 `SKILL.md`、frontmatter 无效、缺少 `name` / `description` 或 `name` 与目录名不一致的目录会被跳过，无效目录会在 stderr 告警，不影响对话。
 
+#### 元数据缓存与失效策略
+
+- 自定义 Skill 元数据（名称、描述、路径）在进程内首次加载时扫描并缓存，跨多轮对话、切换 Mode 与切换 Session 复用同一份缓存，不会每轮重复读取 `SKILL.md`。
+- 缓存不自动失效：运行期间新增、修改或删除 `~/.jackagent/skills/` 下的 Skill，在当前进程内不会生效，需要退出并重新启动 `jackagent`。
+- 启动时若没有任何有效 Skill，则当前进程不会启用自定义 Skills（包括之后新增的）；同样需要重启后才会加载。
+- 缓存只影响元数据列表；Agent 通过 `read_file` 按需读取 `SKILL.md` 与辅助文件时读取的是磁盘当前内容。
+
 Mode Skill 始终生效，是当前模式的基础工作流。自定义 Skill 是按需补充，不替换 Mode Skill。内容冲突时，以系统提示词、Mode Skill、Approval Policy 与 Workspace 边界为准。
 
 ## Subagent

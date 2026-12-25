@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from deepagents.backends import FilesystemBackend
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, SystemMessage, ToolMessage
 from typer.testing import CliRunner
@@ -17,6 +18,7 @@ from jackagent.core.runner import SessionRuntime
 from jackagent.core.session import SessionStore
 from jackagent.core.skills import (
     CUSTOM_SKILL_PRIORITY_NOTE,
+    Mode,
     SkillName,
     custom_skills_dir,
     discover_custom_skills,
@@ -250,6 +252,42 @@ def test_custom_skill_is_listed_and_loaded_on_demand(workdir: Path, home_dir: Pa
     assert any("先执行 git log" in str(message.content) for message in tool_messages)
     deltas = "".join(event.text or "" for event in events if event.type == "text_delta")
     assert deltas == "已按 Skill 生成发布说明"
+
+
+def test_custom_skill_metadata_is_scanned_once_across_turns(
+    workdir: Path, home_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = home_dir / ".jackagent" / "skills"
+    skill_file = _write_skill(root, "release-notes", description="第一版描述")
+    scan_calls: list[str] = []
+    original_ls = FilesystemBackend.ls
+
+    def counting_ls(self: FilesystemBackend, path: str) -> Any:
+        scan_calls.append(path)
+        return original_ls(self, path)
+
+    monkeypatch.setattr(FilesystemBackend, "ls", counting_ls)
+    runtime, fake = _runtime(
+        workdir,
+        [
+            AIMessage(content="第一轮"),
+            AIMessage(content="第二轮"),
+            AIMessage(content="第三轮"),
+        ],
+    )
+
+    list(runtime.run_turn("第一轮"))
+    skill_file.write_text(
+        "---\nname: release-notes\ndescription: 第二版描述\n---\n# Skill\n",
+        encoding="utf-8",
+    )
+    list(runtime.run_turn("第二轮"))
+    runtime.set_mode(Mode.CODE)
+    list(runtime.run_turn("第三轮"))
+
+    assert scan_calls.count(str(root.resolve())) == 1
+    assert "第一版描述" in _system_text(fake.seen_messages[-1])
+    assert "第二版描述" not in _system_text(fake.seen_messages[-1])
 
 
 def test_invalid_custom_skill_warns_without_breaking_conversation(
