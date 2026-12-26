@@ -206,9 +206,10 @@ def shell_tokens(command: str) -> list[str] | None:
     """把命令切成 token，操作符单独成项；无法解析时返回 None。
 
     `#` 在这里永远不是注释：词首的注释由 `logical_lines` 按原文截掉。
+    $'…' 与 $"…" 先去掉 $，按普通引号处理。
     """
     try:
-        lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+        lexer = shlex.shlex(_plain_quotes(command), posix=True, punctuation_chars=True)
         lexer.whitespace_split = True
         # Why: shlex 把任何位置的 `#` 都当注释，`a#b; rm` 的后半截会被整段吞掉；
         # 词首的注释由 logical_lines 按原文截掉。
@@ -220,6 +221,39 @@ def shell_tokens(command: str) -> list[str] | None:
 
 def is_operator(token: str) -> bool:
     return bool(token) and all(char in OPERATOR_CHARS for char in token)
+
+
+def _plain_quotes(text: str) -> str:
+    """去掉引号之外、没被反斜杠转义的 $'…' / $"…" 的 $，让 shlex 按普通引号处理。
+
+    ANSI-C 引号 $'…' 与本地化引号 $"…" 的引号规则分别同 '…' 与 "…"，只是多了一个 $；
+    引号里面的（如 "it's $'x'"）与反斜杠转义之后的 $ 是字面量，不动。
+    """
+    chars: list[str] = []
+    quote = ""
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if char == "\\" and quote != "'":
+            chars.append(text[index : index + 2])
+            index += 2
+        elif quote:
+            chars.append(char)
+            index += 1
+            if char == quote:
+                quote = ""
+        elif char in "'\"":
+            quote = char
+            chars.append(char)
+            index += 1
+        elif char == "$" and text[index + 1 : index + 2] in ("'", '"'):
+            quote = text[index + 1]
+            chars.append(quote)
+            index += 2
+        else:
+            chars.append(char)
+            index += 1
+    return "".join(chars)
 
 
 def is_redirect(token: str) -> bool:

@@ -1326,6 +1326,58 @@ def test_logical_lines_mark_lines_inside_a_backtick_substitution() -> None:
     assert [line.in_backticks for line in logical_lines(quoted)] == [False, False]
 
 
+# 第 24 条表格：词首的 $'…' / $"…" 去掉 $ 之后按普通引号切 token；每一行期望结果一个用例。
+
+
+def test_table_sh_c_ansi_c_quoted_rm_outside_needs_approval(
+    workdir: Path, boundary: WorkspaceBoundary
+) -> None:
+    assert _targets(workdir, boundary, "sh -c $'rm -rf /etc/hosts'") == (
+        Path("/etc/hosts").resolve(),
+    )
+
+
+def test_table_eval_ansi_c_quoted_rm_outside_needs_approval(
+    workdir: Path, boundary: WorkspaceBoundary
+) -> None:
+    assert _targets(workdir, boundary, "eval $'rm -rf /etc/hosts'") == (
+        Path("/etc/hosts").resolve(),
+    )
+
+
+def test_dollar_quotes_are_judged_like_plain_quotes(
+    workdir: Path, boundary: WorkspaceBoundary, home_dir: Path
+) -> None:
+    assert shell_tokens("sh -c $'rm -rf /etc/hosts'") == ["sh", "-c", "rm -rf /etc/hosts"]
+    assert shell_tokens('eval $"rm -rf /etc/hosts"') == ["eval", "rm -rf /etc/hosts"]
+    outside = (Path("/etc/hosts").resolve(),)
+    assert _targets(workdir, boundary, 'sh -c $"rm -rf /etc/hosts"') == outside
+    assert _targets(workdir, boundary, "bash -c $'rm -rf /etc/hosts' # note") == outside
+    home = ((home_dir / ".zshrc").resolve(),)
+    assert _targets(workdir, boundary, "cd ~ && eval $'rm -rf .zshrc'") == home
+    assert _targets(workdir, boundary, "sh -c $'cd ~ && rm -rf .zshrc'") == home
+    # 同一行里的第二个串：前一个串的结尾引号不能把后面的引号状态弄反。
+    paired = "eval $'true;' $'rm -rf /etc/hosts'"
+    assert _targets(workdir, boundary, paired) == outside
+    # 工作区之内照旧放行。
+    inside = "sh -c $'cd build && rm -rf x'"
+    assert shell_threat(inside, cwd=workdir, boundary=boundary) == ShellThreat()
+
+
+def test_dollar_signs_inside_quotes_and_after_a_backslash_are_literal(
+    workdir: Path, boundary: WorkspaceBoundary
+) -> None:
+    for command in (
+        "echo \"it's $'x'\"; rm -rf build",
+        "echo \\$'a'; rm -rf build",
+        "echo $HOME; rm -rf build",
+        "echo ${X}'a'; rm -rf build",
+    ):
+        assert shell_threat(command, cwd=workdir, boundary=boundary) == ShellThreat(), command
+    assert shell_tokens("echo $'a' $\"b\"") == ["echo", "a", "b"]
+    assert shell_tokens("echo \"it's $'x'\"") == ["echo", "it's $'x'"]
+
+
 @pytest.mark.parametrize("program", sorted(INTERPRETER_PROGRAMS))
 def test_interpreter_programs_are_not_rememberable(program: str) -> None:
     command = f"{program} --version"
