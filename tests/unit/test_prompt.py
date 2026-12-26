@@ -3,10 +3,16 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from prompt_toolkit import PromptSession
+from prompt_toolkit.application import Application
 from prompt_toolkit.completion import CompleteEvent, Completer, Completion
+from prompt_toolkit.data_structures import Size
 from prompt_toolkit.document import Document
 from prompt_toolkit.input import create_pipe_input
+from prompt_toolkit.layout import Layout
+from prompt_toolkit.layout.screen import Screen
 from prompt_toolkit.output import DummyOutput
+from prompt_toolkit.utils import get_cwidth
 
 from jackagent.config import Config
 from jackagent.core.runner import SessionRuntime
@@ -19,9 +25,11 @@ from jackagent.ui.prompt import (
     SlashCommandCompleter,
     create_prompt_session,
     format_help_text,
-    make_toolbar,
+    make_status,
 )
 from tests.unit.fakes import ScriptedChatModel
+
+COLUMNS = 80
 
 
 @pytest.fixture
@@ -53,6 +61,71 @@ def _prompt(runtime: SessionRuntime, keys: str, history_path: Path) -> str:
         )
         pipe_input.send_text(keys)
         return session.prompt()
+
+
+class _SizedOutput(DummyOutput):
+    def __init__(self, columns: int) -> None:
+        super().__init__()
+        self._columns = columns
+
+    def get_size(self) -> Size:
+        return Size(rows=24, columns=self._columns)
+
+
+def _screen_rows(screen: Screen, columns: int) -> list[str]:
+    return [
+        "".join(screen.data_buffer[y][x].char for x in range(columns)).rstrip()
+        for y in range(screen.height)
+    ]
+
+
+def _record_frames(
+    monkeypatch: pytest.MonkeyPatch, session: PromptSession[str], columns: int
+) -> list[list[str]]:
+    renderer = session.app.renderer
+    render = renderer.render
+    frames: list[list[str]] = []
+
+    def spy(app: Application[str], layout: Layout, **kwargs: bool) -> None:
+        render(app, layout, **kwargs)
+        screen = renderer.last_rendered_screen
+        if screen is not None:
+            frames.append(_screen_rows(screen, columns))
+
+    monkeypatch.setattr(renderer, "render", spy)
+    return frames
+
+
+def _first_frame(
+    monkeypatch: pytest.MonkeyPatch,
+    runtime: SessionRuntime,
+    text: str,
+    columns: int,
+    history_path: Path,
+) -> list[str]:
+    with create_pipe_input() as pipe_input:
+        session = create_prompt_session(
+            runtime,
+            history_path=history_path,
+            input=pipe_input,
+            output=_SizedOutput(columns),
+        )
+        frames = _record_frames(monkeypatch, session, columns)
+        pipe_input.send_text("\r")
+        assert session.prompt(default=text) == text
+    return frames[0]
+
+
+def _boxed(text: str, columns: int) -> str:
+    return f"│{text}{' ' * (columns - 2 - get_cwidth(text))}│"
+
+
+def _top_edge(columns: int) -> str:
+    return "╭" + "─" * (columns - 2) + "╮"
+
+
+def _bottom_edge(columns: int) -> str:
+    return "╰" + "─" * (columns - 2) + "╯"
 
 
 def test_completer_lists_slash_commands_with_metadata() -> None:
@@ -145,13 +218,77 @@ def test_prompt_history_recalls_previous_input(runtime: SessionRuntime, tmp_path
     assert _prompt(runtime, "\x1b[A\r", history_path) == "first question"
 
 
-def test_toolbar_shows_model_mode_approval_session_and_cwd(runtime: SessionRuntime) -> None:
+def test_status_shows_model_mode_approval_session_and_cwd(runtime: SessionRuntime) -> None:
+    status = make_status(runtime)
     runtime.set_mode(Mode.CODE)
-    toolbar = "".join(fragment[1] for fragment in make_toolbar(runtime)())
+    text = "".join(fragment[1] for fragment in status())
     meta = runtime.session.meta
 
-    assert toolbar.startswith(" deepseek-chat │ code │ ask │ ")
-    assert f" │ {meta.id[:8]} │ " in toolbar
-    assert "Alt+Enter 换行" in toolbar
-    assert "模型 " not in toolbar
-    assert "模式 " not in toolbar
+    assert text.startswith(" deepseek-chat │ code │ ask │ ")
+    assert f" │ {meta.id[:8]} │ " in text
+    assert "模型 " not in text
+    assert "模式 " not in text
+
+
+def test_box_draws_status_input_and_hint_rows(
+    runtime: SessionRuntime, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rows = _first_frame(monkeypatch, runtime, "hello", COLUMNS, tmp_path / "history")
+    shown = [row for row in rows if row]
+    top, status, gap, prompt, _, hint, bottom = shown
+
+    assert rows[0] == "" and rows[len(shown) + 1] == ""
+    assert top == _top_edge(COLUMNS)
+    assert bottom == _bottom_edge(COLUMNS)
+    assert status.startswith("│ deepseek-chat │ auto │ ask │ ") and status.endswith("│")
+    assert gap == _boxed("", COLUMNS)
+    assert prompt == _boxed(" ❯ hello", COLUMNS)
+    assert hint.startswith("│  Enter 发送") and hint.endswith("│")
+    assert "Alt+Enter 换行" in hint
+
+
+def test_box_shows_placeholder_when_input_is_empty(
+    runtime: SessionRuntime, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rows = _first_frame(monkeypatch, runtime, "", COLUMNS, tmp_path / "history")
+
+    _, _, _, prompt, *_ = [row for row in rows if row]
+    assert prompt == _boxed(' ❯ 试试 "帮我修一下这个 bug"', COLUMNS)
+
+
+@pytest.mark.parametrize(
+    ("text", "first_line", "second_line"),
+    [
+        ("line1\nline2", " ❯ line1", "   line2"),
+        ("x" * 100, " ❯ " + "x" * 74, "   " + "x" * 26),
+    ],
+)
+def test_box_draws_side_borders_on_every_input_line(
+    runtime: SessionRuntime,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    text: str,
+    first_line: str,
+    second_line: str,
+) -> None:
+    rows = _first_frame(monkeypatch, runtime, text, COLUMNS, tmp_path / "history")
+    *_, first, second, _, _, _ = [row for row in rows if row]
+
+    assert first == _boxed(first_line, COLUMNS)
+    assert second == _boxed(second_line, COLUMNS)
+
+
+def test_box_clips_wide_rows_in_narrow_terminal(
+    runtime: SessionRuntime, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    columns = 44
+    rows = _first_frame(monkeypatch, runtime, "hello", columns, tmp_path / "history")
+    shown = [row for row in rows if row]
+    top, status, _, prompt, _, hint, bottom = shown
+
+    assert all(get_cwidth(row) <= columns for row in shown)
+    assert top == _top_edge(columns)
+    assert bottom == _bottom_edge(columns)
+    assert status.startswith("│ deepseek-chat │ auto │ ask │ ") and status.endswith("│")
+    assert prompt == _boxed(" ❯ hello", columns)
+    assert hint.startswith("│  Enter 发送") and hint.endswith("│")

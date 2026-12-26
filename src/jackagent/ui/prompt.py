@@ -6,13 +6,26 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from prompt_toolkit import PromptSession
-from prompt_toolkit.application.current import get_app
 from prompt_toolkit.completion import CompleteEvent, Completer, Completion
 from prompt_toolkit.document import Document
-from prompt_toolkit.formatted_text import StyleAndTextTuples
+from prompt_toolkit.filters import has_focus
+from prompt_toolkit.formatted_text import AnyFormattedText, StyleAndTextTuples
 from prompt_toolkit.history import FileHistory
 from prompt_toolkit.input import Input
 from prompt_toolkit.key_binding import KeyBindings, KeyPressEvent
+from prompt_toolkit.layout import (
+    CompletionsMenu,
+    ConditionalContainer,
+    Container,
+    D,
+    Dimension,
+    FloatContainer,
+    FormattedTextControl,
+    HSplit,
+    MultiColumnCompletionsMenu,
+    VSplit,
+    Window,
+)
 from prompt_toolkit.output import Output
 from prompt_toolkit.styles import Style
 
@@ -67,28 +80,27 @@ PROMPT_STYLES: dict[Mode, str] = {
     Mode.OFFICE: "class:prompt-office",
 }
 
-TOOLBAR_MODE_STYLES: dict[Mode, str] = {
-    Mode.AUTO: "toolbar-auto",
-    Mode.CODE: "toolbar-code",
-    Mode.OFFICE: "toolbar-office",
+STATUS_MODE_STYLES: dict[Mode, str] = {
+    Mode.AUTO: "status-auto",
+    Mode.CODE: "status-code",
+    Mode.OFFICE: "status-office",
 }
 
 PROMPT_STYLE = Style.from_dict(
     {
-        "prompt-rule": "fg:#4e4e4e",
         "prompt-continuation": "fg:#4e4e4e",
         "prompt-auto": "fg:#5f87ff bold",
         "prompt-code": "fg:#5faf5f bold",
         "prompt-office": "fg:#d7af5f bold",
-        "bottom-toolbar": "bg:#262626",
-        "bottom-toolbar.text": "fg:#d0d0d0",
-        "toolbar-model": "fg:#e4e4e4 bold",
-        "toolbar-value": "fg:#b0b0b0",
-        "toolbar-sep": "fg:#4e4e4e",
-        "toolbar-auto": "fg:#5f87ff",
-        "toolbar-code": "fg:#5faf5f",
-        "toolbar-office": "fg:#d7af5f",
-        "toolbar-hint": "fg:#6c6c6c",
+        "box-border": "fg:#4e4e4e",
+        "box-hint": "fg:#6c6c6c",
+        "placeholder": "fg:#6c6c6c",
+        "status-model": "fg:#e4e4e4 bold",
+        "status-value": "fg:#b0b0b0",
+        "status-sep": "fg:#4e4e4e",
+        "status-auto": "fg:#5f87ff",
+        "status-code": "fg:#5faf5f",
+        "status-office": "fg:#d7af5f",
         "completion-menu.completion": "bg:#1c1c1c fg:#bcbcbc",
         "completion-menu.completion.current": "bg:#5f87ff fg:#ffffff",
         "completion-menu.meta.completion": "bg:#1c1c1c fg:#8a8a8a",
@@ -96,7 +108,8 @@ PROMPT_STYLE = Style.from_dict(
     }
 )
 
-_TOOLBAR_HINT = "Enter 发送 · Alt+Enter 换行 · / 命令 · Ctrl+C 清空 · Ctrl+R 历史"
+HINT = "Enter 发送 · Alt+Enter 换行 · / 命令 · Ctrl+C 清空 · Ctrl+R 历史"
+PLACEHOLDER = '试试 "帮我修一下这个 bug"'
 
 
 def format_help_text() -> str:
@@ -223,36 +236,30 @@ def build_key_bindings() -> KeyBindings:
 
 def make_prompt(runtime: SessionRuntime) -> Callable[[], StyleAndTextTuples]:
     def prompt() -> StyleAndTextTuples:
-        width = max(1, get_app().output.get_size().columns)
-        style = PROMPT_STYLES[runtime.mode]
-        return [
-            ("class:prompt-rule", "─" * width + "\n"),
-            (style, "❯ "),
-        ]
+        return [(PROMPT_STYLES[runtime.mode], " ❯ ")]
 
     return prompt
 
 
-def make_toolbar(runtime: SessionRuntime) -> Callable[[], StyleAndTextTuples]:
-    def toolbar() -> StyleAndTextTuples:
+def make_status(runtime: SessionRuntime) -> Callable[[], StyleAndTextTuples]:
+    def status() -> StyleAndTextTuples:
         meta = runtime.session.meta
         items: tuple[tuple[str, str], ...] = (
-            ("toolbar-model", runtime.model_name),
-            ("toolbar-sep", " │ "),
-            (TOOLBAR_MODE_STYLES[runtime.mode], runtime.mode.value),
-            ("toolbar-sep", " │ "),
-            ("toolbar-value", runtime.approval_policy.value),
-            ("toolbar-sep", " │ "),
-            ("toolbar-value", meta.id[:8]),
-            ("toolbar-sep", " │ "),
-            ("toolbar-value", _format_cwd(meta.cwd)),
+            ("status-model", runtime.model_name),
+            ("status-sep", " │ "),
+            (STATUS_MODE_STYLES[runtime.mode], runtime.mode.value),
+            ("status-sep", " │ "),
+            ("status-value", runtime.approval_policy.value),
+            ("status-sep", " │ "),
+            ("status-value", meta.id[:8]),
+            ("status-sep", " │ "),
+            ("status-value", _format_cwd(meta.cwd)),
         )
-        fragments: StyleAndTextTuples = [("class:toolbar-value", " ")]
+        fragments: StyleAndTextTuples = [("class:status-value", " ")]
         fragments.extend((f"class:{style}", text) for style, text in items)
-        fragments.append(("class:toolbar-hint", f"\n {_TOOLBAR_HINT}"))
         return fragments
 
-    return toolbar
+    return status
 
 
 def create_prompt_session(
@@ -265,20 +272,22 @@ def create_prompt_session(
     path = default_history_path() if history_path is None else history_path
     with contextlib.suppress(OSError):
         path.parent.mkdir(parents=True, exist_ok=True)
-    return PromptSession(
+    session: PromptSession[str] = PromptSession(
         message=make_prompt(runtime),
         history=FileHistory(str(path)),
         completer=SlashCommandCompleter(model_options=runtime.model_options),
         complete_while_typing=True,
         multiline=True,
         prompt_continuation=_continuation,
-        bottom_toolbar=make_toolbar(runtime),
+        placeholder=[("class:placeholder", PLACEHOLDER)],
         key_bindings=build_key_bindings(),
         style=PROMPT_STYLE,
-        reserve_space_for_menu=8,
+        reserve_space_for_menu=0,
         input=input,
         output=output,
     )
+    _add_input_box(session, make_status(runtime), [("class:box-hint", f"  {HINT}")])
+    return session
 
 
 def make_prompt_input(runtime: SessionRuntime) -> InputFn:
@@ -295,6 +304,84 @@ def make_prompt_input(runtime: SessionRuntime) -> InputFn:
 
 def default_history_path() -> Path:
     return Path.home() / GLOBAL_CONFIG_DIR / HISTORY_FILE_NAME
+
+
+_OPTIONAL_ROW = D(min=0, max=1, preferred=1)
+_BORDER_STYLE = "class:box-border"
+
+
+class _ContentHeight(HSplit):
+    def preferred_height(self, width: int, max_available_height: int) -> Dimension:
+        # HSplit 会把终端剩余高度分给可扩展的子项，这里把高度钉在内容行数；
+        # 最小值取 1 而不是行数，否则输入内容超过终端高度时会触发 Window too small。
+        rows = super().preferred_height(width, max_available_height).preferred
+        return D(min=min(rows, 1), max=rows, preferred=rows)
+
+
+def _add_input_box(
+    session: PromptSession[str],
+    status: AnyFormattedText,
+    hint: AnyFormattedText,
+) -> None:
+    layout = session.app.layout
+    holder, *toolbars = layout.container.get_children()
+    if not isinstance(holder, ConditionalContainer):
+        raise TypeError("PromptSession 布局根节点的首项不是 ConditionalContainer")
+    main_input = holder.alternative_content
+    if not isinstance(main_input, FloatContainer):
+        raise TypeError("PromptSession 的主输入区不是 FloatContainer")
+    # 光标锚定的浮动菜单只能在所属 FloatContainer 的绘制区域内展开，输入区高度被钉住后它会消失。
+    main_input.floats = [
+        entry
+        for entry in main_input.floats
+        if not isinstance(entry.content, (CompletionsMenu, MultiColumnCompletionsMenu))
+    ]
+    menu = _ContentHeight(
+        [
+            CompletionsMenu(
+                max_height=16,
+                scroll_offset=1,
+                extra_filter=has_focus(session.default_buffer),
+            )
+        ]
+    )
+    body = HSplit(
+        [
+            _note_row(status),
+            _spacer(),
+            _ContentHeight([main_input]),
+            _spacer(),
+            _note_row(hint),
+        ]
+    )
+    layout.container = HSplit([_spacer(), menu, _box(body), _spacer(), *toolbars])
+
+
+def _spacer() -> Window:
+    return Window(height=_OPTIONAL_ROW)
+
+
+def _note_row(text: AnyFormattedText) -> Window:
+    return Window(FormattedTextControl(text), height=_OPTIONAL_ROW, wrap_lines=False)
+
+
+def _edge(left: str, right: str) -> VSplit:
+    return VSplit(
+        [
+            Window(width=1, height=1, char=left, style=_BORDER_STYLE),
+            Window(height=1, char="─", style=_BORDER_STYLE),
+            Window(width=1, height=1, char=right, style=_BORDER_STYLE),
+        ]
+    )
+
+
+def _side() -> Window:
+    return Window(width=1, char="│", style=_BORDER_STYLE)
+
+
+def _box(body: Container) -> HSplit:
+    middle = VSplit([_side(), body, Window(width=1), _side()])
+    return HSplit([_edge("╭", "╮"), middle, _edge("╰", "╯")])
 
 
 def _continuation(prompt_width: int, line_number: int, wrap_count: int) -> StyleAndTextTuples:
