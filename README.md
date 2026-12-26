@@ -164,10 +164,12 @@ jackagent "读一下 contract.docx，提取关键条款做成 Excel 表"
 | `write` | `office_create` | 仅这一个输出文件 |
 | `write` | `office_edit` | 仅这一份文档，`merge` 时含模板与输出文件 |
 | `network` | `web_fetch` | 仅这一个域名 |
-| `network` | `web_search`、其他 `write` / `network` 工具 | 仅这一个工具 |
-| `exec` | `run_shell` | 仅这一条命令：完整命令字符串完全一致才免审，差一个字符也会重新询问 |
+| `network` | `web_search` | 仅这一个工具 |
+| `exec` | `run_shell` | 仅这一条命令：解析后的 cwd 与完整命令字符串都完全一致才免审，差一个字符或换个目录都会重新询问 |
 
-`run_shell` 只有单条简单命令可以记住：含管道、`;`、`&&`、`||`、命令替换、重定向或换行的命令，以及首 token（剥掉 `VAR=value`、`env`、`command` / `builtin` / `exec` / `nohup` / `time` 等前缀之后）是下列程序之一的命令，都没有「记住」选项，`pytest -q`、`uv run pytest`、`npm test` 都属于这一类；审批提示会写明「记住这条命令（完全一致才免审）」。这些程序的实际行为由参数、脚本文件或子命令决定，「完全一致」约束不住，所以每次都要审批。
+没有目标路径的 `write` 工具（如 `hindsight_retain`）不能记住：按工具名记住等于放行之后所有内容，每次都要审批。
+
+`run_shell` 只有单条简单命令可以记住：含管道、`;`、`&&`、`||`、重定向或换行的命令，命令里出现 `$` 或反引号的命令，程序名带路径分隔符的命令（如 `./run.sh`），包装前缀带有下列选项表之外选项的命令（如 `time -f %e python x.py`），以及首 token（剥掉 `VAR=value`、`env`、`command` / `builtin` / `exec` / `nohup` / `time` 等前缀之后）是下列程序之一的命令，都没有「记住」选项，`pytest -q`、`uv run pytest`、`npm test` 都属于这一类；审批提示会写明「记住这条命令（命令与 cwd 完全一致才免审）」并显示 cwd。这些程序的实际行为由参数、脚本文件、所在目录或子命令决定，「完全一致」约束不住，所以每次都要审批。
 
 **没有「记住」选项的程序**（完整清单，不区分大小写）：`.`、`awk`、`bash`、`bazel`、`bun`、`cargo`、`cmake`、`conda`、`csh`、`dash`、`deno`、`docker`、`env`、`eval`、`exec`、`expect`、`find`、`fish`、`gawk`、`go`、`gradle`、`hatch`、`ipython`、`java`、`julia`、`just`、`ksh`、`kubectl`、`lua`、`make`、`mamba`、`mvn`、`ninja`、`nix`、`node`、`npm`、`npx`、`nsenter`、`osascript`、`pdm`、`perl`、`php`、`pip`、`pip3`、`pipx`、`pnpm`、`podman`、`poetry`、`powershell`、`pwsh`、`pypy3`、`pytest`、`python`、`R`、`rake`、`rscript`、`ruby`、`sbt`、`sed`、`sh`、`source`、`ssh`、`swift`、`tclsh`、`tcsh`、`uv`、`xargs`、`yarn`、`zsh`。
 

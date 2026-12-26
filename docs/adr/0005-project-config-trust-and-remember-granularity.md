@@ -15,10 +15,12 @@
 
 - 信任记录按解析后的配置路径 + 文件内容 SHA-256 存储，状态有「未信任 / 已信任 / 已变化 / 仅本次」四种；默认未信任，`load_config` 跳过项目层并在 stderr 提示。
 - 确认发生在 CLI 层（`cli.py`），位于 `load_config` 之后、`SessionRuntime` 构造之前，因此早于任何模型调用与 MCP 子进程启动；`config.load_config` 只接收已经决定好的 `ProjectTrust`，自身永不交互、永不写信任记录。
+- 信任只对「确认时读到的那一份内容」有效：`ProjectTrust` 带着算过哈希的原始字节，`load_config` 与「信任并记住」写入的哈希都从这同一份字节来，不再第二次读文件，确认与加载之间文件被替换也不会加载或记住没确认过的内容。`ProjectTrust.path` 与当前目录对应的项目配置对不上时（换目录后传入了别的项目的信任）按未信任处理：不加载，并在 stderr 告警。
 - 非交互模式（stdin 不是终端或 `--output-format json`）不弹出确认，直接忽略项目配置；`--trust-project-config` 仅本次信任，不写记录。
 - 项目级配置只能收紧 `agent.approval`（`readonly` > `ask` > `auto`），放宽时报 `ConfigError`；命令行参数优先级最高，仍可放宽。
-- 审批提示多一行「记住：仅此文件 / 仅此域名 / …」，键格式为 `风险:工具:范围`；`RememberedApprovals` 需要 `WorkspaceBoundary` 才能解析路径范围。
+- 审批提示多一行「记住：仅此文件 / 仅此域名 / …」，键格式为 `风险:工具:范围`；`RememberedApprovals` 需要 `WorkspaceBoundary` 才能解析路径范围。没有目标路径的 WRITE 工具（如 `hindsight_retain`）不可记住：按工具名记住等于放行之后所有内容。只有 NETWORK 风险且没有目标路径的工具（`web_search`）仍按工具名记住。
 - 依赖项目配置的现有测试需要显式信任（写入信任记录或使用 `project_trust` 参数），`find_project_config` 不再把全局配置路径当作项目配置返回。
+- 信任库读写没有加锁：每次写入都是「读整个文件 → 改一条 → 原子替换」，只保证单个进程写出的文件是完整的。两个 `jackagent config trust` 并发时，后写的进程看不到先写的进程新加的条目，会把它覆盖掉；丢了的条目重新执行一次 `config trust` 即可恢复。这次不加锁。
 
 ## run_shell 加固（阶段二）
 
@@ -50,7 +52,7 @@
 - **`run_shell` 一律不可记住**：最安全，但 `ask` 策略下反复执行同一条命令会被持续打断。
 - **按完整命令字符串记住（完全一致才免审）**：与用户在审批提示里看到的内容一一对应，记住了什么就免审什么；代价是参数略有不同就要重新审批。采用。
 
-决定：只有单条简单命令可记住。含管道、`;`、`&&`、`||`、命令替换、重定向或换行的命令，以及首 token（剥掉 `VAR=value`、`env`、`command` / `builtin` / `exec` / `nohup` / `time` 等前缀之后）是解释器或包管理器（`sh`、`python` / `python3`、`node`、`uv`、`npx`、`make` 等）的命令没有「记住」选项——它们的实际行为由参数、脚本文件或子命令决定，「完全一致」约束不住。记住键 `风险:工具:范围` 的范围就是完整命令字符串，审批提示写明「记住这条命令（完全一致才免审）」；工作区之外删除 / 覆盖的调用不可记住。
+决定：只有单条简单命令可记住。含管道、`;`、`&&`、`||`、重定向或换行的命令，命令里出现 `$` 或反引号的命令（变量与命令替换展开后是什么，静态看不出来），以及首 token（剥掉 `VAR=value`、`env`、`command` / `builtin` / `exec` / `nohup` / `time` 等前缀之后）是解释器或包管理器（`sh`、`python` / `python3`、`node`、`uv`、`npx`、`make` 等）、程序名带路径分隔符（`./run.sh`，实际执行哪个文件取决于目录）的命令没有「记住」选项——它们的实际行为由参数、脚本文件或子命令决定，「完全一致」约束不住。包装前缀只按一张有限的选项表剥离（`env` 的 `-u` / `-C` / `-S` / `-P` / `--unset` / `--chdir` / `--split-string`，`time` 的 `-f` / `-o` 等），出现表外的选项说明前缀剥不干净、看不出真正执行的程序，同样不可记住。记住键 `风险:工具:范围` 的范围是「经 `WorkspaceBoundary` 解析后的 cwd + 换行 + 完整命令字符串」：同一条命令换个目录执行，删掉的可能是另一个文件；cwd 越界解析不了时不可记住。审批提示写明「记住这条命令（命令与 cwd 完全一致才免审）」并同时显示 cwd；工作区之外删除 / 覆盖的调用不可记住。
 
 不可记住的程序清单（`security/shell.py` 的 `INTERPRETER_PROGRAMS`，完整列表以 README 为准，测试校验两者一致）按「能否借参数、脚本文件或子命令执行任意代码」划定，除 shell 与语言解释器外还包括：`awk` / `sed` / `find`（`system()`、`e` / `w`、`-exec` / `-delete`）、`ssh`（远端执行）、`docker` / `podman` / `kubectl` / `nsenter`（进入容器或宿主执行）、`poetry` / `pdm` / `hatch` / `pipx` / `conda` / `mamba` / `nix` / `just` / `bazel` / `gradle` / `mvn` / `sbt` / `rake`（`run` / `exec` 子命令，或运行仓库里的构建脚本）。程序名按小写后的 basename 匹配，`R`、`/usr/local/bin/docker` 同样命中。
 
