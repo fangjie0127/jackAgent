@@ -1053,6 +1053,22 @@ def test_tee_file_arguments_are_write_targets(
     assert _targets(workdir, boundary, "echo hi | tee /dev/null") == ()
 
 
+# 第 20 条：/dev/null 这些 sink 只对重定向目标成立。
+
+
+def test_sink_targets_are_not_exempt_as_delete_operands(
+    workdir: Path, boundary: WorkspaceBoundary
+) -> None:
+    sink = (Path("/dev/null").resolve(),)
+
+    assert _targets(workdir, boundary, "cd ~ && rm -rf /dev/null") == sink
+    assert _targets(workdir, boundary, "mv x /dev/null") == sink
+    assert _targets(workdir, boundary, "rmdir /dev/null") == sink
+    # 重定向到 sink 仍然只是丢弃输出；tee /dev/null 与它等价，照旧不拦。
+    assert shell_threat("rm -rf x > /dev/null", cwd=workdir, boundary=boundary) == ShellThreat()
+    assert shell_threat("echo hi | tee /dev/null", cwd=workdir, boundary=boundary) == ShellThreat()
+
+
 @pytest.mark.parametrize("program", sorted(INTERPRETER_PROGRAMS))
 def test_interpreter_programs_are_not_rememberable(program: str) -> None:
     command = f"{program} --version"

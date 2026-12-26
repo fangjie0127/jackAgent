@@ -1000,8 +1000,9 @@ def _write_targets(words: Sequence[str]) -> list[str]:
                 targets.extend(_inline_move_targets(name, token))
             index += 1
         else:
-            # tee /dev/null 与重定向到 /dev/null 一样只是丢弃输出。
-            if takes_paths and token not in SINK_REDIRECT_TARGETS:
+            # tee /dev/null 与重定向到 /dev/null 一样只是丢弃输出；
+            # rm / mv / rmdir 的操作数不是 sink，照常算目标。
+            if takes_paths and (deletes or token not in SINK_REDIRECT_TARGETS):
                 targets.append(token)
             index += 1
     return targets
