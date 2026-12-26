@@ -22,8 +22,10 @@ from jackagent.config import (
     CONFIG_FILE_NAME,
     DEFAULT_CONFIG_TOML,
     PROJECT_CONFIG_DIR,
+    PROJECT_CONFIG_TOML,
     Config,
     ConfigError,
+    GlobalOnlyConfigKeyError,
     global_config_path,
     inspect_project_trust,
     load_config,
@@ -105,6 +107,9 @@ def _handle_errors(func: Callable[P, T]) -> Callable[P, T]:
     def wrapper(*args: P.args, **kwargs: P.kwargs) -> T:
         try:
             return func(*args, **kwargs)
+        except GlobalOnlyConfigKeyError as exc:
+            typer.echo(f"项目配置包含不允许的键：{exc}", err=True)
+            raise typer.Exit(int(ExitCode.USAGE)) from None
         except ConfigError as exc:
             typer.echo(f"配置错误：{exc}", err=True)
             raise typer.Exit(int(ExitCode.USAGE)) from None
@@ -606,7 +611,8 @@ def config_init(
     if target.exists():
         raise ConfigError(f"{target} 已存在，拒绝覆盖。")
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(DEFAULT_CONFIG_TOML, encoding="utf-8")
+    template = PROJECT_CONFIG_TOML if project else DEFAULT_CONFIG_TOML
+    target.write_text(template, encoding="utf-8")
     typer.echo(f"已生成配置文件：{target}")
 
 

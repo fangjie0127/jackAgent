@@ -238,12 +238,17 @@ def test_config_init_creates_global_file(workdir: Path) -> None:
     assert load_config() == Config()
 
 
-def test_config_init_project_creates_file(workdir: Path) -> None:
+def test_config_init_project_creates_file_that_can_be_trusted(workdir: Path) -> None:
     result = runner.invoke(app, ["config", "init", "--project"])
     target = workdir / ".jackagent" / "config.toml"
     assert result.exit_code == 0
     assert target.is_file()
     assert str(target) in result.stdout
+    assert "shell_env_passthrough" not in target.read_text(encoding="utf-8")
+    assert load_config() == Config()
+
+    trusted = runner.invoke(app, ["config", "trust"])
+    assert trusted.exit_code == 0, trusted.output
     assert load_config() == Config()
 
 

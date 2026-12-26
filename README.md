@@ -191,9 +191,9 @@ jackagent "读一下 contract.docx，提取关键条款做成 Excel 表"
 - 信任记录保存在 `~/.jackagent/trusted_projects.json`，按配置文件内容的摘要匹配；配置被改动后视为「已变化」，需要重新确认。
 - 非交互模式（stdin 不是终端，或使用 `--output-format json`）不弹出确认，直接忽略项目配置，并在 stderr 给出提示。`--trust-project-config` 只在本次运行信任项目配置，不写入信任记录。
 - `jackagent config trust` / `jackagent config untrust` 管理信任记录；`jackagent config path` 显示信任状态（已信任 / 未信任 / 已变化 / 仅本次）。
-- 项目级配置只能收紧审批策略（`readonly` > `ask` > `auto`），放宽会报配置错误；需要放宽请使用命令行参数 `--approval`。项目级配置也不能设置 `tools.shell_env_passthrough`，该项只能写在全局配置里。
+- 项目级配置只能收紧审批策略（`readonly` > `ask` > `auto`），放宽会报配置错误；需要放宽请使用命令行参数 `--approval`。项目级配置也不能设置 `tools.shell_env_passthrough`（空列表也不行）：该项决定哪些凭据环境变量会传给 `run_shell` 与 `officecli` 子进程，只能由本机使用者写在全局配置里，不能由仓库作者决定。出现时，加载项目配置、交互式信任确认与 `jackagent config trust` 都会以「项目配置包含不允许的键」开头的错误说明原因并退出（退出码 2），不加载项目配置，也不写入信任记录。
 
-`jackagent config init` 生成的配置文件包含所有配置项与注释。常用片段：
+`jackagent config init` 生成的全局配置文件包含所有配置项与注释；`--project` 生成的项目级模板内容相同，只是不含只能写在全局配置里的 `tools.shell_env_passthrough`。常用片段：
 
 ```toml
 [model]

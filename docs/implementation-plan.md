@@ -294,7 +294,7 @@ jackAgent/
 
 **合并语义**：标量字段按优先级覆盖；列表字段（`tools.enabled`、`workspace_extra_dirs`）由高优先级**整体覆盖**低优先级，不合并。
 
-**项目级配置的信任**：项目级 `.jackagent/config.toml` 跟随仓库分发，默认不加载。首次使用时在交互式会话启动阶段（调用模型、启动 MCP server 之前）展示路径与相对「全局配置 + 默认值」的脱敏差异（高风险键在前），由用户选择不信任（默认）/ 信任仅本次 / 信任并记住；信任记录写入 `~/.jackagent/trusted_projects.json`（按文件内容摘要匹配，改动后需重新确认）。非交互模式直接忽略并提示，`--trust-project-config` 仅本次信任。项目级配置只能收紧 `agent.approval`（`readonly` > `ask` > `auto`），放宽时报 `ConfigError`，放宽只能用命令行参数。项目级配置不能设置 `tools.shell_env_passthrough`（该项决定哪些凭据环境变量传给 `run_shell` 与 `officecli` 子进程，只能写在全局配置）。详见 `docs/adr/0005-project-config-trust-and-remember-granularity.md`。
+**项目级配置的信任**：项目级 `.jackagent/config.toml` 跟随仓库分发，默认不加载。首次使用时在交互式会话启动阶段（调用模型、启动 MCP server 之前）展示路径与相对「全局配置 + 默认值」的脱敏差异（高风险键在前），由用户选择不信任（默认）/ 信任仅本次 / 信任并记住；信任记录写入 `~/.jackagent/trusted_projects.json`（按文件内容摘要匹配，改动后需重新确认）。非交互模式直接忽略并提示，`--trust-project-config` 仅本次信任。项目级配置只能收紧 `agent.approval`（`readonly` > `ask` > `auto`），放宽时报 `ConfigError`，放宽只能用命令行参数。项目级配置不能设置 `tools.shell_env_passthrough`（该项决定哪些凭据环境变量传给 `run_shell` 与 `officecli` 子进程，只能写在全局配置；出现时以「项目配置包含不允许的键」开头报错并说明原因）。详见 `docs/adr/0005-project-config-trust-and-remember-granularity.md`。
 
 ```toml
 [model]
@@ -352,7 +352,7 @@ trace_dir = "~/.jackagent/traces"      # local provider 输出目录
 - 所选 provider 的 `api_key_env` 未设置时，启动即报错并提示 `export <ENV>=...`，不进入 REPL。
 - 只从环境变量读取 key；`jackagent config show` 输出时脱敏；日志与 trace 中统一脱敏。
 - 名称含 `KEY` / `SECRET` / `TOKEN` / `PASSWORD` 的环境变量（不区分大小写）不传给 `run_shell` 启动的 shell、`officecli` 与 MCP `stdio` server（`security/env.py`，见 5.4「子进程环境变量」）；放行名单为全局配置 `[tools] shell_env_passthrough`，作用于 `run_shell` 与 `officecli`，MCP `stdio` server 需要的变量写在 server 自己的 `env` 里。
-- `jackagent config init` 默认生成全局 `~/.jackagent/config.toml`（带注释的默认配置）；`--project` 生成当前目录 `.jackagent/config.toml`。
+- `jackagent config init` 默认生成全局 `~/.jackagent/config.toml`（带注释的默认配置）；`--project` 生成当前目录 `.jackagent/config.toml`，不含只能写在全局配置的 `tools.shell_env_passthrough`。
 - 不启用 LangSmith 上报：不设置 `LANGCHAIN_TRACING_V2` / `LANGSMITH_API_KEY`；需要 tracing 时用本地 JSONL 或 Langfuse（M4）。
 
 **Hindsight 服务配置**：
@@ -742,7 +742,7 @@ jackagent doctor                   # 环境自检
 
 | 层级 | 范围 | 方式 |
 | --- | --- | --- |
-| 单元测试 | 配置合并（列表整体覆盖）、项目级配置信任（未信任跳过、信任后加载、改动后重新确认、仅本次不写记录、审批只能收紧、`shell_env_passthrough` 只能来自全局配置、信任记录读写边界、向上查找不命中全局配置）、Workspace 路径边界（含符号链接）、命令风险规则、工作区之外的删除 / 覆盖目标解析（工作区内不拦、工作区外的 `rm` / `mv` / `rmdir` / `>` / `>>`、相对路径与 `~`、无法解析不拦、`cd` / `$()` / `eval` 不判）、子进程环境变量过滤（默认规则、大小写、放行名单、放行名单作用于 `run_shell` 与 `officecli`、保留 `PATH` / `HOME`、MCP 与 git 摘要不使用放行名单、MCP 显式 `env` 仍传入）、记住粒度（路径 / 域名 / 工具 / 完整命令字符串，不可记住的调用：清单内程序与复合命令、`task`，README 程序清单与代码一致）、REPL 启动状态行、脱敏、工具参数校验、会话读写、截断器、Memory Bank 派生、记忆注入格式与不可信标记、trace 事件结构、导出前脱敏 | pytest，纯函数优先 |
+| 单元测试 | 配置合并（列表整体覆盖）、项目级配置信任（未信任跳过、信任后加载、改动后重新确认、仅本次不写记录、审批只能收紧、`shell_env_passthrough` 只能来自全局配置（三处入口都说明原因、项目级模板不含该键）、信任记录读写边界、向上查找不命中全局配置）、Workspace 路径边界（含符号链接）、命令风险规则、工作区之外的删除 / 覆盖目标解析（工作区内不拦、工作区外的 `rm` / `mv` / `rmdir` / `>` / `>>`、相对路径与 `~`、无法解析不拦、`cd` / `$()` / `eval` 不判）、子进程环境变量过滤（默认规则、大小写、放行名单、放行名单作用于 `run_shell` 与 `officecli`、保留 `PATH` / `HOME`、MCP 与 git 摘要不使用放行名单、MCP 显式 `env` 仍传入）、记住粒度（路径 / 域名 / 工具 / 完整命令字符串，不可记住的调用：清单内程序与复合命令、`task`，README 程序清单与代码一致）、REPL 启动状态行、脱敏、工具参数校验、会话读写、截断器、Memory Bank 派生、记忆注入格式与不可信标记、trace 事件结构、导出前脱敏 | pytest，纯函数优先 |
 | 工具测试 | shell / office 封装（含 `run_shell` 与 `officecli` 子进程环境变量过滤、`shell_env_passthrough` 从配置传到 officecli、auto 策略下的工作区外路径拦截）；fs 内置工具经 backend 的边界行为；memory 工具风险与审批 | 临时目录 + 真实 `officecli`（缺失则 skip）；mock subprocess 覆盖错误分支；无浏览器/无视觉的降级路径；mock Hindsight client |
 | 集成测试 | agent loop、审批中断/恢复、拒绝后继续、非 TTY fail-closed（`ask` 提示改用 `readonly` / `auto`；`auto` 遇到工作区之外的路径报错并列出路径）、上下文压缩、事件 JSONL 契约、Hindsight 不可达降级、`--no-memory`、retain 前脱敏、trace 写入与 `capture_tool_io` 开关、Langfuse 上报失败降级 | 用假 LangChain chat model（按脚本返回固定 tool call）驱动 `create_deep_agent` / `runner.py`；真实 Hindsight/Langfuse 集成测试环境变量开启 |
 | 端到端（可选） | 真实模型跑 coding / office / 记忆跨会话 / Langfuse trace 各 1 个场景 | 环境变量开启，标记 `@pytest.mark.e2e`，不进默认 CI |
@@ -802,7 +802,7 @@ jackagent doctor                   # 环境自检
 | 上下文压缩 | `context_window`（默认 128k）的 70% 触发；复用 deepagents 摘要/offload 机制；保留 6 个 Turn；`/compact` 手动触发 |
 | 事件契约 | `--output-format json` 输出 JSONL 到 stdout；人类提示与审批走 stderr |
 | 截断 | 头 60% + 尾 40%；完整输出落 `~/.jackagent/tmp/<session>/outputs/<call_id>.txt` |
-| 配置 | 列表字段整体覆盖不合并；`config init` 默认全局，`--project` 写项目级；项目级默认不加载，确认信任后生效，改动后重新确认，只能收紧审批策略，不能设置 `tools.shell_env_passthrough` |
+| 配置 | 列表字段整体覆盖不合并；`config init` 默认全局，`--project` 写项目级；项目级默认不加载，确认信任后生效，改动后重新确认，只能收紧审批策略，不能设置 `tools.shell_env_passthrough`（出现时以「项目配置包含不允许的键」报错并说明原因） |
 | REPL 命令 | `/clear` 结束当前 Session 并开新 Session；`/compact` 只压缩；`/model` 仅当前会话生效 |
 | doctor / 退出码 | 检查模型、Hindsight、Langfuse（按配置）、`officecli`、`git`、headless 浏览器（不再检查 `rg`）；退出码 0/1/2/130 |
 | 版本控制与 CI | M0 建 git 仓库与 GitHub Actions（ruff/mypy/pytest）；不发布 PyPI |

@@ -31,6 +31,12 @@ from tests.unit.fakes import ScriptedChatModel
 runner = CliRunner()
 PROJECT_MODEL_CONFIG = '[model]\nname = "project-model"\n'
 MEMORY_OFF_CONFIG = "[memory]\nenabled = false\n"
+PASSTHROUGH_PROJECT_CONFIG = '[tools]\nshell_env_passthrough = ["PROJECT_SECRET"]\n'
+GLOBAL_ONLY_EXPLANATION = (
+    "只能写在全局配置",
+    "不能由仓库作者决定",
+    "需要放行时写到全局配置",
+)
 
 
 class _StubMemoryService:
@@ -111,6 +117,14 @@ class _FakeStdin:
 
 def _interactive(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(cli_module, "_is_interactive", lambda _output_format: True)
+
+
+def _assert_global_only_explanation(result: Any, project: Path) -> None:
+    assert result.exit_code == 2
+    assert f"项目配置包含不允许的键：{project} 的 tools.shell_env_passthrough" in result.stderr
+    for phrase in GLOBAL_ONLY_EXPLANATION:
+        assert phrase in result.stderr
+    assert "配置错误：" not in result.stderr
 
 
 def test_interactive_remember_applies_project_config_and_writes_store(
@@ -205,6 +219,35 @@ def test_interactive_project_config_loosening_approval_is_rejected(
     assert not trust_store_path().exists()
 
 
+def test_interactive_project_shell_env_passthrough_explains_global_only(
+    monkeypatch: pytest.MonkeyPatch, workdir: Path
+) -> None:
+    project = _project_config(workdir, PASSTHROUGH_PROJECT_CONFIG)
+    _interactive(monkeypatch)
+
+    result, _recorded = _run_one_shot(monkeypatch, input="3\n")
+
+    _assert_global_only_explanation(result, project)
+    assert "[项目配置]" not in result.stderr
+    assert not trust_store_path().exists()
+
+
+def test_interactive_changed_project_config_with_shell_env_passthrough_explains_global_only(
+    monkeypatch: pytest.MonkeyPatch, workdir: Path
+) -> None:
+    project = _project_config(workdir, PROJECT_MODEL_CONFIG)
+    remember_project_trust(project)
+    _project_config(workdir, PROJECT_MODEL_CONFIG + PASSTHROUGH_PROJECT_CONFIG)
+    _interactive(monkeypatch)
+
+    result, _recorded = _run_one_shot(monkeypatch, input="3\n")
+
+    _assert_global_only_explanation(result, project)
+    assert "[项目配置]" not in result.stderr
+    trust = inspect_project_trust()
+    assert trust is not None and trust.status is TrustStatus.CHANGED
+
+
 def test_non_interactive_skips_untrusted_project_config_with_hint(
     monkeypatch: pytest.MonkeyPatch, workdir: Path
 ) -> None:
@@ -275,6 +318,17 @@ def test_trust_project_config_flag_does_not_bypass_approval_rule(
     assert "项目配置不能放宽审批策略" in result.stderr
 
 
+def test_trust_project_config_flag_rejects_shell_env_passthrough_with_explanation(
+    monkeypatch: pytest.MonkeyPatch, workdir: Path
+) -> None:
+    project = _project_config(workdir, PASSTHROUGH_PROJECT_CONFIG)
+
+    result, _recorded = _run_one_shot(monkeypatch, "--trust-project-config")
+
+    _assert_global_only_explanation(result, project)
+    assert not trust_store_path().exists()
+
+
 def test_config_trust_records_project_and_untrust_removes_it(workdir: Path) -> None:
     project = _project_config(workdir, PROJECT_MODEL_CONFIG)
 
@@ -302,6 +356,16 @@ def test_config_trust_rejects_invalid_or_loosening_project_config(workdir: Path)
 
     assert result.exit_code == 2
     assert "项目配置不能放宽审批策略" in result.stderr
+    assert not trust_store_path().exists()
+
+
+def test_config_trust_rejects_shell_env_passthrough_with_explanation(workdir: Path) -> None:
+    project = _project_config(workdir, PASSTHROUGH_PROJECT_CONFIG)
+
+    result = runner.invoke(app, ["config", "trust"])
+
+    _assert_global_only_explanation(result, project)
+    assert result.stdout == ""
     assert not trust_store_path().exists()
 
 

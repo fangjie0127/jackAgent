@@ -8,8 +8,11 @@ from typing import Any
 import pytest
 
 from jackagent.config import (
+    DEFAULT_CONFIG_TOML,
+    PROJECT_CONFIG_TOML,
     Config,
     ConfigError,
+    GlobalOnlyConfigKeyError,
     find_project_config,
     global_config_path,
     inspect_project_trust,
@@ -140,21 +143,43 @@ def test_project_config_can_tighten_approval(
     assert config.agent.approval == expected
 
 
+@pytest.mark.parametrize(
+    "project_tools",
+    [
+        '[tools]\nshell_env_passthrough = ["PROJECT_SECRET"]\n',
+        "[tools]\nshell_env_passthrough = []\n",
+    ],
+)
 def test_shell_env_passthrough_is_empty_by_default_and_comes_from_global_config_only(
-    workdir: Path,
+    workdir: Path, project_tools: str
 ) -> None:
     assert Config().tools.shell_env_passthrough == []
     _write(global_config_path(), '[tools]\nshell_env_passthrough = ["CUSTOM_API_KEY"]\n')
-    _project_config(workdir, '[tools]\nshell_env_passthrough = ["PROJECT_SECRET"]\n')
+    project = _project_config(workdir, project_tools)
 
-    with pytest.raises(ConfigError, match=r"项目配置不能设置 tools\.shell_env_passthrough"):
+    with pytest.raises(GlobalOnlyConfigKeyError, match="只能写在全局配置") as excinfo:
         load_config(project_trust=inspect_project_trust(trust_this_run=True))
+
+    message = str(excinfo.value)
+    assert message.startswith(f"{project} 的 tools.shell_env_passthrough")
+    assert "传给 run_shell 与 officecli 子进程" in message
+    assert "不能由仓库作者决定" in message
+    assert "写到全局配置" in message
 
     _project_config(workdir, '[model]\nname = "project-model"\n')
     config = load_config(project_trust=inspect_project_trust(trust_this_run=True))
 
     assert config.tools.shell_env_passthrough == ["CUSTOM_API_KEY"]
     assert config.model.name == "project-model"
+
+
+def test_project_template_omits_global_only_key_and_loads_when_trusted(workdir: Path) -> None:
+    _project_config(workdir, PROJECT_CONFIG_TOML)
+
+    assert "shell_env_passthrough" not in PROJECT_CONFIG_TOML
+    assert "shell_env_passthrough = []" in DEFAULT_CONFIG_TOML
+    assert load_config(project_trust=inspect_project_trust(trust_this_run=True)) == Config()
+    assert project_config_changes() == []
 
 
 def test_cli_approval_flag_overrides_tightened_project_approval(workdir: Path) -> None:

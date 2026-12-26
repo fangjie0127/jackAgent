@@ -54,6 +54,11 @@ class MissingApiKeyError(ConfigError):
         super().__init__(f"未设置模型 API Key 环境变量 {env_var}，请先执行：export {env_var}=...")
 
 
+class GlobalOnlyConfigKeyError(ConfigError):
+    # Why: 单独成类，CLI 才能用区别于「配置错误」的措辞说明这是信任边界而不是笔误。
+    pass
+
+
 class ModelConfig(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
 
@@ -181,7 +186,15 @@ class Config(BaseModel):
     mcp: McpConfig = Field(default_factory=McpConfig)
 
 
-DEFAULT_CONFIG_TOML = """\
+_SHELL_ENV_PASSTHROUGH_BLOCK = """\
+# run_shell 启动的 shell 与 officecli 子进程不会继承名称含 KEY / SECRET / TOKEN / PASSWORD 的
+# 环境变量，需要放行的变量名列在 shell_env_passthrough；MCP stdio server 不使用这份名单，
+# 需要的变量写在 server 自己的 env 里；项目级配置不能设置此项
+shell_env_passthrough = []
+"""
+
+DEFAULT_CONFIG_TOML = (
+    """\
 # jackAgent 配置文件
 # 优先级：命令行参数 > 项目级 .jackagent/config.toml > 全局 ~/.jackagent/config.toml > 内置默认值
 # 列表字段（tools.enabled、agent.workspace_extra_dirs）由高优先级整体覆盖，不合并
@@ -207,10 +220,9 @@ workspace_extra_dirs = []              # 允许访问的工作区外目录
 enabled = ["fs", "shell", "office", "todo", "ask_user", "image", "memory", "mcp", "subagent", "web"]
 shell_timeout_s = 120
 shell_max_output_chars = 30000
-# run_shell 启动的 shell 与 officecli 子进程不会继承名称含 KEY / SECRET / TOKEN / PASSWORD 的
-# 环境变量，需要放行的变量名列在 shell_env_passthrough；MCP stdio server 不使用这份名单，
-# 需要的变量写在 server 自己的 env 里；项目级配置不能设置此项
-shell_env_passthrough = []
+"""
+    + _SHELL_ENV_PASSTHROUGH_BLOCK
+    + """\
 grep_max_matches = 200
 office_view_max_rows = 500
 
@@ -277,6 +289,9 @@ output_cost_per_1m_tokens = 0.0        # 输出 token 单价（每百万 token�
 # [mcp.servers.echo.env]
 # MY_VAR = "${MY_VAR}"
 """
+)
+
+PROJECT_CONFIG_TOML = DEFAULT_CONFIG_TOML.replace(_SHELL_ENV_PASSTHROUGH_BLOCK, "")
 
 
 def global_config_path() -> Path:
@@ -405,10 +420,12 @@ def _check_project_approval(
 def _check_project_env_passthrough(project_layer: Mapping[str, Any], source: str) -> None:
     if _nested_value(project_layer, "tools", "shell_env_passthrough") is None:
         return
-    raise ConfigError(
-        f"{source}: 项目配置不能设置 tools.shell_env_passthrough"
-        "（会让名称含 KEY / SECRET / TOKEN / PASSWORD 的环境变量传给 shell 与 MCP 子进程），"
-        "如需放行请配置在全局 ~/.jackagent/config.toml"
+    raise GlobalOnlyConfigKeyError(
+        f"{source} 的 tools.shell_env_passthrough 只能写在全局配置 ~/.jackagent/config.toml，"
+        "不能出现在项目配置里（写成 [] 也不行）。"
+        "它决定哪些凭据环境变量会传给 run_shell 与 officecli 子进程；"
+        "项目配置跟随仓库分发，哪些凭据可以进入子进程必须由本机使用者决定，不能由仓库作者决定。"
+        "请删除项目配置里的这一行，需要放行时写到全局配置。"
     )
 
 
