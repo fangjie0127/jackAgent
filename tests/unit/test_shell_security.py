@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import shlex
 from pathlib import Path
 
 import pytest
@@ -98,13 +99,9 @@ UNDETERMINED_COMMANDS: tuple[str, ...] = (
     "for f in a b; do rm -rf $f; done",
 )
 
-# 不在拦截范围内的写法（第 9 条 e）：保持不判。
+# 不在拦截范围内的写法（第 9 条 e）：保持不判。eval 与 shell -c 的字面量代码见第 19 条表格。
 UNJUDGED_COMMANDS: tuple[str, ...] = (
     "echo 'unbalanced",
-    "eval 'rm -rf /outside'",
-    "EVAL 'rm -rf /outside'",
-    "sh -c 'rm -rf /outside'",
-    "env sh -c 'rm -rf /outside'",
     "python -c 'import os; os.remove(\"/outside/x\")'",
     "find /outside -delete",
     "find . -name x -exec rm -rf {} +",
@@ -567,6 +564,260 @@ def test_comment_inside_command_substitution_ends_at_its_own_line(
         shell_threat('echo "$(cat x\n# $(rm -rf /outside/x)\n)"', cwd=workdir, boundary=boundary)
         == ShellThreat()
     )
+
+
+# 第 19 条表格：eval 的参数文本、sh / bash / zsh / dash / ksh 带 -c 的代码串当作一段命令，
+# 从外层跟踪到的当前目录起再判断一遍；每一行期望结果一个用例。
+
+
+def test_table_eval_rm_outside_file_needs_approval(
+    workdir: Path, boundary: WorkspaceBoundary
+) -> None:
+    assert _targets(workdir, boundary, "eval 'rm -rf /etc/hosts'") == (
+        Path("/etc/hosts").resolve(),
+    )
+
+
+def test_table_eval_cd_home_then_rm_needs_approval(
+    workdir: Path, boundary: WorkspaceBoundary, home_dir: Path
+) -> None:
+    assert _targets(workdir, boundary, "eval 'cd ~ && rm -rf .zshrc'") == (
+        (home_dir / ".zshrc").resolve(),
+    )
+
+
+def test_table_eval_redirect_to_outside_file_needs_approval(
+    workdir: Path, boundary: WorkspaceBoundary
+) -> None:
+    assert _targets(workdir, boundary, "eval 'echo pwn > /etc/hosts'") == (
+        Path("/etc/hosts").resolve(),
+    )
+
+
+def test_table_eval_tee_home_file_needs_approval(
+    workdir: Path, boundary: WorkspaceBoundary, home_dir: Path
+) -> None:
+    assert _targets(workdir, boundary, "eval 'tee ~/.zshrc'") == ((home_dir / ".zshrc").resolve(),)
+
+
+def test_table_eval_escaped_words_need_approval(workdir: Path, boundary: WorkspaceBoundary) -> None:
+    assert _targets(workdir, boundary, "eval rm\\ -rf\\ /etc/hosts") == (
+        Path("/etc/hosts").resolve(),
+    )
+
+
+def test_table_sh_c_cd_home_then_rm_needs_approval(
+    workdir: Path, boundary: WorkspaceBoundary, home_dir: Path
+) -> None:
+    assert _targets(workdir, boundary, "sh -c 'cd ~ && rm -rf .zshrc'") == (
+        (home_dir / ".zshrc").resolve(),
+    )
+
+
+def test_table_bash_c_rm_outside_file_needs_approval(
+    workdir: Path, boundary: WorkspaceBoundary
+) -> None:
+    assert _targets(workdir, boundary, "bash -c 'rm -rf /etc/hosts'") == (
+        Path("/etc/hosts").resolve(),
+    )
+
+
+def test_table_zsh_lc_rm_home_cache_needs_approval(
+    workdir: Path, boundary: WorkspaceBoundary, home_dir: Path
+) -> None:
+    assert _targets(workdir, boundary, "zsh -lc 'rm -rf ~/.cache/x'") == (
+        (home_dir / ".cache" / "x").resolve(),
+    )
+
+
+def test_table_cd_home_then_eval_rm_needs_approval(
+    workdir: Path, boundary: WorkspaceBoundary, home_dir: Path
+) -> None:
+    assert _targets(workdir, boundary, "cd ~ && eval 'rm -rf .zshrc'") == (
+        (home_dir / ".zshrc").resolve(),
+    )
+
+
+def test_table_shell_c_cd_into_workspace_subdir_then_rm_is_allowed(
+    workdir: Path, boundary: WorkspaceBoundary
+) -> None:
+    (workdir / "build").mkdir()
+
+    assert shell_threat("bash -c 'cd build && rm -rf x'", cwd=workdir, boundary=boundary) == (
+        ShellThreat()
+    )
+
+
+def test_table_shell_c_variable_code_is_not_judged(
+    workdir: Path, boundary: WorkspaceBoundary
+) -> None:
+    assert shell_threat('bash -c "$CMD"', cwd=workdir, boundary=boundary) == ShellThreat()
+
+
+def test_table_python_c_stays_out_of_scope(workdir: Path, boundary: WorkspaceBoundary) -> None:
+    command = "python -c 'import os; os.remove(\"/etc/hosts\")'"
+
+    assert shell_threat(command, cwd=workdir, boundary=boundary) == ShellThreat()
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "sh -c 'rm -rf /etc/hosts'",
+        "sh -lc 'rm -rf /etc/hosts'",
+        "sh -ec 'rm -rf /etc/hosts'",
+        "sh -xc 'rm -rf /etc/hosts'",
+        "bash -lc 'rm -rf /etc/hosts'",
+        "zsh -ec 'rm -rf /etc/hosts'",
+        "dash -xc 'rm -rf /etc/hosts'",
+        "ksh -c 'rm -rf /etc/hosts'",
+        "/bin/sh -c 'rm -rf /etc/hosts'",
+        "env sh -c 'rm -rf /etc/hosts'",
+        "command bash -c 'rm -rf /etc/hosts'",
+        "nohup zsh -c 'rm -rf /etc/hosts'",
+        "time bash -c 'rm -rf /etc/hosts'",
+        "FOO=1 sh -c 'rm -rf /etc/hosts'",
+        "exec -a name sh -c 'rm -rf /etc/hosts'",
+        "bash --rcfile .bashrc -c 'rm -rf /etc/hosts'",
+        "bash --init-file .bashrc -c 'rm -rf /etc/hosts'",
+        "bash -o pipefail -c 'rm -rf /etc/hosts'",
+        "bash -O extglob -c 'rm -rf /etc/hosts'",
+        "zsh -opipefail -c 'rm -rf /etc/hosts'",
+        "zsh +f -c 'rm -rf /etc/hosts'",
+        "zsh +o noclobber -c 'rm -rf /etc/hosts'",
+        "zsh --emulate zsh -c 'rm -rf /etc/hosts'",
+        "sh -c 'rm -rf /etc/hosts' arg1 arg2",
+        "sh -c 2> err.log 'rm -rf /etc/hosts'",
+        # -c 只是开关，选项可以接在它后面；- 与 -- 结束选项，第一个操作数才是代码串。
+        "bash -c -- 'rm -rf /etc/hosts'",
+        "bash -c -o pipefail 'rm -rf /etc/hosts'",
+        "bash -co pipefail 'rm -rf /etc/hosts'",
+        "bash -cO extglob 'rm -rf /etc/hosts'",
+        "bash -co pipefail -c 'rm -rf /etc/hosts'",
+        "bash -c - 'rm -rf /etc/hosts'",
+        "zsh -co pipefail 'rm -rf /etc/hosts'",
+        "zsh -c -f 'rm -rf /etc/hosts'",
+        "zsh -c +f 'rm -rf /etc/hosts'",
+        "sh -c -o pipefail 'rm -rf /etc/hosts'",
+        # 重定向属于外层命令，不会成为 sh 的参数。
+        "sh 2>/dev/null -c 'rm -rf /etc/hosts'",
+        "sh 2>&1 -c 'rm -rf /etc/hosts'",
+        "echo hi | eval 'rm -rf /etc/hosts'",
+        "eval rm -rf /etc/hosts",
+        "eval 'rm' -rf /etc/hosts",
+    ],
+)
+def test_shell_c_and_eval_option_forms_are_judged(
+    workdir: Path, boundary: WorkspaceBoundary, command: str
+) -> None:
+    assert _targets(workdir, boundary, command) == (Path("/etc/hosts").resolve(),)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "sh script.sh",
+        "bash /tmp/x.sh",
+        "sh < script.sh",
+        # `--` 之后是脚本文件名。
+        "sh -- -c 'rm -rf /etc/hosts'",
+        "sh - -c 'rm -rf /etc/hosts'",
+        # -c 是 -o 的参数，不是开关。
+        "bash -o -c 'rm -rf /etc/hosts'",
+        "bash -o -O 'rm -rf /etc/hosts'",
+        "sh '' -c 'rm -rf /etc/hosts'",
+        "bash -c",
+        "bash -vo -c 'rm -rf /etc/hosts'",
+        "fish -c 'rm -rf /etc/hosts'",
+        "python3 -c 'import os; os.remove(\"/etc/hosts\")'",
+        "bash -c 'ls'",
+        "bash -c 'echo hi > /dev/null'",
+        # 子 shell 里的 cd 不改外层的目录。
+        "sh -c 'cd ~'; rm -rf x",
+        "sh -c 'cd ~' && rm -rf x",
+        "eval",
+        "eval ''",
+        "eval 'echo $HOME'",
+        'eval "$SCRIPT"',
+        "sh -c 'echo a#b'",
+    ],
+)
+def test_shell_script_files_stdin_and_harmless_code_are_not_judged(
+    workdir: Path, boundary: WorkspaceBoundary, command: str
+) -> None:
+    assert shell_threat(command, cwd=workdir, boundary=boundary) == ShellThreat(), command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "eval 'rm -rf $X'",
+        "bash -c 'rm -rf $X'",
+        "eval 'cd $D && rm -rf x'",
+        "sh -c 'cd - && rm -rf x'",
+        # rm 只在 cd 失败时执行：按目录判断不了处理，与外层写法一致。
+        "bash -c 'cd /tmp/x || rm -rf y'",
+        'cd $D || bash -c "rm -rf x"',
+        "eval 'cd ~' && rm -rf .zshrc",
+    ],
+)
+def test_nested_code_with_undetermined_targets_needs_approval(
+    workdir: Path, boundary: WorkspaceBoundary, command: str
+) -> None:
+    assert _undetermined(workdir, boundary, command) != ()
+
+
+def test_nested_code_starts_from_the_tracked_directory(
+    workdir: Path, boundary: WorkspaceBoundary, outside: Path, home_dir: Path
+) -> None:
+    # 外层 cd 可能成功也可能失败（多出来的操作数）：两种目录下的目标都保留。
+    assert _targets(workdir, boundary, "cd ~ extra && eval 'rm -rf .zshrc'") == (
+        (home_dir / ".zshrc").resolve(),
+    )
+    # 里面的 cd 同样两种结果都保留；起始目录是外层跟踪到的目录。
+    for command in [
+        f"eval 'cd {outside} extra && rm -rf y'",
+        f"eval 'cd {outside}; rm -rf y'",
+        f"bash -c 'cd {outside}; rm -rf y'",
+    ]:
+        assert _targets(workdir, boundary, command) == ((outside / "y").resolve(),), command
+
+
+def test_hash_comments_inside_nested_code_follow_the_same_rule(
+    workdir: Path, boundary: WorkspaceBoundary, outside: Path, home_dir: Path
+) -> None:
+    # 词首的 `#` 到行尾是注释。
+    for command in [f"bash -c 'rm -rf x # rm -rf {outside}/y'", "eval '# rm -rf ~/.zshrc'"]:
+        assert shell_threat(command, cwd=workdir, boundary=boundary) == ShellThreat(), command
+    # 注释到换行为止，换行之后的命令照常判断。
+    assert _targets(workdir, boundary, "bash -c 'cd ~ # note\nrm -rf .zshrc'") == (
+        (home_dir / ".zshrc").resolve(),
+    )
+    # 引号里与词中间的 `#` 不是注释。
+    for command in [
+        f"bash -c \"echo '# note'; rm -rf {outside}/y\"",
+        f"bash -c 'echo a#b; rm -rf {outside}/y'",
+    ]:
+        assert _targets(workdir, boundary, command) == ((outside / "y").resolve(),), command
+
+
+def test_deeply_nested_eval_is_judged_up_to_the_depth_limit(
+    workdir: Path, boundary: WorkspaceBoundary
+) -> None:
+    def nested(code: str, levels: int) -> str:
+        for _ in range(levels):
+            code = f"eval {shlex.quote(code)}"
+        return code
+
+    # 三层之内一直判断到最里面。
+    assert _targets(workdir, boundary, nested("rm -rf /etc/hosts", 3)) == (
+        Path("/etc/hosts").resolve(),
+    )
+    # 超过上限不再往下解析：带删除的文字按判断不了处理，没有删除或写入就不判。
+    too_deep = shell_threat(nested("rm -rf /etc/hosts", 4), cwd=workdir, boundary=boundary)
+    assert too_deep.outside == ()
+    assert any("嵌套的 eval 无法解析" in text for text in too_deep.undetermined)
+    assert shell_threat(nested("echo hi", 5), cwd=workdir, boundary=boundary) == ShellThreat()
 
 
 # 第 9 条 a：跟踪 cd / pushd、子 shell、花括号组。

@@ -74,7 +74,6 @@ ADR_PATH = Path(__file__).resolve().parents[2] / (
     "docs/adr/0005-project-config-trust-and-remember-granularity.md"
 )
 UNINTERCEPTED_WRITINGS = (
-    "`sh -c`",
     "`python -c`",
     "`find -delete`",
     "`find -exec`",
@@ -93,6 +92,11 @@ UNINTERCEPTED_WRITINGS = (
 )
 # 引号里的操作符被当成真的重定向：这是多问一句的误报，不是漏判。
 QUOTED_OPERATOR_WRITING = 'grep ">" /etc/hosts'
+# eval 的参数文本与 shell -c 的字面量代码会判断：README 要写明，并且不再列进不拦清单。
+JUDGED_NESTED_CODE = (
+    "`eval 'rm -rf /etc/hosts'`",
+    "`bash -c 'rm -rf /etc/hosts'`",
+)
 
 
 def test_readme_states_path_interception_is_best_effort_and_lists_what_it_misses() -> None:
@@ -102,6 +106,15 @@ def test_readme_states_path_interception_is_best_effort_and_lists_what_it_misses
     for writing in UNINTERCEPTED_WRITINGS:
         assert writing in readme, writing
     assert QUOTED_OPERATOR_WRITING in readme
+
+
+def test_readme_states_literal_shell_code_is_judged_and_no_longer_lists_it_as_missed() -> None:
+    readme = README_PATH.read_text(encoding="utf-8")
+
+    for writing in JUDGED_NESTED_CODE:
+        assert writing in readme, writing
+    missed = readme.split("不在拦截范围内", 1)[1].split("需要严格隔离时", 1)[0]
+    assert "`sh -c`" not in missed
 
 
 def test_readme_states_shell_env_passthrough_matches_whole_names_only() -> None:

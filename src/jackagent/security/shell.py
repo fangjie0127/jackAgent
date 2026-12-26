@@ -79,8 +79,12 @@ ENV_CHDIR_OPTIONS = frozenset({"-C", "--chdir"})
 ENV_SPLIT_OPTIONS = frozenset({"-S", "--split-string"})
 ENV_KNOWN_OPTIONS = ENV_FLAG_OPTIONS | ENV_ARG_OPTIONS | ENV_VALUE_OPTIONS
 _NO_OPTIONS: tuple[frozenset[str], frozenset[str]] = (frozenset(), frozenset())
-# 参数是代码或在当前 shell 里执行脚本，内容与之后的目录都无法静态判断。
+# 参数是代码或在当前 shell 里执行脚本，之后的目录无法静态判断；eval 的参数文本另按命令判断。
 OPAQUE_COMMANDS = frozenset({"eval", "source", "."})
+# 带 -c 时第一个操作数是代码串的 shell，这段代码另按命令判断。
+SHELL_PROGRAMS = frozenset({"sh", "bash", "zsh", "dash", "ksh"})
+# 这些 shell 里带一个参数的选项：-o / -O 是选项名，--rcfile / --init-file / --emulate 是文件或模式。
+SHELL_ARGUMENT_OPTIONS = frozenset({"-o", "-O", "--rcfile", "--init-file", "--emulate"})
 CWD_CHANGING_COMMANDS = frozenset({"cd", "pushd", "popd"})
 CD_OPTIONS = frozenset({"-L", "-P", "--"})
 DELETE_COMMANDS = frozenset({"rm", "mv", "rmdir"})
@@ -386,6 +390,8 @@ def shell_threat(command: str, *, cwd: Path, boundary: WorkspaceBoundary) -> She
     跟踪字面量 `cd` / `pushd`、括号子 shell 与花括号组。目录判断不了（目标是变量或命令替换、
     `cd -`、不带参数的 `pushd`、`popd`、`env -C`、`eval` / `source`、无法解析的命令）时，
     出现 rm / mv / rmdir / tee / 写重定向就归入 undetermined，没有这些操作则不判。
+    eval 的参数文本、sh / bash / zsh / dash / ksh 带 -c 的代码串当作一段命令，
+    从外层跟踪到的当前目录起再判断一遍。
     词首的 `#` 注释到行尾为止，判断之前截掉；heredoc 正文里的 `#` 不是注释。
     """
     return _analyse(command, (cwd,), boundary, 0).threat()
@@ -564,7 +570,11 @@ class _Tracker:
             return unchanged
         body = list(peeled.words)
         name = program_name(body[0]) if body and not is_operator(body[0]) else ""
+        arguments = _arguments(body)
         if name in OPAQUE_COMMANDS or name in self._functions:
+            if name == "eval":
+                # eval 把参数用空格连起来再当作命令执行，目录是执行到这里时的目录。
+                self._analyse_inner(" ".join(arguments), judge_entry, "嵌套的 eval 无法解析")
             return self._unknown_dir(f"{name} 的内容无法静态判断", entry)
         if name in CWD_CHANGING_COMMANDS:
             return self._change_dir(name, body[1:], entry)
@@ -572,6 +582,10 @@ class _Tracker:
             # 命令在子进程里、于判断不了的目录中执行；shell 自己的当前目录不变。
             self._judge_ops(body, _UNDETERMINED, peeled.opaque_cwd)
             return unchanged
+        if name in SHELL_PROGRAMS:
+            code = _shell_code(arguments)
+            if code is not None:
+                self._analyse_inner(code, judge_entry, "嵌套的 shell 代码无法解析")
         self._judge_ops(body, judge_entry, self._reason or _UNDETERMINED_REASON)
         return unchanged
 
@@ -740,17 +754,21 @@ class _Tracker:
         if _DESTRUCTIVE_TEXT.search(text) is not None:
             self._undetermined.append(f"{_shorten(text.strip())}（{why}，目标目录无法判断）")
 
+    def _analyse_inner(self, code: str, dirs: _Dirs, why: str) -> None:
+        """把一段嵌套的命令文本（命令替换、eval 的参数、shell -c 的代码）从 dirs 起再判断一遍。"""
+        if self._depth >= _MAX_SUBSTITUTION_DEPTH:
+            self._flag_text(code, why)
+            return
+        for base in dirs:
+            inner = _analyse(code, (base,), self._boundary, self._depth + 1).threat()
+            self._outside.extend(inner.outside)
+            self._undetermined.extend(inner.undetermined)
+
     def substitutions(self, text: str, dirs: _Dirs) -> None:
         if _SUBSTITUTION_START.search(text) is None:
             return
         for body in _substitution_bodies(text):
-            if self._depth >= _MAX_SUBSTITUTION_DEPTH:
-                self._flag_text(body, "嵌套的命令替换无法解析")
-                continue
-            for base in dirs:
-                inner = _analyse(body, (base,), self._boundary, self._depth + 1).threat()
-                self._outside.extend(inner.outside)
-                self._undetermined.extend(inner.undetermined)
+            self._analyse_inner(body, dirs, "嵌套的命令替换无法解析")
 
 
 # 词首的 `#` 到行尾是注释：行首，或者没有加引号的空白、`;` `|` `&`、独立的括号之后。
@@ -907,6 +925,55 @@ def _peel(words: Sequence[str]) -> _Peeled:
         else:
             break
     return _Peeled(rest, opaque)
+
+
+def _arguments(words: Sequence[str]) -> list[str]:
+    """一条简单命令里程序名之后的参数：去掉重定向操作符、它们的目标与 fd 号。"""
+    arguments: list[str] = []
+    index = 1
+    while index < len(words):
+        token = words[index]
+        if is_redirect(token) or is_input_redirect(token):
+            index += 2
+        elif _is_fd_number(words, index):
+            index += 1
+        else:
+            arguments.append(token)
+            index += 1
+    return arguments
+
+
+def _shell_code(arguments: Sequence[str]) -> str | None:
+    """sh / bash / zsh / dash / ksh 带 -c 时的代码串：选项之后的第一个操作数。
+
+    -c 只是开关，后面还能跟别的选项；`-` 与 `--` 结束选项。执行脚本文件或从标准输入读时返回 None。
+    """
+    takes_code = False
+    index = 0
+    while index < len(arguments):
+        token = arguments[index]
+        if token in ("-", "--"):
+            index += 1
+            break
+        if not token or token[0] not in "-+":
+            break
+        if token.startswith("--"):
+            # 带一个参数的长选项占下一个参数，--opt=arg 连写时不占。
+            name, equals, _ = token.partition("=")
+            index += 2 if name in SHELL_ARGUMENT_OPTIONS and not equals else 1
+            continue
+        # 短选项可以连写（-lc、-xc、-co pipefail）：c 是开关，o / O 带一个参数。
+        index += 1
+        for offset, char in enumerate(token[1:], start=1):
+            if char == "c":
+                takes_code = True
+            elif char in "oO":
+                # 参数连写在后面时这个选项串到此为止，没有连写时占下一个参数。
+                index += int(offset + 1 == len(token))
+                break
+    if takes_code:
+        return arguments[index] if index < len(arguments) else ""
+    return None
 
 
 def _write_targets(words: Sequence[str]) -> list[str]:
