@@ -5,12 +5,16 @@ import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
-from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
 from jackagent.security.paths import WorkspaceBoundary, WorkspaceBoundaryError
-from jackagent.security.shell import outside_write_targets, rememberable_command, shell_tokens
+from jackagent.security.shell import (
+    ShellThreat,
+    rememberable_command,
+    shell_threat,
+    shell_tokens,
+)
 from jackagent.tools.registry import RiskLevel
 
 
@@ -268,21 +272,25 @@ class ApprovalPolicyEngine:
         rule = match_dangerous_command(command)
         return None if rule is None else rule.reason
 
-    def outside_targets(self, tool: str, args: Mapping[str, Any]) -> tuple[Path, ...]:
-        """auto 策略下 run_shell 要删除或覆盖的工作区外路径；其余情况一律为空。"""
+    def path_threat(self, tool: str, args: Mapping[str, Any]) -> ShellThreat:
+        """auto 策略下 run_shell 不能直接放行的删除与写入；其余情况一律为空。"""
         if self._policy is not ApprovalPolicy.AUTO or self._boundary is None:
-            return ()
+            return ShellThreat()
         if tool != "run_shell":
-            return ()
+            return ShellThreat()
         command = args.get("command")
         cwd_arg = args.get("cwd")
         if not isinstance(command, str) or not (cwd_arg is None or isinstance(cwd_arg, str)):
-            return ()
+            return ShellThreat()
         try:
             cwd = self._boundary.resolve_cwd(cwd_arg)
         except WorkspaceBoundaryError:
-            return ()
-        return outside_write_targets(command, cwd=cwd, boundary=self._boundary)
+            return ShellThreat()
+        return shell_threat(command, cwd=cwd, boundary=self._boundary)
+
+    def _needs_path_approval(self, tool: str, args: Mapping[str, Any]) -> bool:
+        threat = self.path_threat(tool, args)
+        return bool(threat.outside or threat.undetermined)
 
     def action_for(self, risk: RiskLevel, tool: str, args: Mapping[str, Any]) -> ApprovalAction:
         base = POLICY_MATRIX[self._policy][risk]
@@ -290,7 +298,7 @@ class ApprovalPolicyEngine:
             if self._policy == ApprovalPolicy.AUTO:
                 if self.dangerous_reason(risk, tool, args) is not None:
                     return ApprovalAction.DENY
-                if self.outside_targets(tool, args):
+                if self._needs_path_approval(tool, args):
                     return ApprovalAction.ASK
             return ApprovalAction.ALLOW
         if base == ApprovalAction.DENY:
@@ -309,7 +317,7 @@ class ApprovalPolicyEngine:
             return False
         if self.dangerous_reason(risk, tool, args) is not None:
             return False
-        if self.outside_targets(tool, args):
+        if self._needs_path_approval(tool, args):
             return False
         return self._remembered.scope_for(risk, tool, args) is not None
 
@@ -341,6 +349,8 @@ class ApprovalRequest:
     agent: str | None = None
     remember_scope: str | None = None
     outside_targets: tuple[str, ...] = ()
+    # 有删除或写入、但目标所在目录判断不了的操作（命令片段与原因）。
+    undetermined: tuple[str, ...] = ()
 
 
 class ApprovalError(Exception):
@@ -351,16 +361,29 @@ class ApprovalError(Exception):
 
 
 class ApprovalUnavailableError(ApprovalError):
-    def __init__(self, tool: str, outside_targets: Sequence[str] = ()) -> None:
-        super().__init__("approval_unavailable", _unavailable_message(tool, outside_targets))
+    def __init__(
+        self, tool: str, outside_targets: Sequence[str] = (), undetermined: Sequence[str] = ()
+    ) -> None:
+        super().__init__(
+            "approval_unavailable", _unavailable_message(tool, outside_targets, undetermined)
+        )
 
 
-def _unavailable_message(tool: str, outside_targets: Sequence[str]) -> str:
+def _unavailable_message(
+    tool: str, outside_targets: Sequence[str], undetermined: Sequence[str]
+) -> str:
+    reasons = []
     if outside_targets:
+        reasons.append(f"该命令要删除或覆盖工作区之外的路径（{'、'.join(outside_targets)}）")
+    if undetermined:
+        reasons.append(
+            "命令里有删除或写文件的操作，但判断不了目标是不是在工作区之内"
+            f"（{'；'.join(undetermined)}）"
+        )
+    if reasons:
         return (
             f"当前为非交互模式，无法确认工具 {tool} 的调用："
-            f"该命令要删除或覆盖工作区之外的路径（{'、'.join(outside_targets)}），"
-            "auto 策略下这类操作必须由用户确认。"
+            f"{'；'.join(reasons)}，auto 策略下这类操作必须由用户确认。"
             "请在交互模式下运行，或把命令改为只操作工作区内的路径。"
         )
     return (
@@ -374,7 +397,7 @@ ApprovalCallback = Callable[[ApprovalRequest], ApprovalChoice]
 
 
 def non_interactive_approval(request: ApprovalRequest) -> ApprovalChoice:
-    raise ApprovalUnavailableError(request.tool, request.outside_targets)
+    raise ApprovalUnavailableError(request.tool, request.outside_targets, request.undetermined)
 
 
 def rejection_message(tool: str) -> str:

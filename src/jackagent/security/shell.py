@@ -74,11 +74,24 @@ ENV_VALUE_OPTIONS = frozenset(
         "--default-signal",
     }
 )
+# 改变目录（-C / --chdir）或把一个字符串拆成命令行（-S / --split-string）的 env 选项。
+ENV_CHDIR_OPTIONS = frozenset({"-C", "--chdir"})
+ENV_SPLIT_OPTIONS = frozenset({"-S", "--split-string"})
+ENV_KNOWN_OPTIONS = ENV_FLAG_OPTIONS | ENV_ARG_OPTIONS | ENV_VALUE_OPTIONS
 _NO_OPTIONS: tuple[frozenset[str], frozenset[str]] = (frozenset(), frozenset())
-# eval 的参数是代码，无法静态判断。
-OPAQUE_COMMANDS = frozenset({"eval"})
+# 参数是代码或在当前 shell 里执行脚本，内容与之后的目录都无法静态判断。
+OPAQUE_COMMANDS = frozenset({"eval", "source", "."})
 CWD_CHANGING_COMMANDS = frozenset({"cd", "pushd", "popd"})
+CD_OPTIONS = frozenset({"-L", "-P", "--"})
 DELETE_COMMANDS = frozenset({"rm", "mv", "rmdir"})
+# 非选项参数就是要写入的文件。
+WRITE_ARGUMENT_COMMANDS = frozenset({"tee"})
+# 跟踪的可能目录上限；超过后按「判断不了」处理。
+MAX_TRACKED_DIRS = 12
+# 无法解析的命令里出现这些才要求审批。
+_DESTRUCTIVE_TEXT = re.compile(r"(?<![\w-])(?:rm|mv|rmdir|tee)(?![\w-])|>")
+# 没加引号的 heredoc（<<EOF、<<-EOF）正文里的命令替换会执行。
+_UNQUOTED_HEREDOC = re.compile(r"<<-?\s*[A-Za-z_][A-Za-z0-9_]*")
 HEREDOC_OPERATOR = "<<"
 HERE_STRING_OPERATOR = "<<<"
 FD_DUP_OPERATORS = frozenset({">&", "<&"})
@@ -162,7 +175,6 @@ INTERPRETER_PROGRAMS = frozenset(
     }
 )
 _PYTHON3_PROGRAM = re.compile(r"python3(?:\.\d+)*")
-_SUBSTITUTION_PATTERN = re.compile(r"\$\(|`")
 _ASSIGNMENT_PATTERN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*", re.DOTALL)
 
 
@@ -239,7 +251,8 @@ def strip_command_wrappers(tokens: Sequence[str]) -> StrippedCommand:
     while words:
         name = program_name(words[0])
         if name == "env":
-            words, ok = _strip_env_options(words[1:])
+            prefix = _env_options(words[1:])
+            words, ok = list(prefix.words), prefix.clean
         elif name in COMMAND_WRAPPERS:
             flags, args = WRAPPER_OPTIONS.get(name, _NO_OPTIONS)
             words, ok = _strip_options(words[1:], flags, args)
@@ -251,22 +264,57 @@ def strip_command_wrappers(tokens: Sequence[str]) -> StrippedCommand:
     return StrippedCommand(words, clean)
 
 
-def _strip_env_options(words: list[str]) -> tuple[list[str], bool]:
+@dataclass(frozen=True)
+class EnvPrefix:
+    """env 之后、真正的命令之前的部分。"""
+
+    words: Sequence[str]
+    clean: bool = True
+    chdir: bool = False
+    split_string: bool = False
+    # -S / --split-string 的参数（env 会把它拆成命令行）。
+    split_value: tuple[str, ...] = ()
+
+
+def _env_options(words: Sequence[str]) -> EnvPrefix:
     clean = True
+    chdir = False
+    split_string = False
+    split_value: tuple[str, ...] = ()
     index = 0
     while index < len(words):
         word = words[index]
         if _ASSIGNMENT_PATTERN.fullmatch(word):
             index += 1
-        elif word.startswith("-") and word != "-":
-            rest, ok = _strip_options(
-                list(words[index:]), ENV_FLAG_OPTIONS, ENV_ARG_OPTIONS, ENV_VALUE_OPTIONS
-            )
-            index = len(words) - len(rest)
-            clean = clean and ok
-        else:
+            continue
+        if not word.startswith("-") or word == "-":
             break
-    return words[index:], clean
+        names, takes_next, attached = _env_option(word)
+        chdir = chdir or bool(names & ENV_CHDIR_OPTIONS)
+        if not split_string and names & ENV_SPLIT_OPTIONS:
+            split_string = True
+            value = (
+                [attached] if attached else ([] if not takes_next else words[index + 1 : index + 2])
+            )
+            split_value = tuple(value)
+        clean = clean and names <= ENV_KNOWN_OPTIONS
+        index += 2 if takes_next else 1
+    return EnvPrefix(words[index:], clean, chdir, split_string, split_value)
+
+
+def _env_option(word: str) -> tuple[set[str], bool, str]:
+    """拆出一个 env 选项里的选项名、它是否把下一个 token 当作参数、以及连写在后面的参数。"""
+    if word.startswith("--"):
+        name, _, value = word.partition("=")
+        return {name}, name in ENV_ARG_OPTIONS and not value, value
+    names: set[str] = set()
+    # 短选项可以连写（-iC）；带参数的短选项吃掉后面的字符，没有字符时吃掉下一个 token。
+    for offset, char in enumerate(word[1:], start=1):
+        names.add(f"-{char}")
+        if f"-{char}" in ENV_ARG_OPTIONS:
+            value = word[offset + 1 :]
+            return names, not value, value
+    return names, False, ""
 
 
 def _strip_options(
@@ -294,34 +342,392 @@ def _strip_options(
     return words[index:], clean
 
 
-def outside_write_targets(
-    command: str,
-    *,
-    cwd: Path,
-    boundary: WorkspaceBoundary,
-) -> tuple[Path, ...]:
-    """找出命令里显式写出的、落在可写目录之外的 rm / mv / rmdir 操作数与 > / >> 目标。
+@dataclass(frozen=True)
+class ShellThreat:
+    """run_shell 命令里 auto 策略不能直接放行的删除与写入。"""
 
-    尽力而为：含命令替换、heredoc 正文、无法解析或改过目录的命令不做判断，返回空。
+    # 已确认落在可写目录之外的目标。
+    outside: tuple[Path, ...] = ()
+    # 有删除或写入、但目标所在目录判断不了的操作：命令片段与原因。
+    undetermined: tuple[str, ...] = ()
+
+
+# 一段命令执行时可能的当前目录；None 表示判断不了。
+_Dirs = tuple[Path | None, ...]
+_UNDETERMINED: _Dirs = (None,)
+# 换行紧跟在这些操作符之后只是续行，不是命令分隔符。
+_LINE_CONTINUATIONS = frozenset({"&&", "||", "|", "|&"})
+_SUBSTITUTION_START = re.compile(r"\$\(|`")
+_MAX_SUBSTITUTION_DEPTH = 3
+_MAX_SUMMARY = 120
+_FUNCTION_BODY_REASON = "函数体要到调用时才执行，目录无法事先判断"
+_UNDETERMINED_REASON = "当前目录无法判断"
+
+
+def shell_threat(command: str, *, cwd: Path, boundary: WorkspaceBoundary) -> ShellThreat:
+    """尽力而为地找出命令里不能直接放行的删除与写入。
+
+    跟踪字面量 `cd` / `pushd`、括号子 shell 与花括号组。目录判断不了（目标是变量或命令替换、
+    `cd -`、不带参数的 `pushd`、`popd`、`env -C`、`eval` / `source`、无法解析的命令）时，
+    出现 rm / mv / rmdir / tee / 写重定向就归入 undetermined，没有这些操作则不判。
     """
-    if _SUBSTITUTION_PATTERN.search(command) is not None:
-        return ()
-    targets: list[Path] = []
+    return _analyse(command, (cwd,), boundary, 0).threat()
+
+
+def _analyse(command: str, start: _Dirs, boundary: WorkspaceBoundary, depth: int) -> _Tracker:
+    tracker = _Tracker(start, boundary, depth)
     pending: list[Heredoc] = []
+    body_dirs: _Dirs = ()
     for line in logical_lines(command):
         if pending:
+            tracker.substitutions(line, body_dirs)
             if _ends_heredoc(line, pending[0]):
                 pending.pop(0)
             continue
         tokens = shell_tokens(line)
-        if tokens is None:
-            return ()
+        if tokens is None or any(
+            is_operator(token) and not is_supported_operator(token) for token in tokens
+        ):
+            tracker.unparseable(line)
+            continue
         tokens, pending = _without_heredoc_intros(tokens)
-        judged = _line_targets(tokens, cwd=cwd, boundary=boundary)
-        if judged is None:
-            return ()
-        targets.extend(judged)
-    return tuple(dict.fromkeys(targets))
+        tracker.feed(tokens)
+        if not (tokens and tokens[-1] in _LINE_CONTINUATIONS):
+            tracker.separator(";")
+        dirs = tracker.line_dirs()
+        tracker.substitutions(line, dirs)
+        body_dirs = dirs if _UNQUOTED_HEREDOC.search(line) is not None else ()
+    return tracker
+
+
+@dataclass(frozen=True)
+class _Effect:
+    """一条命令执行成功 / 失败之后的可能目录；改不了目录的命令两者相同。"""
+
+    success: _Dirs
+    failure: _Dirs
+    changes_dir: bool = False
+
+
+@dataclass(frozen=True)
+class _Pipeline:
+    # 管道第一个元素之前的状态；整条管道在子 shell 里执行，不改当前目录。
+    entry: _Dirs
+    ok: _Dirs
+    failed: _Dirs
+    connector: str | None
+
+
+@dataclass(frozen=True)
+class _Frame:
+    # 括号子 shell 退出后恢复原目录；花括号组与函数体不恢复。
+    isolating: bool
+    brace: bool
+    # 命令替换 `$(…)` 的内容：按原文交给 substitutions 判断，这里不当作直接执行的命令。
+    substitution: bool
+    entry: _Dirs
+    list_start: _Dirs
+    ok: _Dirs
+    failed: _Dirs
+    connector: str | None
+    pipeline: _Pipeline | None
+    reason: str
+
+
+class _Tracker:
+    """按 shell 语义跟踪执行到每一段命令时可能的当前目录。"""
+
+    def __init__(self, start: _Dirs, boundary: WorkspaceBoundary, depth: int) -> None:
+        self._boundary = boundary
+        self._depth = depth
+        # 当前 && / || 列表：开始时、到目前为止成功、停在这里（失败）三种情况的目录。
+        self._list_start = start
+        self._ok = start
+        self._failed: _Dirs = ()
+        self._connector: str | None = None
+        self._pipeline: _Pipeline | None = None
+        self._frames: list[_Frame] = []
+        self._words: list[str] = []
+        self._last_words: list[str] = []
+        self._last_changes_dir = False
+        self._judge_undetermined = False
+        self._expect_function = False
+        self._functions: set[str] = set()
+        self._reason = ""
+        self._pre: tuple[_Dirs, _Dirs, str | None] = (start, (), None)
+        self._pre_entry = start
+        self._line_entries: list[_Dirs] = []
+        self._outside: list[Path] = []
+        self._undetermined: list[str] = []
+
+    def feed(self, tokens: Sequence[str]) -> None:
+        self._line_entries = []
+        for token in tokens:
+            if is_command_separator(token):
+                self.separator(token)
+            else:
+                self._words.append(token)
+
+    def separator(self, token: str) -> None:
+        self._finish()
+        if token in ("&&", "||"):
+            self._close_pipeline()
+            self._connector = token
+            # Why: `cd X || rm y` 里 rm 只在 cd 失败时执行，但目录两种可能都存在，按判断不了处理。
+            self._judge_undetermined = token == "||" and self._last_changes_dir
+        elif token.startswith("|"):
+            self._start_pipeline()
+        elif token == "()":
+            # `name()` 是函数定义的开头，函数体到调用时才执行。
+            header = self._last_words
+            self._expect_function = len(header) == 1 and not is_operator(header[0])
+            if self._expect_function:
+                self._functions.add(header[0])
+            return
+        elif token == "{":
+            self._push(isolating=self._expect_function, brace=True)
+        elif token == "}":
+            self._pop(brace=True)
+        elif token.startswith("("):
+            # `$(` 是命令替换：内容交给 substitutions 按原文判断，这里不当作直接执行的命令。
+            substitution = bool(self._last_words) and self._last_words[-1].endswith("$")
+            self._push(isolating=not self._expect_function, brace=False, substitution=substitution)
+        elif token.startswith(")"):
+            self._pop(brace=False)
+        elif token != "!":
+            self._end_list(background=token == "&")
+        self._expect_function = False
+
+    def unparseable(self, line: str) -> None:
+        self._flag_text(line, "无法解析这条命令")
+        self._words = []
+        self._list_start = self._ok = _UNDETERMINED
+        self._failed = ()
+        self._connector = None
+        self._pipeline = None
+        self._reason = "上一条命令无法解析"
+
+    def line_dirs(self) -> _Dirs:
+        return _union(self._list_start, self._ok, self._failed, *self._line_entries)
+
+    def threat(self) -> ShellThreat:
+        return ShellThreat(
+            tuple(dict.fromkeys(self._outside)), tuple(dict.fromkeys(self._undetermined))
+        )
+
+    def _finish(self) -> None:
+        words, self._words = self._words, []
+        self._last_words = words
+        self._last_changes_dir = False
+        if not words:
+            return
+        entry = self._entry()
+        self._pre = (self._ok, self._failed, self._connector)
+        self._pre_entry = entry
+        self._line_entries.append(entry)
+        # `cd X || rm y`：rm 按目录判断不了处理。
+        judge_entry = _UNDETERMINED if self._judge_undetermined else entry
+        self._judge_undetermined = False
+        effect = self._judge(words, entry, judge_entry)
+        self._last_changes_dir = effect.changes_dir
+        self._complete(effect.success, effect.failure)
+
+    def _judge(self, words: list[str], entry: _Dirs, judge_entry: _Dirs) -> _Effect:
+        unchanged = _Effect(entry, entry)
+        if self._in_substitution():
+            return unchanged
+        if words[0] == "function" and len(words) == 2 and not is_operator(words[1]):
+            self._functions.add(words[1])
+            self._expect_function = True
+            return unchanged
+        peeled = _peel(words)
+        if peeled.unparseable is not None:
+            self._flag_text(peeled.text or " ".join(words), peeled.unparseable)
+            return unchanged
+        body = list(peeled.words)
+        name = program_name(body[0]) if body and not is_operator(body[0]) else ""
+        if name in OPAQUE_COMMANDS or name in self._functions:
+            return self._unknown_dir(f"{name} 的内容无法静态判断", entry)
+        if name in CWD_CHANGING_COMMANDS:
+            return self._change_dir(name, body[1:], entry)
+        if peeled.opaque_cwd is not None:
+            # 命令在子进程里、于判断不了的目录中执行；shell 自己的当前目录不变。
+            self._judge_ops(body, _UNDETERMINED, peeled.opaque_cwd)
+            return unchanged
+        self._judge_ops(body, judge_entry, self._reason or _UNDETERMINED_REASON)
+        return unchanged
+
+    def _in_substitution(self) -> bool:
+        return bool(self._frames) and self._frames[-1].substitution
+
+    def _entry(self) -> _Dirs:
+        if self._connector == "&&":
+            return self._ok
+        if self._connector == "||":
+            return self._failed or _UNDETERMINED
+        if self._pipeline is not None:
+            return self._pipeline.entry
+        return self._list_start
+
+    def _complete(self, success: _Dirs, failure: _Dirs) -> None:
+        if self._connector == "&&":
+            self._failed = _union(self._failed, self._ok)
+            self._ok = success
+        elif self._connector == "||":
+            self._ok = _union(self._ok, success)
+            self._failed = failure
+        else:
+            self._ok, self._failed = success, failure
+
+    def _start_pipeline(self) -> None:
+        if self._pipeline is not None:
+            self._connector = "|"
+            return
+        ok, failed, connector = self._pre
+        self._pipeline = _Pipeline(self._pre_entry, ok, failed, connector)
+        self._ok, self._failed = ok, failed
+        self._connector = "|"
+
+    def _close_pipeline(self) -> None:
+        pipeline, self._pipeline = self._pipeline, None
+        if pipeline is None:
+            return
+        self._last_changes_dir = False
+        self._ok, self._failed, self._connector = pipeline.ok, pipeline.failed, pipeline.connector
+        self._complete(pipeline.entry, pipeline.entry)
+
+    def _end_list(self, *, background: bool) -> None:
+        self._close_pipeline()
+        # `&` 之前的整个列表在后台子 shell 里执行，不改当前目录。
+        final = self._list_start if background else _union(self._ok, self._failed)
+        self._list_start = self._ok = final
+        self._failed = ()
+        self._connector = None
+
+    def _push(self, *, isolating: bool, brace: bool, substitution: bool = False) -> None:
+        function = self._expect_function
+        entry = self._entry()
+        self._frames.append(
+            _Frame(
+                isolating=isolating,
+                brace=brace,
+                substitution=substitution or self._in_substitution(),
+                entry=entry,
+                list_start=self._list_start,
+                ok=self._ok,
+                failed=self._failed,
+                connector=self._connector,
+                pipeline=self._pipeline,
+                reason=self._reason,
+            )
+        )
+        self._list_start = self._ok = _UNDETERMINED if function else entry
+        self._failed = ()
+        self._connector = None
+        self._pipeline = None
+        if function:
+            self._reason = _FUNCTION_BODY_REASON
+
+    def _pop(self, *, brace: bool) -> None:
+        if not self._frames or self._frames[-1].brace is not brace:
+            return
+        self._close_pipeline()
+        inner = _union(self._ok, self._failed)
+        frame = self._frames.pop()
+        self._list_start, self._ok, self._failed = frame.list_start, frame.ok, frame.failed
+        self._connector, self._pipeline = frame.connector, frame.pipeline
+        self._reason = frame.reason
+        self._last_changes_dir = False
+        self._judge_undetermined = False
+        if frame.isolating:
+            self._complete(frame.entry, frame.entry)
+        else:
+            self._complete(inner, inner)
+
+    def _change_dir(self, name: str, args: list[str], entry: _Dirs) -> _Effect:
+        unchanged = _Effect(entry, entry, changes_dir=True)
+        rest = list(args)
+        physical = False
+        if name == "popd":
+            return self._unknown_dir("popd 回到哪个目录无法静态判断", entry)
+        if name == "pushd":
+            if not rest or rest[0].startswith(("-", "+")):
+                return self._unknown_dir(f"{name} {rest[0] if rest else ''}".strip(), entry)
+        else:
+            if rest and rest[0] == "-":
+                return self._unknown_dir("cd - 回到上一次目录", entry)
+            while rest and rest[0] in CD_OPTIONS:
+                physical = physical or rest[0] == "-P"
+                rest = rest[1:]
+            if rest and rest[0].startswith("-") and rest[0] != "-":
+                # 表外选项：cd 报错退出，目录不变。
+                return unchanged
+            if len(rest) > 1:
+                return unchanged
+        target = rest[0] if rest else ("~" if name == "cd" else "")
+        if "$" in target or "`" in target:
+            return self._unknown_dir(f"{name} 的目标是变量或命令替换", entry)
+        try:
+            expanded = Path(target).expanduser()
+        except RuntimeError:
+            return self._unknown_dir(f"{name} 的目标 {target} 无法解析", entry)
+        if expanded.is_absolute():
+            success: _Dirs = (_normalize(expanded),)
+        else:
+            success = tuple(None if base is None else _normalize(base / expanded) for base in entry)
+        if physical:
+            success = tuple(_physical(path) for path in success)
+        self._reason = ""
+        return _Effect(_union(success), entry, changes_dir=True)
+
+    def _unknown_dir(self, reason: str, entry: _Dirs) -> _Effect:
+        self._reason = reason
+        return _Effect(_UNDETERMINED, entry, changes_dir=True)
+
+    def _judge_ops(self, words: Sequence[str], cwds: _Dirs, reason: str) -> None:
+        targets = _write_targets(words)
+        if not targets:
+            return
+        text = _shorten(" ".join(words))
+        for raw in targets:
+            expanded = _expand_home(raw)
+            if "$" in expanded or "`" in expanded:
+                self._undetermined.append(f"{text}（目标含变量或命令替换，无法确定）")
+                continue
+            try:
+                path = Path(expanded).expanduser()
+            except RuntimeError:
+                self._undetermined.append(f"{text}（目标 {raw} 无法解析）")
+                continue
+            if path.is_absolute():
+                candidates: _Dirs = (path,)
+            else:
+                candidates = tuple(None if base is None else base / path for base in cwds)
+            undetermined = False
+            for candidate in candidates:
+                resolved = None if candidate is None else _physical(_normalize(candidate))
+                if resolved is None:
+                    undetermined = True
+                elif not self._boundary.contains(resolved):
+                    self._outside.append(resolved)
+            if undetermined:
+                self._undetermined.append(f"{text}（{reason}）")
+
+    def _flag_text(self, text: str, why: str) -> None:
+        if _DESTRUCTIVE_TEXT.search(text) is not None:
+            self._undetermined.append(f"{_shorten(text.strip())}（{why}，目标目录无法判断）")
+
+    def substitutions(self, text: str, dirs: _Dirs) -> None:
+        if _SUBSTITUTION_START.search(text) is None:
+            return
+        for body in _substitution_bodies(text):
+            if self._depth >= _MAX_SUBSTITUTION_DEPTH:
+                self._flag_text(body, "嵌套的命令替换无法解析")
+                continue
+            for base in dirs:
+                inner = _analyse(body, (base,), self._boundary, self._depth + 1).threat()
+                self._outside.extend(inner.outside)
+                self._undetermined.extend(inner.undetermined)
 
 
 def logical_lines(command: str) -> list[str]:
@@ -378,33 +784,72 @@ def _without_heredoc_intros(tokens: Sequence[str]) -> tuple[list[str], list[Here
     return kept, heredocs
 
 
-def _line_targets(
-    tokens: Sequence[str],
-    *,
-    cwd: Path,
-    boundary: WorkspaceBoundary,
-) -> list[Path] | None:
-    if any(is_operator(token) and not is_supported_operator(token) for token in tokens):
-        return None
-    targets: list[Path] = []
-    for segment in _split_segments(tokens):
-        if not segment:
-            continue
-        words = strip_command_wrappers(segment).words
-        if words and program_name(words[0]) in OPAQUE_COMMANDS | CWD_CHANGING_COMMANDS:
-            return None
-        targets.extend(_segment_targets(words, cwd=cwd, boundary=boundary))
-    return targets
+@dataclass(frozen=True)
+class _Peeled:
+    words: Sequence[str]
+    # 命令在判断不了的目录里执行（env -C / --chdir）的原因。
+    opaque_cwd: str | None = None
+    # 无法按字面判断时的说明，以及用来检查是否有删除或写入的文本。
+    unparseable: str | None = None
+    text: str = ""
 
 
-def _split_segments(tokens: Sequence[str]) -> list[list[str]]:
-    segments: list[list[str]] = [[]]
-    for token in tokens:
-        if is_command_separator(token):
-            segments.append([])
+def _peel(words: Sequence[str]) -> _Peeled:
+    """去掉 env、赋值与包装命令前缀；env -C 之后命令的目录与 env -S 的参数无法判断。"""
+    rest = list(words)
+    opaque: str | None = None
+    while rest:
+        name = program_name(rest[0])
+        if name == "env":
+            prefix = _env_options(rest[1:])
+            if prefix.split_string:
+                return _Peeled(
+                    (),
+                    unparseable="env -S 把字符串拆成命令，无法静态判断",
+                    text=" ".join(("env -S", *prefix.split_value)),
+                )
+            if prefix.chdir:
+                opaque = opaque or "env -C / --chdir 改变了命令所在的目录"
+            rest = list(prefix.words)
+        elif name in COMMAND_WRAPPERS:
+            flags, args = WRAPPER_OPTIONS.get(name, _NO_OPTIONS)
+            rest, _ = _strip_options(rest[1:], flags, args)
+        elif _ASSIGNMENT_PATTERN.fullmatch(rest[0]):
+            rest = rest[1:]
         else:
-            segments[-1].append(token)
-    return segments
+            break
+    return _Peeled(rest, opaque)
+
+
+def _write_targets(words: Sequence[str]) -> list[str]:
+    """rm / mv / rmdir 的操作数、tee 的文件参数与写重定向的目标（解析前的原文）。"""
+    command = words[0] if words and not is_operator(words[0]) else ""
+    name = program_name(command) if command else ""
+    deletes = name in DELETE_COMMANDS
+    takes_paths = deletes or name in WRITE_ARGUMENT_COMMANDS
+    targets: list[str] = []
+    options_ended = False
+    index = 1 if command else 0
+    while index < len(words):
+        token = words[index]
+        if is_redirect(token) or is_input_redirect(token):
+            target = words[index + 1] if index + 1 < len(words) else ""
+            if target and _writes_file(token, target):
+                targets.append(target)
+            index += 2
+        elif _is_fd_number(words, index):
+            index += 1
+        elif not options_ended and token.startswith("-"):
+            options_ended = token == "--"
+            if deletes:
+                targets.extend(_inline_move_targets(name, token))
+            index += 1
+        else:
+            # tee /dev/null 与重定向到 /dev/null 一样只是丢弃输出。
+            if takes_paths and token not in SINK_REDIRECT_TARGETS:
+                targets.append(token)
+            index += 1
+    return targets
 
 
 def is_command_separator(token: str) -> bool:
@@ -417,39 +862,85 @@ def is_supported_operator(token: str) -> bool:
     return is_command_separator(token) or token in REDIRECT_OPERATORS
 
 
-def _segment_targets(
-    words: Sequence[str],
-    *,
-    cwd: Path,
-    boundary: WorkspaceBoundary,
-) -> list[Path]:
-    command = words[0] if words and not is_operator(words[0]) else ""
-    name = program_name(command) if command else ""
-    deletes = name in DELETE_COMMANDS
-    operands: list[str] = []
-    redirects: list[str] = []
-    options_ended = False
-    index = 1 if command else 0
-    while index < len(words):
-        token = words[index]
-        if is_redirect(token) or is_input_redirect(token):
-            target = words[index + 1] if index + 1 < len(words) else ""
-            if _writes_file(token, target):
-                redirects.append(target)
+def _substitution_bodies(text: str) -> list[str]:
+    """找出命令替换 `$(…)` 与反引号里的内容；单引号里与反斜杠转义的不算。"""
+    bodies: list[str] = []
+    quote = ""
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if char == "\\" and quote != "'":
             index += 2
-        elif _is_fd_number(words, index):
+        elif char == "'":
+            quote = "'"
             index += 1
-        elif not options_ended and token.startswith("-"):
-            options_ended = token == "--"
-            if deletes:
-                operands.extend(_inline_move_targets(name, token))
+        elif quote == "'":
+            if char == "'":
+                quote = ""
             index += 1
+        elif char == '"':
+            quote = "" if quote == '"' else '"'
+            index += 1
+        elif char == "`":
+            end = text.find("`", index + 1)
+            end = len(text) if end == -1 else end
+            bodies.append(text[index + 1 : end])
+            index = end + 1
+        elif text.startswith("$(", index):
+            end = _close_substitution(text, index + 2)
+            bodies.append(text[index + 2 : end])
+            index = end + 1
         else:
-            operands.append(token)
             index += 1
-    explicit = [*redirects, *(operands if deletes else [])]
-    resolved = (_resolve_target(raw, cwd) for raw in explicit)
-    return [path for path in resolved if path is not None and not boundary.contains(path)]
+    return bodies
+
+
+def _close_substitution(text: str, start: int) -> int:
+    depth = 1
+    for index in range(start, len(text)):
+        if text[index] == "(":
+            depth += 1
+        elif text[index] == ")":
+            depth -= 1
+            if depth == 0:
+                return index
+    return len(text)
+
+
+def _union(*groups: _Dirs) -> _Dirs:
+    merged: list[Path | None] = []
+    for group in groups:
+        for item in group:
+            if item not in merged:
+                merged.append(item)
+    # 可能的目录太多时不再逐个跟踪，按「判断不了」处理。
+    if len(merged) >= MAX_TRACKED_DIRS:
+        del merged[MAX_TRACKED_DIRS - 1 :]
+        if None not in merged:
+            merged.append(None)
+    return tuple(merged) or _UNDETERMINED
+
+
+def _normalize(path: Path) -> Path:
+    return Path(os.path.normpath(str(path)))
+
+
+def _physical(path: Path | None) -> Path | None:
+    if path is None:
+        return None
+    try:
+        return path.resolve()
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def _expand_home(raw: str) -> str:
+    home = str(Path.home())
+    return raw.replace("${HOME}", home).replace("$HOME", home)
+
+
+def _shorten(text: str) -> str:
+    return text if len(text) <= _MAX_SUMMARY else text[:_MAX_SUMMARY] + "…"
 
 
 def _inline_move_targets(name: str, option: str) -> list[str]:
@@ -473,17 +964,3 @@ def _is_fd_number(words: Sequence[str], index: int) -> bool:
     if not words[index].isdigit() or index + 1 >= len(words):
         return False
     return is_redirect(words[index + 1]) or is_input_redirect(words[index + 1])
-
-
-def _resolve_target(raw: str, cwd: Path) -> Path | None:
-    home = str(Path.home())
-    expanded = raw.replace("${HOME}", home).replace("$HOME", home)
-    if "$" in expanded:
-        return None
-    try:
-        path = Path(expanded).expanduser()
-        if not path.is_absolute():
-            path = cwd / path
-        return path.resolve()
-    except (OSError, RuntimeError, ValueError):
-        return None

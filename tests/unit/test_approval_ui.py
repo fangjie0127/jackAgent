@@ -22,6 +22,7 @@ def _request(
     can_remember: bool = True,
     remember_scope: str | None = None,
     outside_targets: tuple[str, ...] = (),
+    undetermined: tuple[str, ...] = (),
 ) -> ApprovalRequest:
     return ApprovalRequest(
         call_id="c1",
@@ -33,6 +34,7 @@ def _request(
         can_remember=can_remember,
         remember_scope=remember_scope,
         outside_targets=outside_targets,
+        undetermined=undetermined,
     )
 
 
@@ -112,6 +114,26 @@ def test_format_approval_prompt_lists_outside_targets_in_red_without_remember() 
     assert "记住：" not in prompt
     assert "[3]" not in prompt
     assert "命令：rm -rf /elsewhere/x /elsewhere/y" in prompt
+
+
+def test_format_approval_prompt_explains_undetermined_targets_in_red() -> None:
+    prompt = format_approval_prompt(
+        _request(
+            tool="run_shell",
+            risk=RiskLevel.EXEC,
+            summary="命令：cd $D && rm -rf x",
+            can_remember=False,
+            undetermined=("rm -rf x（cd 的目标是变量或命令替换）",),
+        )
+    )
+
+    assert (
+        "\x1b[31m警告：该命令里有删除或写文件的操作，"
+        "但判断不了目标是不是在工作区之内，需要你确认："
+        "rm -rf x（cd 的目标是变量或命令替换）\x1b[0m" in prompt
+    )
+    assert "工作区之外的路径" not in prompt
+    assert "[3]" not in prompt
 
 
 def test_interactive_approval_loops_on_invalid_input_and_returns_choice() -> None:

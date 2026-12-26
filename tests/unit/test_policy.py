@@ -504,3 +504,28 @@ def test_non_interactive_approval_for_outside_target_explains_path_instead_of_fl
     assert "请改用 --approval" not in error.message
     assert "--approval readonly" not in error.message
     assert "--approval auto" not in error.message
+
+
+def test_non_interactive_approval_for_undetermined_target_explains_reason() -> None:
+    request = ApprovalRequest(
+        call_id="c1",
+        tool="run_shell",
+        risk=RiskLevel.EXEC,
+        args={"command": "rm -rf $X"},
+        summary="命令：rm -rf $X",
+        dangerous=False,
+        can_remember=False,
+        undetermined=("rm -rf $X（目标含变量或命令替换，无法确定）",),
+    )
+    with pytest.raises(ApprovalUnavailableError) as exc_info:
+        non_interactive_approval(request)
+    error = exc_info.value
+    assert error.code == "approval_unavailable"
+    assert "非交互模式" in error.message
+    assert (
+        "命令里有删除或写文件的操作，但判断不了目标是不是在工作区之内"
+        "（rm -rf $X（目标含变量或命令替换，无法确定））" in error.message
+    )
+    assert "auto 策略下这类操作必须由用户确认" in error.message
+    assert "工作区之外的路径" not in error.message
+    assert "请改用 --approval" not in error.message

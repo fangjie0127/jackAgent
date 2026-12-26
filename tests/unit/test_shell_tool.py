@@ -572,13 +572,16 @@ def test_auto_relative_and_home_targets_resolve_before_prompting(
         "cd {outside} && echo hi",
         "echo $(pwd)",
         "echo `pwd`",
-        "T={outside}; echo x > $T/log.txt",
+        "cd $D && echo hi",
+        "cd build && rm -rf x",
+        'echo "$(date)" > out.txt',
     ],
 )
-def test_auto_commands_that_cannot_be_analyzed_are_not_blocked(
+def test_auto_commands_without_outside_delete_or_write_are_not_blocked(
     tmp_path: Path, workdir: Path, command: str
 ) -> None:
     outside = _outside_dir(tmp_path)
+    (workdir / "build").mkdir()
     runtime, _fake, asked = _runtime(
         workdir,
         [_call(command.format(outside=outside)), AIMessage(content="完成")],
@@ -588,6 +591,121 @@ def test_auto_commands_that_cannot_be_analyzed_are_not_blocked(
 
     assert asked == []
     assert all(event.type != "approval_required" for event in events)
+
+
+def test_auto_cd_tracked_delete_prompts_with_resolved_path(
+    tmp_path: Path, workdir: Path, home_dir: Path
+) -> None:
+    zshrc = home_dir / ".zshrc"
+    zshrc.write_text("keep", encoding="utf-8")
+    commands = ["cd ~ && rm -rf .zshrc", "(cd ~ && rm -rf .zshrc)", "cd /tmp/x; rm -rf y"]
+    expected = [
+        str(zshrc.resolve()),
+        str(zshrc.resolve()),
+        str(Path("/tmp/x/y").resolve()),
+    ]
+    denied, _fake, asked = _runtime(
+        workdir,
+        [
+            message
+            for index, command in enumerate(commands)
+            for message in (_call(command, call_id=f"c{index}"), AIMessage(content="下一步"))
+        ],
+        choices=[ApprovalChoice.DENY] * len(commands),
+    )
+
+    for _ in commands:
+        list(denied.run_turn("继续"))
+
+    assert [request.outside_targets for request in asked] == [(path,) for path in expected]
+    assert all(request.undetermined == () for request in asked)
+    assert all(request.can_remember is False for request in asked)
+    assert zshrc.read_text(encoding="utf-8") == "keep"
+
+    allowed, _fake, _asked = _runtime(
+        workdir,
+        [_call("cd ~ && rm -rf .zshrc"), AIMessage(content="已删除")],
+        choices=[ApprovalChoice.ALLOW],
+    )
+
+    events = list(allowed.run_turn("删除"))
+
+    assert _tool_ends(events)[0].ok is True
+    assert not zshrc.exists()
+
+
+def test_auto_undetermined_target_prompts_with_reason_and_cannot_be_remembered(
+    workdir: Path,
+) -> None:
+    runtime, _fake, asked = _runtime(
+        workdir,
+        [_call("rm -rf $X"), AIMessage(content="已拒绝")],
+        choices=[ApprovalChoice.DENY],
+    )
+
+    events = list(runtime.run_turn("删除"))
+
+    request = asked[0]
+    assert request.outside_targets == ()
+    assert len(request.undetermined) == 1
+    assert "rm -rf $X" in request.undetermined[0]
+    assert request.can_remember is False
+    prompt = format_approval_prompt(request)
+    assert "判断不了目标是不是在工作区之内" in prompt
+    assert "rm -rf $X" in prompt
+    assert "[3]" not in prompt
+    assert _tool_ends(events)[0].ok is False
+
+
+def test_auto_undetermined_target_in_non_interactive_mode_explains_the_reason(
+    workdir: Path,
+) -> None:
+    unattended, _fake, _asked = _runtime(
+        workdir,
+        [_call("cd ~ && rm -rf .zshrc"), AIMessage(content="不应执行")],
+        non_interactive=True,
+    )
+
+    with pytest.raises(ApprovalUnavailableError) as info:
+        list(unattended.run_turn("删除"))
+
+    assert "工作区之外的路径" in info.value.message
+    assert "请改用 --approval" not in info.value.message
+
+    unexplained, _fake, _asked = _runtime(
+        workdir,
+        [_call("rm -rf $X"), AIMessage(content="不应执行")],
+        non_interactive=True,
+    )
+
+    with pytest.raises(ApprovalUnavailableError) as info:
+        list(unexplained.run_turn("删除"))
+
+    message = info.value.message
+    assert "有删除或写文件的操作，但判断不了目标是不是在工作区之内" in message
+    assert "rm -rf $X" in message
+    assert "工作区之外的路径" not in message
+    assert "请改用 --approval" not in message
+
+
+def test_shell_child_pwd_is_the_resolved_cwd(
+    tmp_path: Path, workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sub = workdir / "sub"
+    sub.mkdir()
+    link = workdir / "link"
+    link.symlink_to(sub, target_is_directory=True)
+    monkeypatch.setenv("PWD", str(link))
+    monkeypatch.chdir(workdir)
+    runtime, _fake, _ = _runtime(
+        workdir,
+        [_call('echo "$PWD"', cwd="sub"), AIMessage(content="完成")],
+    )
+
+    events = list(runtime.run_turn("查看目录"))
+
+    output = json.loads(_tool_ends(events)[0].text or "")["output"]
+    assert output.strip() == str(sub.resolve())
 
 
 def test_shell_subprocess_does_not_inherit_secret_env_names(

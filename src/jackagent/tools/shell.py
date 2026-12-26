@@ -67,11 +67,15 @@ def create_run_shell_tool(settings: ShellSettings) -> BaseTool:
                 call_id=call_id,
             )
         started = time.monotonic()
+        env = filter_subprocess_env(os.environ, settings.env_passthrough)
+        # Why: shell 会沿用继承来的 PWD（只要它指向同一目录），固定成解析后的路径，
+        # 让 `cd ..` 这类逻辑路径与审批按 resolved_cwd 跟踪的结果一致。
+        env["PWD"] = str(resolved_cwd)
         process = subprocess.Popen(
             command,
             shell=True,
             cwd=resolved_cwd,
-            env=filter_subprocess_env(os.environ, settings.env_passthrough),
+            env=env,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,

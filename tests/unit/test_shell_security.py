@@ -8,11 +8,12 @@ from jackagent.security.paths import WorkspaceBoundary
 from jackagent.security.policy import ApprovalAction, ApprovalPolicy, ApprovalPolicyEngine
 from jackagent.security.shell import (
     INTERPRETER_PROGRAMS,
+    ShellThreat,
     is_interpreter,
     is_operator,
     logical_lines,
-    outside_write_targets,
     rememberable_command,
+    shell_threat,
     shell_tokens,
 )
 from jackagent.tools.registry import RiskLevel
@@ -75,33 +76,48 @@ OUTSIDE_CASES: tuple[tuple[str, str], ...] = (
     ("command -- rm -rf {out}/x", "{out}/x"),
     ("env --chdir=/tmp rm -rf {out}/x", "{out}/x"),
     ("env --debug rm -rf {out}/x", "{out}/x"),
+    ("cd {out} && rm -rf x", "{out}/x"),
+    ("cd {out}\nrm -rf ./x", "{out}/x"),
+    ("(cd {out} && rm -rf x)", "{out}/x"),
+    ("{{ cd {out}; }}; rm -rf x", "{out}/x"),
+    ("pushd {out} && rm -rf x", "{out}/x"),
+    ("env -C {out} rm -rf {out}/x", "{out}/x"),
+    ("echo x | tee -a {out}/log.txt", "{out}/log.txt"),
+    ('echo "$(rm -rf {out}/x)"', "{out}/x"),
+    ("echo `rm -rf {out}/x`", "{out}/x"),
+    ("popd\nrm -rf {out}/x", "{out}/x"),
 )
 
-UNJUDGED_COMMANDS: tuple[str, ...] = (
-    "echo 'unbalanced",
+# 目录或目标判断不了、但带删除或写入的命令：需要审批。
+UNDETERMINED_COMMANDS: tuple[str, ...] = (
     'rm -rf "a',
-    "echo `rm -rf /outside`",
-    'echo "$(rm -rf /outside)"',
-    "cd /x && rm -rf /outside",
-    "rm -rf /outside; cd /x",
-    "cd /x\nrm -rf /outside",
-    "(cd /x && rm -rf /outside)",
-    "popd\nrm -rf /outside",
-    "cd /x\nthen rm -rf /outside",
-    "CD /x && rm -rf /outside",
-    "env cd /x && rm -rf /outside",
-    "Pushd /x\nrm -rf /outside",
-    "eval 'rm -rf /outside'",
-    "EVAL 'rm -rf /outside'",
     "cat <<(rm -rf /outside)",
     "diff <(a)<(rm -rf /outside)",
-    "sh -c 'rm -rf /outside'",
-    "env sh -c 'rm -rf /outside'",
     "env -S 'rm -rf /outside'",
-    "xargs rm -rf /outside",
-    "busybox rm -rf /outside",
     "rm -rf $UNKNOWN/x",
     "for f in a b; do rm -rf $f; done",
+)
+
+# 不在拦截范围内的写法（第 9 条 e）：保持不判。
+UNJUDGED_COMMANDS: tuple[str, ...] = (
+    "echo 'unbalanced",
+    "eval 'rm -rf /outside'",
+    "EVAL 'rm -rf /outside'",
+    "sh -c 'rm -rf /outside'",
+    "env sh -c 'rm -rf /outside'",
+    "python -c 'import os; os.remove(\"/outside/x\")'",
+    "find /outside -delete",
+    "find . -name x -exec rm -rf {} +",
+    "xargs rm -rf /outside",
+    "busybox rm -rf /outside",
+    "cp a /outside/b",
+    "dd if=/dev/zero of=/outside/x",
+    "truncate -s 0 /outside/x",
+    "sed -i '' a.txt",
+    "ln -s a /outside/l",
+    "tar -cf /outside/a.tgz .",
+    "curl -o /outside/x http://example.com",
+    "git config --global user.name x",
     "cat > out.sh <<'EOF'\nrm -rf /outside\nEOF",
     "cat <<EOF\nunterminated\nrm -rf /outside",
 )
@@ -120,7 +136,11 @@ def outside(workdir: Path) -> Path:
 
 
 def _targets(workdir: Path, boundary: WorkspaceBoundary, command: str) -> tuple[Path, ...]:
-    return outside_write_targets(command, cwd=workdir, boundary=boundary)
+    return shell_threat(command, cwd=workdir, boundary=boundary).outside
+
+
+def _undetermined(workdir: Path, boundary: WorkspaceBoundary, command: str) -> tuple[str, ...]:
+    return shell_threat(command, cwd=workdir, boundary=boundary).undetermined
 
 
 def test_shell_tokens_splits_operators_and_reports_unparseable_commands() -> None:
@@ -170,7 +190,6 @@ def test_logical_lines_split_only_outside_quotes() -> None:
         "cat <<< word",
         "touch a && rm b",
         "ls | grep x",
-        "rm -rf $UNKNOWN/x",
         "FOO=1 rm -rf build",
         "env rm -rf build",
         "command -v rm",
@@ -207,17 +226,19 @@ def test_outside_delete_and_redirect_targets_are_flagged(
     assert _targets(workdir, boundary, command) == resolved
 
 
+def _outside(cwd: Path, boundary: WorkspaceBoundary, command: str) -> tuple[Path, ...]:
+    return shell_threat(command, cwd=cwd, boundary=boundary).outside
+
+
 def test_relative_targets_resolve_against_call_cwd(
     workdir: Path, boundary: WorkspaceBoundary
 ) -> None:
     sub = workdir / "sub"
     sub.mkdir()
 
-    assert outside_write_targets("rm -rf ../build", cwd=sub, boundary=boundary) == ()
-    assert outside_write_targets("rm -rf ../build", cwd=workdir, boundary=boundary) == (
-        (workdir.parent / "build").resolve(),
-    )
-    assert outside_write_targets("mv a.txt ../../moved.txt", cwd=sub, boundary=boundary) == (
+    assert _outside(sub, boundary, "rm -rf ../build") == ()
+    assert _outside(workdir, boundary, "rm -rf ../build") == ((workdir.parent / "build").resolve(),)
+    assert _outside(sub, boundary, "mv a.txt ../../moved.txt") == (
         (workdir.parent / "moved.txt").resolve(),
     )
 
@@ -232,10 +253,17 @@ def test_extra_dirs_are_writable_and_readonly_dirs_are_not(workdir: Path, outsid
 
 
 @pytest.mark.parametrize("command", UNJUDGED_COMMANDS)
-def test_unanalyzable_commands_are_never_judged(
+def test_out_of_scope_commands_are_not_judged(
     workdir: Path, boundary: WorkspaceBoundary, command: str
 ) -> None:
-    assert _targets(workdir, boundary, command) == ()
+    assert shell_threat(command, cwd=workdir, boundary=boundary) == ShellThreat()
+
+
+@pytest.mark.parametrize("command", UNDETERMINED_COMMANDS)
+def test_undetermined_commands_need_approval(
+    workdir: Path, boundary: WorkspaceBoundary, command: str
+) -> None:
+    assert _undetermined(workdir, boundary, command) != ()
 
 
 def test_heredoc_body_is_skipped_but_surrounding_commands_are_judged(
@@ -248,6 +276,316 @@ def test_heredoc_body_is_skipped_but_surrounding_commands_are_judged(
     assert _targets(workdir, boundary, body) == ()
     assert _targets(workdir, boundary, redirected) == ((outside / "out.sh").resolve(),)
     assert _targets(workdir, boundary, after) == ((outside / "b.txt").resolve(),)
+
+
+# 第 9 条表格：每一行期望结果一个用例。
+
+
+def test_table_cd_home_then_rm_needs_approval(
+    workdir: Path, boundary: WorkspaceBoundary, home_dir: Path
+) -> None:
+    assert _targets(workdir, boundary, "cd ~ && rm -rf .zshrc") == (
+        (home_dir / ".zshrc").resolve(),
+    )
+
+
+def test_table_subshell_cd_home_then_rm_needs_approval(
+    workdir: Path, boundary: WorkspaceBoundary, home_dir: Path
+) -> None:
+    assert _targets(workdir, boundary, "(cd ~ && rm -rf .ssh)") == ((home_dir / ".ssh").resolve(),)
+    # 括号退出后目录恢复：之后的相对目标仍在工作区内。
+    assert _targets(workdir, boundary, "(cd ~); rm -rf .zshrc") == ()
+
+
+def test_table_cd_outside_then_rm_relative_needs_approval(
+    workdir: Path, boundary: WorkspaceBoundary
+) -> None:
+    assert _targets(workdir, boundary, "cd /tmp/x; rm -rf y") == (Path("/tmp/x/y").resolve(),)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "env -C ~ rm -rf .zshrc",
+        "env --chdir=/tmp rm -rf x",
+        "env -C /tmp rm -rf x",
+        "env -C/tmp rm -rf x",
+        "env -iC /tmp rm -rf x",
+    ],
+)
+def test_table_env_chdir_with_relative_rm_needs_approval(
+    workdir: Path, boundary: WorkspaceBoundary, command: str
+) -> None:
+    assert _undetermined(workdir, boundary, command) != ()
+
+
+@pytest.mark.parametrize(
+    "command", ["rm -rf $X", "T=~/x; rm -rf $T", "rm -rf ${X:-~/x}", 'rm -rf "$X"']
+)
+def test_table_rm_operand_with_variable_needs_approval(
+    workdir: Path, boundary: WorkspaceBoundary, command: str
+) -> None:
+    assert _undetermined(workdir, boundary, command) != ()
+
+
+def test_table_tee_outside_file_needs_approval(
+    workdir: Path, boundary: WorkspaceBoundary, home_dir: Path
+) -> None:
+    assert _targets(workdir, boundary, "tee ~/.zshrc") == ((home_dir / ".zshrc").resolve(),)
+    assert _targets(workdir, boundary, "echo x | tee -a ~/.zshrc") == (
+        (home_dir / ".zshrc").resolve(),
+    )
+
+
+def test_table_cd_into_workspace_subdir_then_rm_is_allowed(
+    workdir: Path, boundary: WorkspaceBoundary
+) -> None:
+    (workdir / "build").mkdir()
+
+    assert shell_threat("cd build && rm -rf x", cwd=workdir, boundary=boundary) == ShellThreat()
+
+
+@pytest.mark.parametrize("command", ["cd .. && echo hi", "cd $D && echo hi", "cd - && echo hi"])
+def test_table_cd_without_delete_or_write_is_not_judged(
+    workdir: Path, boundary: WorkspaceBoundary, command: str
+) -> None:
+    assert shell_threat(command, cwd=workdir, boundary=boundary) == ShellThreat()
+
+
+def test_table_substitution_outside_target_position_is_allowed(
+    workdir: Path, boundary: WorkspaceBoundary
+) -> None:
+    assert shell_threat('echo "$(date)" > out.txt', cwd=workdir, boundary=boundary) == (
+        ShellThreat()
+    )
+
+
+@pytest.mark.parametrize("command", ["rm -rf build", "echo hi > /dev/null"])
+def test_table_rm_in_workspace_and_dev_null_redirect_are_allowed(
+    workdir: Path, boundary: WorkspaceBoundary, command: str
+) -> None:
+    assert shell_threat(command, cwd=workdir, boundary=boundary) == ShellThreat()
+
+
+# 第 9 条 a：跟踪 cd / pushd、子 shell、花括号组。
+
+
+def test_cd_targets_are_resolved_relative_to_previous_cwd(
+    workdir: Path, boundary: WorkspaceBoundary, outside: Path
+) -> None:
+    (workdir / "sub").mkdir()
+
+    assert _targets(workdir, boundary, "cd sub && cd .. && rm -rf x") == ()
+    assert _targets(workdir, boundary, "cd sub && cd ../.. && rm -rf x") == (
+        (workdir.parent / "x").resolve(),
+    )
+    assert _targets(workdir, boundary, f"cd {outside} && cd sub && rm -rf x") == (
+        (outside / "sub" / "x").resolve(),
+    )
+    assert _targets(workdir, boundary, "cd && rm -rf x") == (Path.home().joinpath("x").resolve(),)
+    assert _targets(workdir, boundary, "cd -- -weird && rm -rf x") == ()
+    assert _targets(workdir, boundary, "cd -P sub && rm -rf x") == ()
+
+
+def test_cd_that_may_fail_keeps_both_directories(
+    workdir: Path, boundary: WorkspaceBoundary, outside: Path
+) -> None:
+    # `cd sub` 失败时目录不变，随后的 `cd ..` 会落到工作区外面。
+    assert _targets(workdir, boundary, "cd sub; cd ..; rm -rf x") == (
+        (workdir.parent / "x").resolve(),
+    )
+    assert _targets(workdir, boundary, f"cd {outside} || echo hi") == ()
+
+
+def test_pushd_literal_path_is_tracked_and_other_forms_are_undetermined(
+    workdir: Path, boundary: WorkspaceBoundary, outside: Path
+) -> None:
+    assert _targets(workdir, boundary, f"pushd {outside} && rm -rf x") == (
+        (outside / "x").resolve(),
+    )
+    for command in ("pushd; rm -rf x", "pushd -n /x; rm -rf x", "popd; rm -rf x"):
+        assert _undetermined(workdir, boundary, command) != (), command
+
+
+def test_wrapped_cd_forms_change_the_tracked_directory(
+    workdir: Path, boundary: WorkspaceBoundary, outside: Path
+) -> None:
+    for command in (
+        f"command cd {outside} && rm -rf x",
+        f"builtin cd {outside} && rm -rf x",
+        f"env cd {outside} && rm -rf x",
+        f"time cd {outside} && rm -rf x",
+        f"if true; then cd {outside}; rm -rf x; fi",
+    ):
+        assert _targets(workdir, boundary, command) == ((outside / "x").resolve(),), command
+
+
+def test_brace_group_keeps_cd_but_subshell_pipeline_and_background_do_not(
+    workdir: Path, boundary: WorkspaceBoundary, outside: Path
+) -> None:
+    target = ((outside / "x").resolve(),)
+
+    assert _targets(workdir, boundary, f"{{ cd {outside}; }}; rm -rf x") == target
+    assert _targets(workdir, boundary, f"cd {outside} & rm -rf x") == ()
+    assert _targets(workdir, boundary, f"{{ cd {outside}; }} & rm -rf x") == ()
+    assert _targets(workdir, boundary, f"cd {outside} | rm -rf x") == ()
+    assert _targets(workdir, boundary, f"(cd {outside}) | rm -rf x") == ()
+
+
+def test_function_body_is_not_assumed_to_keep_the_directory(
+    workdir: Path, boundary: WorkspaceBoundary, outside: Path
+) -> None:
+    for command in (
+        f"f() {{ cd {outside}; }}; f; rm -rf x",
+        f"function f {{ cd {outside}; }}; f; rm -rf x",
+        f"f() {{ rm -rf {outside}/x; }}",
+    ):
+        threat = shell_threat(command, cwd=workdir, boundary=boundary)
+        assert threat.outside or threat.undetermined, command
+
+
+# 第 9 条 b：目录判断不了时，有删除或写入才要求审批。
+
+
+def test_connectors_follow_conservative_semantics(
+    workdir: Path, boundary: WorkspaceBoundary, outside: Path
+) -> None:
+    target = ((outside / "x").resolve(),)
+
+    assert _targets(workdir, boundary, f"cd {outside} && rm -rf x") == target
+    assert _targets(workdir, boundary, f"cd {outside}; rm -rf x") == target
+    assert _targets(workdir, boundary, f"cd {outside}\nrm -rf x") == target
+    # `||` 之后的 rm 只在 cd 失败时执行，目录两种可能都存在，按判断不了处理。
+    assert _targets(workdir, boundary, "cd sub || rm -rf x") == ()
+    assert _undetermined(workdir, boundary, "cd sub || rm -rf x") != ()
+    assert _undetermined(workdir, boundary, f"cd {outside} || rm -rf x") != ()
+
+
+def test_lists_continued_on_the_next_line_are_judged_like_one_line(
+    workdir: Path, boundary: WorkspaceBoundary, outside: Path
+) -> None:
+    target = ((outside / "x").resolve(),)
+
+    assert _targets(workdir, boundary, f"cd {outside} &&\\\n rm -rf x") == target
+    assert _targets(workdir, boundary, f"cd {outside} &&\n rm -rf x") == target
+    assert _undetermined(workdir, boundary, "cd sub ||\n rm -rf x") != ()
+    assert _targets(workdir, boundary, f"cd {outside} |\\\n rm -rf x") == ()
+
+
+def test_undetermined_directory_needs_approval_only_with_delete_or_write(
+    workdir: Path, boundary: WorkspaceBoundary
+) -> None:
+    harmless = [
+        "cd $D && echo hi",
+        "cd - && ls",
+        "popd && echo hi",
+        'eval "$SCRIPT" && echo done',
+        "source setup.sh && echo done",
+        ". setup.sh && echo done",
+        "env -C ~ ls",
+    ]
+    for command in harmless:
+        assert shell_threat(command, cwd=workdir, boundary=boundary) == ShellThreat(), command
+
+    for command in [
+        "cd $D && rm -rf x",
+        "cd - && rm -rf x",
+        "popd && rm -rf x",
+        "pushd && rm -rf x",
+        'eval "$SCRIPT"; rm -rf x',
+        "source setup.sh; rm -rf x",
+        ". setup.sh; echo hi > out.txt",
+        "env -C ~ rm -rf x",
+        "env --chdir=/tmp echo hi > x",
+    ]:
+        assert _undetermined(workdir, boundary, command) != (), command
+
+
+def test_absolute_targets_are_judged_even_when_directory_is_undetermined(
+    workdir: Path, boundary: WorkspaceBoundary, outside: Path
+) -> None:
+    for command in (
+        f"cd $D && rm -rf {outside}/x",
+        f"env -C ~ rm -rf {outside}/x",
+        f"env --chdir=/tmp rm -rf {outside}/x",
+        f"cd - ; rm -rf {outside}/x",
+    ):
+        assert _targets(workdir, boundary, command) == ((outside / "x").resolve(),), command
+
+
+def test_unparseable_line_with_delete_words_needs_approval_and_blurs_the_directory(
+    workdir: Path, boundary: WorkspaceBoundary, outside: Path
+) -> None:
+    assert _undetermined(workdir, boundary, 'rm -rf "a') != ()
+    assert _undetermined(workdir, boundary, "cat <<(rm -rf /outside)") != ()
+    for command in ("env -S 'rm -rf /outside'", "env -S'rm -rf /outside'"):
+        assert _undetermined(workdir, boundary, command) != (), command
+    assert _undetermined(workdir, boundary, f"cat <<(cd {outside})\nrm -rf x") != ()
+    # 拆不了但没有删除或写入：照旧不判。
+    assert shell_threat("echo 'unbalanced", cwd=workdir, boundary=boundary) == ShellThreat()
+    assert shell_threat("cat <<(ls)", cwd=workdir, boundary=boundary) == ShellThreat()
+
+
+# 第 9 条 c、d：目标含变量或命令替换、tee 的文件参数。
+
+
+def test_substitution_or_variable_in_target_position_needs_approval(
+    workdir: Path, boundary: WorkspaceBoundary
+) -> None:
+    for command in [
+        "echo hi >$F",
+        'echo hi >>"$LOG"',
+        'rm -rf "$X"',
+        "mv a.txt $DEST",
+        "rmdir $DIR",
+        "rm -rf `cat list`",
+        "tee $OUT",
+    ]:
+        assert _undetermined(workdir, boundary, command) != (), command
+
+    for command in [
+        'echo "$(date)" > out.txt',
+        "echo $HOME > out.txt",
+        "rm -rf $HOME/cache",
+        'rm -rf "${HOME}"/cache',
+    ]:
+        assert _undetermined(workdir, boundary, command) == (), command
+
+
+def test_substitution_bodies_are_judged_like_commands(
+    workdir: Path, boundary: WorkspaceBoundary, outside: Path
+) -> None:
+    target = ((outside / "x").resolve(),)
+
+    assert _targets(workdir, boundary, f'echo "$(rm -rf {outside}/x)"') == target
+    assert _targets(workdir, boundary, f"echo `rm -rf {outside}/x`") == target
+    assert _targets(workdir, boundary, f"echo $(rm -rf {outside}/x)") == target
+    assert _targets(workdir, boundary, f'echo "${{INFO:-$(rm -rf {outside}/x)}}"') == target
+    assert _targets(workdir, boundary, f"cat <<EOF\n$(rm -rf {outside}/x)\nEOF") == target
+    assert _targets(workdir, boundary, f'cat <<< "$(rm -rf {outside}/x)"') == target
+    assert _targets(workdir, boundary, f'cd {outside} && echo "$(rm -rf x)"') == target
+    assert shell_threat('echo "$(rm -rf build)"', cwd=workdir, boundary=boundary) == ShellThreat()
+    # 单引号里与反斜杠转义的替换不会执行。
+    for command in [
+        f"echo '$(rm -rf {outside}/x)'",
+        f"echo \\$(rm -rf {outside}/x)",
+        f"cat <<'EOF'\n$(rm -rf {outside}/x)\nEOF",
+    ]:
+        assert shell_threat(command, cwd=workdir, boundary=boundary) == ShellThreat(), command
+
+
+def test_tee_file_arguments_are_write_targets(
+    workdir: Path, boundary: WorkspaceBoundary, outside: Path
+) -> None:
+    assert _targets(workdir, boundary, "echo x | tee out.txt more.txt") == ()
+    assert _targets(workdir, boundary, f"echo x | tee -a {outside}/log.txt") == (
+        (outside / "log.txt").resolve(),
+    )
+    assert _targets(workdir, boundary, f"echo x | tee out.txt {outside}/log.txt") == (
+        (outside / "log.txt").resolve(),
+    )
+    assert _targets(workdir, boundary, "tee -- -weird") == ()
+    assert _targets(workdir, boundary, "echo hi | tee /dev/null") == ()
 
 
 @pytest.mark.parametrize("program", sorted(INTERPRETER_PROGRAMS))
@@ -480,7 +818,7 @@ def test_auto_engine_asks_for_outside_targets_and_never_remembers_them(
     assert engine.action_for(RiskLevel.EXEC, "run_shell", inside) is ApprovalAction.ALLOW
     assert engine.action_for(RiskLevel.EXEC, "run_shell", outside_call) is ApprovalAction.ASK
     assert engine.requires_interrupt(RiskLevel.EXEC, "run_shell", outside_call) is True
-    assert engine.outside_targets("run_shell", outside_call) == (target,)
+    assert engine.path_threat("run_shell", outside_call) == ShellThreat(outside=(target,))
     assert engine.can_remember(RiskLevel.EXEC, "run_shell", outside_call) is False
     assert engine.remember(RiskLevel.EXEC, "run_shell", outside_call) is False
     assert engine.dangerous_reason(RiskLevel.EXEC, "run_shell", outside_call) is None
@@ -492,13 +830,32 @@ def test_auto_engine_ignores_targets_it_cannot_resolve(
     engine = ApprovalPolicyEngine(ApprovalPolicy.AUTO, boundary=boundary)
     redirect = f"echo x > {outside}/log"
 
-    assert engine.outside_targets("write_file", {"file_path": "../x"}) == ()
-    assert engine.outside_targets("run_shell", {"command": 5}) == ()
-    assert engine.outside_targets("run_shell", {"command": redirect, "cwd": 5}) == ()
-    assert engine.outside_targets("run_shell", {"command": redirect, "cwd": str(outside)}) == ()
-    assert engine.action_for(RiskLevel.EXEC, "run_shell", {"command": "cd /x && rm -rf /x"}) is (
+    assert engine.path_threat("write_file", {"file_path": "../x"}) == ShellThreat()
+    assert engine.path_threat("run_shell", {"command": 5}) == ShellThreat()
+    assert engine.path_threat("run_shell", {"command": redirect, "cwd": 5}) == ShellThreat()
+    assert engine.path_threat("run_shell", {"command": redirect, "cwd": str(outside)}) == (
+        ShellThreat()
+    )
+    assert engine.action_for(RiskLevel.EXEC, "run_shell", {"command": "cd /x && echo hi"}) is (
         ApprovalAction.ALLOW
     )
+
+
+def test_auto_engine_asks_for_undetermined_targets_and_never_remembers_them(
+    workdir: Path, boundary: WorkspaceBoundary
+) -> None:
+    engine = ApprovalPolicyEngine(ApprovalPolicy.AUTO, boundary=boundary)
+    for command in ("rm -rf $X", "cd ~ && rm -rf .zshrc", "env -C ~ rm -rf .zshrc"):
+        call = {"command": command}
+
+        assert engine.action_for(RiskLevel.EXEC, "run_shell", call) is ApprovalAction.ASK, command
+        assert engine.can_remember(RiskLevel.EXEC, "run_shell", call) is False, command
+        assert engine.remember(RiskLevel.EXEC, "run_shell", call) is False, command
+        assert engine.dangerous_reason(RiskLevel.EXEC, "run_shell", call) is None, command
+
+    harmless = {"command": "cd $D && echo hi"}
+    assert engine.path_threat("run_shell", harmless) == ShellThreat()
+    assert engine.action_for(RiskLevel.EXEC, "run_shell", harmless) is ApprovalAction.ALLOW
 
 
 def test_auto_engine_keeps_hard_denies_and_other_risks_unchanged(
@@ -522,9 +879,9 @@ def test_ask_and_readonly_policies_do_not_use_outside_targets(
     readonly = ApprovalPolicyEngine(ApprovalPolicy.READONLY, boundary=boundary)
     without_boundary = ApprovalPolicyEngine(ApprovalPolicy.AUTO)
 
-    assert ask.outside_targets("run_shell", call) == ()
+    assert ask.path_threat("run_shell", call) == ShellThreat()
     assert ask.action_for(RiskLevel.EXEC, "run_shell", call) is ApprovalAction.ASK
-    assert readonly.outside_targets("run_shell", call) == ()
+    assert readonly.path_threat("run_shell", call) == ShellThreat()
     assert readonly.action_for(RiskLevel.EXEC, "run_shell", call) is ApprovalAction.DENY
-    assert without_boundary.outside_targets("run_shell", call) == ()
+    assert without_boundary.path_threat("run_shell", call) == ShellThreat()
     assert without_boundary.action_for(RiskLevel.EXEC, "run_shell", call) is ApprovalAction.ALLOW

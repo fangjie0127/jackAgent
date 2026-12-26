@@ -631,7 +631,7 @@ class SessionRuntime:
             dangerous_reason = self._policy_engine.dangerous_reason(risk, name, args)
             can_remember = self._policy_engine.can_remember(risk, name, args)
             scope = self._policy_engine.remember_scope(risk, name, args)
-            outside = self._policy_engine.outside_targets(name, args)
+            threat = self._policy_engine.path_threat(name, args)
             summary = describe_tool_call(name, args, boundary=self._boundary)
             request = ApprovalRequest(
                 call_id=call_id,
@@ -643,7 +643,8 @@ class SessionRuntime:
                 can_remember=can_remember,
                 agent=agent,
                 remember_scope=None if scope is None else scope.description,
-                outside_targets=tuple(str(path) for path in outside),
+                outside_targets=tuple(str(path) for path in threat.outside),
+                undetermined=threat.undetermined,
             )
             yield self._events.approval_required(
                 call_id=call_id,

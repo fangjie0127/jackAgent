@@ -12,6 +12,9 @@ from jackagent.security.policy import (
 
 DANGEROUS_WARNING = "警告：该调用命中高风险命令规则，本次不可记住。"
 OUTSIDE_TARGETS_WARNING = "警告：该命令要删除或覆盖工作区之外的路径，需要你确认："
+UNDETERMINED_WARNING = (
+    "警告：该命令里有删除或写文件的操作，但判断不了目标是不是在工作区之内，需要你确认："
+)
 ANSI_RED = "\x1b[31m"
 ANSI_RESET = "\x1b[0m"
 
@@ -30,6 +33,9 @@ def format_approval_prompt(request: ApprovalRequest) -> str:
     if request.outside_targets:
         targets = "、".join(request.outside_targets)
         lines.append(f"{ANSI_RED}{OUTSIDE_TARGETS_WARNING}{targets}{ANSI_RESET}")
+    if request.undetermined:
+        reasons = "；".join(request.undetermined)
+        lines.append(f"{ANSI_RED}{UNDETERMINED_WARNING}{reasons}{ANSI_RESET}")
     if request.can_remember:
         lines.append("请选择：[1] 允许  [2] 拒绝  [3] 允许并记住（本会话有效）")
         if request.remember_scope is not None:
