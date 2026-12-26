@@ -370,13 +370,13 @@ def _resolve_project_trust(*, trust_project_config: bool, interactive: bool) -> 
     if not interactive:
         _warn_stderr(_project_ignored_hint(trust))
         return trust
-    choice = interactive_trust_confirmation(trust, project_config_changes())
+    choice = interactive_trust_confirmation(trust, project_config_changes(raw=trust.raw))
     if choice is TrustChoice.REMEMBER:
-        trusted = _remember_project_trust(trust.path)
+        trusted = _remember_project_trust(trust.path, raw=trust.raw)
         typer.echo(f"已信任并记住项目配置：{trusted.path}（改动后需重新确认）。", err=True)
         return trusted
     if choice is TrustChoice.THIS_RUN:
-        return ProjectTrust(trust.path, TrustStatus.THIS_RUN)
+        return ProjectTrust(trust.path, TrustStatus.THIS_RUN, raw=trust.raw)
     _warn_stderr(_project_ignored_hint(trust))
     return trust
 
@@ -389,9 +389,9 @@ def _project_ignored_hint(trust: ProjectTrust) -> str:
     )
 
 
-def _remember_project_trust(path: Path) -> ProjectTrust:
+def _remember_project_trust(path: Path, *, raw: bytes | None = None) -> ProjectTrust:
     try:
-        return remember_project_trust(path)
+        return remember_project_trust(path, raw=raw)
     except TrustStoreError as exc:
         raise ConfigError(str(exc)) from exc
 
@@ -645,8 +645,8 @@ def config_trust() -> None:
     trust = inspect_project_trust(Path.cwd())
     if trust is None:
         raise ConfigError("当前目录及其父目录未找到项目级配置 .jackagent/config.toml")
-    changes = project_config_changes()
-    trusted = _remember_project_trust(trust.path)
+    changes = project_config_changes(raw=trust.raw)
+    trusted = _remember_project_trust(trust.path, raw=trust.raw)
     typer.echo(f"已信任项目配置：{trusted.path}")
     typer.echo("配置改动后需重新确认；项目配置不能放宽审批策略。")
     for line in format_config_changes(changes):

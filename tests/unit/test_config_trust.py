@@ -383,3 +383,99 @@ def test_project_config_changes_surface_validation_errors(workdir: Path) -> None
 
     with pytest.raises(ConfigError, match=r"model\.bogus"):
         project_config_changes()
+
+
+def test_project_config_modified_after_verification_loads_the_verified_content(
+    workdir: Path,
+) -> None:
+    project = _project_config(workdir, '[model]\nname = "seen-model"\n')
+    remember_project_trust(project)
+    trust = inspect_project_trust()
+    assert trust is not None and trust.status is TrustStatus.TRUSTED
+    project.write_text('[model]\nname = "swapped-model"\n', encoding="utf-8")
+
+    config = load_config(project_trust=trust)
+
+    assert config.model.name == "seen-model"
+
+
+def test_this_run_trust_loads_the_bytes_read_at_inspection(workdir: Path) -> None:
+    project = _project_config(workdir, '[model]\nname = "seen-model"\n')
+    trust = inspect_project_trust(trust_this_run=True)
+    assert trust is not None
+    project.write_text('[model]\nname = "swapped-model"\n', encoding="utf-8")
+
+    config = load_config(project_trust=trust)
+
+    assert config.model.name == "seen-model"
+
+
+def test_remember_project_trust_records_the_verified_bytes(workdir: Path) -> None:
+    project = _project_config(workdir, '[model]\nname = "seen-model"\n')
+    trust = inspect_project_trust()
+    assert trust is not None
+    project.write_text('[model]\nname = "swapped-model"\n', encoding="utf-8")
+
+    trusted = remember_project_trust(project, raw=trust.raw)
+
+    assert trusted.status is TrustStatus.TRUSTED
+    assert trusted.raw == trust.raw
+    after = inspect_project_trust()
+    assert after is not None and after.status is TrustStatus.CHANGED
+    project.write_text('[model]\nname = "seen-model"\n', encoding="utf-8")
+    restored = inspect_project_trust()
+    assert restored is not None and restored.status is TrustStatus.TRUSTED
+
+
+def test_project_config_changes_use_the_verified_bytes(workdir: Path) -> None:
+    project = _project_config(workdir, '[model]\nname = "on-disk"\n')
+
+    changes = project_config_changes(raw=b'[model]\nname = "verified"\n')
+
+    assert [(change.key, change.before, change.after) for change in changes] == [
+        ("model.name", "deepseek-chat", "verified")
+    ]
+    assert project.read_text(encoding="utf-8") == '[model]\nname = "on-disk"\n'
+
+
+def test_project_trust_of_another_directory_is_not_loaded(
+    workdir: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    other = tmp_path / "other"
+    other_config = _write(other / ".jackagent" / "config.toml", '[model]\nname = "x"\n')
+    remember_project_trust(other_config)
+    trusts = [inspect_project_trust(other), inspect_project_trust(other, trust_this_run=True)]
+
+    for trust in trusts:
+        assert trust is not None and trust.loads_config
+        assert load_config(workdir, project_trust=trust) == Config()
+
+    warning = capsys.readouterr().err
+    assert warning.count("已按未信任处理，未加载") == len(trusts)
+    assert str(other_config) in warning
+    assert "不是当前目录" in warning
+
+
+def test_project_trust_of_the_parent_project_still_loads_in_a_subdirectory(
+    workdir: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _project_config(workdir, '[model]\nname = "project-model"\n')
+    sub = workdir / "sub"
+    sub.mkdir()
+    trust = inspect_project_trust(workdir, trust_this_run=True)
+
+    assert trust is not None
+    assert load_config(sub, project_trust=trust).model.name == "project-model"
+    assert capsys.readouterr().err == ""
+
+
+def test_project_trust_whose_config_file_is_gone_is_not_loaded(
+    workdir: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    project = _project_config(workdir, '[model]\nname = "project-model"\n')
+    trust = inspect_project_trust(workdir, trust_this_run=True)
+    assert trust is not None
+    project.unlink()
+
+    assert load_config(workdir, project_trust=trust) == Config()
+    assert "已按未信任处理，未加载" in capsys.readouterr().err

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 import tomllib
 from collections.abc import Mapping
 from pathlib import Path
@@ -317,11 +318,14 @@ def inspect_project_trust(
     project_path = find_project_config(base)
     if project_path is None:
         return None
-    if trust_this_run:
-        return ProjectTrust(project_path, TrustStatus.THIS_RUN)
     raw = _read_bytes(project_path)
     try:
-        return project_trust(project_path, raw, TrustStore() if store is None else store)
+        return project_trust(
+            project_path,
+            raw,
+            TrustStore() if store is None else store,
+            trust_this_run=trust_this_run,
+        )
     except TrustStoreError as exc:
         raise ConfigError(str(exc)) from exc
 
@@ -341,11 +345,18 @@ def load_config(
 
     trust = inspect_project_trust(base) if project_trust is None else project_trust
     if trust is not None and trust.loads_config:
-        source = str(trust.path)
-        project_layer = _validate_layer(_read_toml(trust.path), source)
-        _check_project_approval(merged, project_layer, source)
-        _check_project_env_passthrough(project_layer, source)
-        merged = _deep_merge(merged, project_layer)
+        if not _is_current_project(trust.path, base):
+            # Why: 信任是针对某一个文件的确认，换了目录就不能拿别的项目的信任来加载配置层。
+            _warn(
+                f"项目配置 {trust.path} 不是当前目录 {base} 对应的项目配置，"
+                "已按未信任处理，未加载。"
+            )
+        else:
+            source = str(trust.path)
+            project_layer = _validate_layer(_parse_toml(trust.raw, source), source)
+            _check_project_approval(merged, project_layer, source)
+            _check_project_env_passthrough(project_layer, source)
+            merged = _deep_merge(merged, project_layer)
 
     if cli_overrides:
         merged = _deep_merge(merged, _validate_layer(cli_overrides, CLI_OVERRIDE_SOURCE))
@@ -364,18 +375,21 @@ def require_model_api_key(config: Config) -> str:
     return value
 
 
-def project_config_changes(cwd: Path | None = None) -> list[ConfigChange]:
+def project_config_changes(
+    cwd: Path | None = None, *, raw: bytes | None = None
+) -> list[ConfigChange]:
     base = Path.cwd() if cwd is None else cwd
     project_path = find_project_config(base)
     if project_path is None:
         return []
+    content = _read_bytes(project_path) if raw is None else raw
     without_project = load_config(
         base,
         project_trust=ProjectTrust(project_path, TrustStatus.NONE),
     ).model_dump(mode="json")
     with_project = load_config(
         base,
-        project_trust=ProjectTrust(project_path, TrustStatus.THIS_RUN),
+        project_trust=ProjectTrust(project_path, TrustStatus.THIS_RUN, raw=content),
     ).model_dump(mode="json")
     return config_changes(without_project, with_project)
 
@@ -388,14 +402,29 @@ def _read_bytes(path: Path) -> bytes:
 
 
 def _read_toml(path: Path) -> dict[str, Any]:
+    return _parse_toml(_read_bytes(path), str(path))
+
+
+def _parse_toml(raw: bytes | None, source: str) -> dict[str, Any]:
+    if raw is None:
+        raise ConfigError(f"{source}: 缺少已校验的项目配置内容，无法加载")
     try:
-        text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as exc:
-        raise ConfigError(f"{path}: 无法读取配置文件：{exc}") from exc
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ConfigError(f"{source}: 无法读取配置文件：{exc}") from exc
     try:
         return tomllib.loads(text)
     except tomllib.TOMLDecodeError as exc:
-        raise ConfigError(f"{path}: TOML 语法错误：{exc}") from exc
+        raise ConfigError(f"{source}: TOML 语法错误：{exc}") from exc
+
+
+def _is_current_project(trust_path: Path, base: Path) -> bool:
+    current = find_project_config(base)
+    return current is not None and current.resolve() == trust_path.expanduser().resolve()
+
+
+def _warn(message: str) -> None:
+    sys.stderr.write(f"警告：{message}\n")
 
 
 APPROVAL_STRICTNESS: dict[str, int] = {"auto": 0, "ask": 1, "readonly": 2}

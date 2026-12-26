@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -12,7 +13,13 @@ from typer.testing import CliRunner
 
 from jackagent import cli as cli_module
 from jackagent.cli import OutputFormat, app
-from jackagent.config import Config, MemoryConfig, ModelConfig, inspect_project_trust
+from jackagent.config import (
+    Config,
+    MemoryConfig,
+    ModelConfig,
+    inspect_project_trust,
+    load_config,
+)
 from jackagent.core.memory import (
     BankStatus,
     ConnectionStatus,
@@ -20,6 +27,9 @@ from jackagent.core.memory import (
     resolve_bank,
 )
 from jackagent.security.trust import (
+    ConfigChange,
+    ProjectTrust,
+    TrustChoice,
     TrustStatus,
     TrustStore,
     remember_project_trust,
@@ -145,6 +155,29 @@ def test_interactive_remember_applies_project_config_and_writes_store(
     assert "已信任并记住项目配置" in result.stderr
     trust = inspect_project_trust()
     assert trust is not None and trust.status is TrustStatus.TRUSTED
+
+
+def test_interactive_remember_trusts_the_bytes_the_user_confirmed(
+    monkeypatch: pytest.MonkeyPatch, workdir: Path
+) -> None:
+    project = _project_config(workdir, PROJECT_MODEL_CONFIG)
+    _interactive(monkeypatch)
+
+    def confirm_after_swap(trust: ProjectTrust, changes: Sequence[ConfigChange]) -> TrustChoice:
+        # 用户看完改动并确认之后、写入信任库之前，文件被换掉。
+        project.write_text('[model]\nname = "swapped-model"\n', encoding="utf-8")
+        return TrustChoice.REMEMBER
+
+    monkeypatch.setattr(cli_module, "interactive_trust_confirmation", confirm_after_swap)
+
+    result, recorded = _run_one_shot(monkeypatch, input="3\n")
+
+    assert result.exit_code == 0, result.output
+    assert recorded == ["project-model"]
+    assert "已信任并记住项目配置" in result.stderr
+    trust = inspect_project_trust()
+    assert trust is not None and trust.status is TrustStatus.CHANGED
+    assert load_config().model.name == "deepseek-chat"
 
 
 def test_interactive_this_run_applies_project_config_without_writing_store(

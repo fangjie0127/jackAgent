@@ -80,6 +80,8 @@ class ProjectTrust:
     path: Path
     status: TrustStatus
     trusted_at: str | None = None
+    # 确认信任时校验过的原始字节；加载必须用同一份内容，避免确认与加载之间文件被替换。
+    raw: bytes | None = None
 
     @property
     def label(self) -> str:
@@ -225,23 +227,27 @@ def project_trust(
     trust_this_run: bool = False,
 ) -> ProjectTrust:
     if trust_this_run:
-        return ProjectTrust(config_path, TrustStatus.THIS_RUN)
+        return ProjectTrust(config_path, TrustStatus.THIS_RUN, raw=raw)
     record = store.get(config_path)
     if record is None:
-        return ProjectTrust(config_path, TrustStatus.UNTRUSTED)
+        return ProjectTrust(config_path, TrustStatus.UNTRUSTED, raw=raw)
     if record.sha256 != content_digest(raw):
-        return ProjectTrust(config_path, TrustStatus.CHANGED)
-    return ProjectTrust(config_path, TrustStatus.TRUSTED, record.trusted_at)
+        return ProjectTrust(config_path, TrustStatus.CHANGED, raw=raw)
+    return ProjectTrust(config_path, TrustStatus.TRUSTED, record.trusted_at, raw=raw)
 
 
-def remember_project_trust(config_path: Path, store: TrustStore | None = None) -> ProjectTrust:
-    try:
-        raw = config_path.read_bytes()
-    except OSError as exc:
-        raise TrustStoreError(f"无法读取项目配置 {config_path}：{exc}") from exc
+def remember_project_trust(
+    config_path: Path, store: TrustStore | None = None, *, raw: bytes | None = None
+) -> ProjectTrust:
+    # Why: 用户确认的是 raw 这一份内容，记住的哈希必须来自同一份字节，不能再读一次文件。
+    if raw is None:
+        try:
+            raw = config_path.read_bytes()
+        except OSError as exc:
+            raise TrustStoreError(f"无法读取项目配置 {config_path}：{exc}") from exc
     target = TrustStore() if store is None else store
     record = target.set(config_path, content_digest(raw))
-    return ProjectTrust(config_path, TrustStatus.TRUSTED, record.trusted_at)
+    return ProjectTrust(config_path, TrustStatus.TRUSTED, record.trusted_at, raw=raw)
 
 
 def flatten_config(
