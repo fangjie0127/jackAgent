@@ -383,7 +383,7 @@ def test_cd_targets_are_resolved_relative_to_previous_cwd(
         (outside / "sub" / "x").resolve(),
     )
     assert _targets(workdir, boundary, "cd && rm -rf x") == (Path.home().joinpath("x").resolve(),)
-    assert _targets(workdir, boundary, "cd -- -weird && rm -rf x") == ()
+    assert shell_threat("cd -- -weird; rm -rf x", cwd=workdir, boundary=boundary) == ShellThreat()
     assert _targets(workdir, boundary, "cd -P sub && rm -rf x") == ()
 
 
@@ -395,6 +395,18 @@ def test_cd_that_may_fail_keeps_both_directories(
         (workdir.parent / "x").resolve(),
     )
     assert _targets(workdir, boundary, f"cd {outside} || echo hi") == ()
+
+
+def test_cd_with_extra_words_or_an_unknown_option_stays_conservative(
+    workdir: Path, boundary: WorkspaceBoundary, outside: Path
+) -> None:
+    # `#` 不被当作注释拆掉：多出来的词既可能是注释（cd 成功），也可能让 cd 报错。
+    assert _targets(workdir, boundary, f"cd {outside} # note; rm -rf x") == (
+        (outside / "x").resolve(),
+    )
+    assert _targets(workdir, boundary, "cd sub extra; rm -rf x") == ()
+    # 表外的 cd 选项在这个 shell 里认不认说不准。
+    assert _undetermined(workdir, boundary, "cd -q /x; rm -rf y") != ()
 
 
 def test_pushd_literal_path_is_tracked_and_other_forms_are_undetermined(

@@ -166,7 +166,7 @@ jackagent "读一下 contract.docx，提取关键条款做成 Excel 表"
 - `sh -c`、`python -c`，以及 `eval`、`source` 的参数本身。
 - `find -delete` / `find -exec`、`xargs rm`。
 - `cp`、`dd`、`truncate`、`sed -i`、`ln`、`tar`、`curl -o`、`git config --global` 等其他会写文件的命令。
-- 经 `sudo`、`busybox` 等前缀调用的命令。
+- 经 `busybox` 这类多用途程序调用的命令（`sudo` 不在此列：它会命中危险命令规则，在 `auto` 下直接拒绝）。
 - shell 选项（如 `CDPATH`）改变了 `cd` 的落点。
 
 需要严格隔离时使用 `ask` 或 `readonly`，系统级沙箱另行立项，不在当前范围内。

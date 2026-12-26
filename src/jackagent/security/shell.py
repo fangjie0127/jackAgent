@@ -645,7 +645,6 @@ class _Tracker:
             self._complete(inner, inner)
 
     def _change_dir(self, name: str, args: list[str], entry: _Dirs) -> _Effect:
-        unchanged = _Effect(entry, entry, changes_dir=True)
         rest = list(args)
         physical = False
         if name == "popd":
@@ -656,14 +655,18 @@ class _Tracker:
         else:
             if rest and rest[0] == "-":
                 return self._unknown_dir("cd - 回到上一次目录", entry)
-            while rest and rest[0] in CD_OPTIONS:
+            # `--` 之后的都是操作数，不再按选项看。
+            operands_only = False
+            while rest and not operands_only and rest[0] in CD_OPTIONS:
                 physical = physical or rest[0] == "-P"
+                operands_only = rest[0] == "--"
                 rest = rest[1:]
-            if rest and rest[0].startswith("-") and rest[0] != "-":
-                # 表外选项：cd 报错退出，目录不变。
-                return unchanged
-            if len(rest) > 1:
-                return unchanged
+            if not operands_only and rest and rest[0].startswith("-") and rest[0] != "-":
+                # 表外选项：这个 shell 认不认说不准，按判断不了处理。
+                return self._unknown_dir(f"cd {rest[0]} 的选项无法静态判断", entry)
+        # 多出来的操作数可能是注释（shlex 不把 # 当注释）：cd 成功与失败两种结果都保留。
+        extra = len(rest) > 1
+        rest = rest[:1]
         target = rest[0] if rest else ("~" if name == "cd" else "")
         if "$" in target or "`" in target:
             return self._unknown_dir(f"{name} 的目标是变量或命令替换", entry)
@@ -677,6 +680,8 @@ class _Tracker:
             success = tuple(None if base is None else _normalize(base / expanded) for base in entry)
         if physical:
             success = tuple(_physical(path) for path in success)
+        if extra:
+            success = _union(success, entry)
         self._reason = ""
         return _Effect(_union(success), entry, changes_dir=True)
 
