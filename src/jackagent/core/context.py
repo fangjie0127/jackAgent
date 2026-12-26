@@ -103,8 +103,9 @@ def _git_branch(workspace: Path) -> str | None:
 
 def _run_git(workspace: Path, *args: str) -> str | None:
     # 只读取本地分支与状态，用不到凭据，因此只按默认规则过滤，不接入 shell_env_passthrough。
+    # Why: 仓库本地配置的 core.fsmonitor 指向一个脚本，git status 会在任何审批之前运行它。
     completed = subprocess.run(
-        ["git", "-C", str(workspace), *args],
+        ["git", "-C", str(workspace), "-c", "core.fsmonitor=false", *args],
         capture_output=True,
         text=True,
         timeout=GIT_TIMEOUT_S,

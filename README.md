@@ -255,7 +255,7 @@ uv sync --extra litellm
 
 - `run_shell` 与 `officecli` 需要放行时，在**全局** `~/.jackagent/config.toml` 的 `[tools] shell_env_passthrough` 里写变量名（精确匹配、区分大小写，不支持通配符或前后缀：`*_KEY`、`API_` 这类写法匹配不到任何变量，要一个变量一行地写出完整名称）；`jackagent doctor` 检测 officecli 时用的是同一份名单。项目级配置不能设置这一项：它决定哪些凭据会进入子进程，不应由仓库作者来定，写入会报错并说明原因。
 - MCP `stdio` server 不使用这份名单，只按默认规则过滤。某个 server 确实需要名称命中规则的变量时，写在该 server 自己的 `[mcp.servers.<name>.env]` 里，显式写出的变量始终会传给该 server，例如 `[mcp.servers.github.env] GITHUB_TOKEN = "${GITHUB_TOKEN}"`。
-- 系统提示词里的分支与 `git status` 摘要也只按默认规则过滤，不接入放行名单：这两条命令只读本地信息，用不到凭据。
+- 系统提示词里的分支与 `git status` 摘要也只按默认规则过滤，不接入放行名单：这两条命令只读本地信息，用不到凭据。这几条 `git` 命令固定带 `-c core.fsmonitor=false`，仓库本地配置的 `core.fsmonitor` 脚本不会在启动时被运行。
 - 过滤只影响子进程：jackAgent 自身读取的 `model.api_key_env`、Hindsight、Langfuse 等环境变量不受影响。
 - 这是按变量名的粗过滤，只看名称是否含有这四个词：`TOKENIZERS_PARALLELISM`、`KEYBOARD_LAYOUT` 这类变量也会被过滤，需要时用 `shell_env_passthrough` 放行；名称里不含这四个词的凭据（例如 `DB_PASS`、`PRIVATE_CERT`、`GIT_CREDENTIAL`）不会被过滤，请把这类变量改名为包含 `KEY` / `SECRET` / `TOKEN` / `PASSWORD`，或在运行前从环境里移除。
 

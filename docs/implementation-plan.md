@@ -530,7 +530,7 @@ class ToolMeta:
 **项目上下文**：
 
 - 会话启动（含 resume）时读取一次：`JACKAGENT.md` 优先于 `AGENTS.md`（同时存在只读前者，不合并），超过 8000 字符截断；经 deepagents 的 `memory` 参数或系统提示词注入。
-- git 摘要只取当前分支 + `git status --short` 前 50 行，无 `.git` 则跳过；`git` 子进程的环境只按默认规则过滤，不接入 `shell_env_passthrough`。
+- git 摘要只取当前分支 + `git status --short` 前 50 行，无 `.git` 则跳过；`git` 子进程的环境只按默认规则过滤，不接入 `shell_env_passthrough`，并且固定带 `-c core.fsmonitor=false`（仓库本地配置的 `core.fsmonitor` 脚本会在任何审批之前被 `git status` 运行）。
 - 跨会话长期记忆见 5.6（Hindsight），与 `JACKAGENT.md` 互补：前者是自动积累的记忆，后者是用户维护的指令。
 
 ### 5.6 长期记忆（Hindsight）（`core/memory.py`、`tools/memory.py`）
