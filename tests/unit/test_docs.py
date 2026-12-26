@@ -87,7 +87,12 @@ UNINTERCEPTED_WRITINGS = (
     "`tar`",
     "`curl -o`",
     "`git config --global`",
+    "$RM -rf",
+    "`rm`",
+    "$(echo rm) -rf",
 )
+# 引号里的操作符被当成真的重定向：这是多问一句的误报，不是漏判。
+QUOTED_OPERATOR_WRITING = 'grep ">" /etc/hosts'
 
 
 def test_readme_states_path_interception_is_best_effort_and_lists_what_it_misses() -> None:
@@ -96,6 +101,7 @@ def test_readme_states_path_interception_is_best_effort_and_lists_what_it_misses
     assert "尽力而为的静态解析，不是安全边界" in readme
     for writing in UNINTERCEPTED_WRITINGS:
         assert writing in readme, writing
+    assert QUOTED_OPERATOR_WRITING in readme
 
 
 def test_readme_states_shell_env_passthrough_matches_whole_names_only() -> None:
