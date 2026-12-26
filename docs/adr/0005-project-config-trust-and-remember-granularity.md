@@ -48,8 +48,13 @@
 
 决定：只有单条简单命令可记住。含管道、`;`、`&&`、`||`、命令替换、重定向或换行的命令，以及首 token（剥掉 `VAR=value`、`env`、`command` / `builtin` / `exec` / `nohup` / `time` 等前缀之后）是解释器或包管理器（`sh`、`python` / `python3`、`node`、`uv`、`npx`、`make` 等）的命令没有「记住」选项——它们的实际行为由参数、脚本文件或子命令决定，「完全一致」约束不住。记住键 `风险:工具:范围` 的范围就是完整命令字符串，审批提示写明「记住这条命令（完全一致才免审）」；工作区之外删除 / 覆盖的调用不可记住。
 
+不可记住的程序清单（`security/shell.py` 的 `INTERPRETER_PROGRAMS`，完整列表以 README 为准，测试校验两者一致）按「能否借参数、脚本文件或子命令执行任意代码」划定，除 shell 与语言解释器外还包括：`awk` / `sed` / `find`（`system()`、`e` / `w`、`-exec` / `-delete`）、`ssh`（远端执行）、`docker` / `podman` / `kubectl` / `nsenter`（进入容器或宿主执行）、`poetry` / `pdm` / `hatch` / `pipx` / `conda` / `mamba` / `nix` / `just` / `bazel` / `gradle` / `mvn` / `sbt` / `rake`（`run` / `exec` 子命令，或运行仓库里的构建脚本）。程序名按小写后的 basename 匹配，`R`、`/usr/local/bin/docker` 同样命中。
+
+**`git` 不进清单**：仓库别名（`!cmd`）、钩子、`git -c core.sshCommand=...` 同样能让 `git` 执行命令，按上面的标准它本该在清单里；但 `git status` / `git diff` / `git log` 是编码场景里最高频的 `run_shell` 命令，把 `git` 划为不可记住意味着 `ask` 策略下每次 `git status` 都要审批，用户会被迫关掉审批。取舍是让 `git` 保持可记住，约束由「完整命令字符串」承担：记住 `git status` 只免审这一条，`git -c core.sshCommand=... push`、`git config alias.x '!cmd'` 这类写法各自单独审批，不会因为记住过 `git status` 而免审。
+
 ### 后果
 
 - 新增配置键 `[tools] shell_env_passthrough`（默认空）；被误伤的变量需要显式放行，名称不含四个关键词的凭据不会被过滤。
+- `pytest -q`、`uv run pytest`、`npm test`、`docker run ...` 这类命令没有「记住」选项，每次都要审批；`git` 保持可记住，按完整命令字符串免审。
 - 非交互加 `auto` 不再是「永不失败」：工作区之外的删除 / 覆盖会报错退出（退出码 1），目标文件保持原样。
 - REPL 启动时在欢迎语下方多一行「审批策略：… ｜ 项目配置：…」，提示词不变。

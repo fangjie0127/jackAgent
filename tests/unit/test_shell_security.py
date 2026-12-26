@@ -256,7 +256,7 @@ def test_interpreter_matches_python3_versions_and_basename(word: str) -> None:
     assert is_interpreter(word) is True
 
 
-@pytest.mark.parametrize("word", ["Python3", "Python3.12", "/bin/BASH", "./Node", "Rscript"])
+@pytest.mark.parametrize("word", ["Python3", "Python3.12", "/bin/BASH", "./Node", "Rscript", "R"])
 def test_program_names_are_matched_case_insensitively(word: str) -> None:
     assert is_interpreter(word) is True
 
@@ -269,12 +269,54 @@ def test_non_interpreters_are_matched_exactly(word: str) -> None:
 @pytest.mark.parametrize(
     "command",
     [
+        "awk 'BEGIN { system(\"ls\") }'",
+        "gawk -f prog.awk",
+        "sed -n '1,$p' notes.txt",
+        "find . -name '*.pyc' -delete",
+        "ssh host 'ls'",
+        "DOCKER=1 docker ps",
+        "podman run --rm image",
+        "kubectl exec pod -- ls",
+        "nsenter -t 1 -m ls",
+        "poetry run python -c 'print(1)'",
+        "pdm run python -c 'print(1)'",
+        "hatch run python -c 'print(1)'",
+        "pipx run cowsay hi",
+        "conda run -n env python -c 'print(1)'",
+        "mamba run -n env python -c 'print(1)'",
+        "nix develop --command ls",
+        "just build",
+        "bazel run //tools:gen",
+        "gradle -q run",
+        "mvn -q exec:java",
+        "sbt run",
+        "rake db:migrate",
+        "pypy3 -c 'print(1)'",
+        "ipython -c 'print(1)'",
+        "R -e 'print(1)'",
+        "tclsh script.tcl",
+        "expect -c 'spawn ls'",
+        "julia -e 'println(1)'",
+        "java -jar app.jar",
+        "swift script.swift",
+    ],
+)
+def test_code_running_tools_are_not_rememberable(command: str) -> None:
+    tokens = shell_tokens(command)
+
+    assert tokens is not None
+    assert rememberable_command(command, tokens) is False
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
         "git status",
         "git commit -m 'a && b'",
         "ls -la",
         "echo 'a;b'",
         "echo 'it'\"s\"",
-        "DOCKER=1 docker ps",
+        "TZ=UTC date",
         "echo $HOME",
         "LANG=C ls",
         "time -p ls",

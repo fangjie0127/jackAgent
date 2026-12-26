@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from typer.testing import CliRunner
 
 from jackagent.cli import app
+from jackagent.security.shell import INTERPRETER_PROGRAMS
 
 README_PATH = Path(__file__).resolve().parents[2] / "README.md"
+PROGRAM_LIST_HEADING = "**没有「记住」选项的程序**（完整清单，不区分大小写）："
 
 ROOT_OPTIONS = (
     "--model",
@@ -52,3 +55,15 @@ def test_readme_covers_cli_help() -> None:
 def test_readme_covers_install_command() -> None:
     readme = README_PATH.read_text(encoding="utf-8")
     assert "uv tool install" in readme
+
+
+def test_readme_lists_every_non_rememberable_program() -> None:
+    readme = README_PATH.read_text(encoding="utf-8")
+    lines = [line for line in readme.splitlines() if line.startswith(PROGRAM_LIST_HEADING)]
+    assert len(lines) == 1
+
+    listed = re.findall(r"`([^`]+)`", lines[0].removeprefix(PROGRAM_LIST_HEADING))
+
+    assert {name.lower() for name in listed} == INTERPRETER_PROGRAMS
+    assert len(listed) == len(INTERPRETER_PROGRAMS)
+    assert "git" not in listed

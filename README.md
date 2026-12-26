@@ -167,7 +167,13 @@ jackagent "读一下 contract.docx，提取关键条款做成 Excel 表"
 | `network` | `web_search`、其他 `write` / `network` 工具 | 仅这一个工具 |
 | `exec` | `run_shell` | 仅这一条命令：完整命令字符串完全一致才免审，差一个字符也会重新询问 |
 
-`run_shell` 只有单条简单命令可以记住：含管道、`;`、`&&`、`||`、命令替换、重定向或换行的命令，以及首 token 是解释器或包管理器（`sh`、`bash`、`zsh`、`python`、`python3`、`node`、`npx`、`uv`、`pip`、`cargo`、`go`、`make`、`pytest` 等）的命令都没有「记住」选项，审批提示会写明「记住这条命令（完全一致才免审）」。路径无法在 Workspace 内解析的调用、`delete` 与 `task` 不可记住。命中危险命令规则的调用不可记住，例如 `rm -rf /`、`sudo`、`mkfs`、`dd of=/dev/...`。连续拒绝 3 次后本轮自动停止。
+`run_shell` 只有单条简单命令可以记住：含管道、`;`、`&&`、`||`、命令替换、重定向或换行的命令，以及首 token（剥掉 `VAR=value`、`env`、`command` / `builtin` / `exec` / `nohup` / `time` 等前缀之后）是下列程序之一的命令，都没有「记住」选项，`pytest -q`、`uv run pytest`、`npm test` 都属于这一类；审批提示会写明「记住这条命令（完全一致才免审）」。这些程序的实际行为由参数、脚本文件或子命令决定，「完全一致」约束不住，所以每次都要审批。
+
+**没有「记住」选项的程序**（完整清单，不区分大小写）：`.`、`awk`、`bash`、`bazel`、`bun`、`cargo`、`cmake`、`conda`、`csh`、`dash`、`deno`、`docker`、`env`、`eval`、`exec`、`expect`、`find`、`fish`、`gawk`、`go`、`gradle`、`hatch`、`ipython`、`java`、`julia`、`just`、`ksh`、`kubectl`、`lua`、`make`、`mamba`、`mvn`、`ninja`、`nix`、`node`、`npm`、`npx`、`nsenter`、`osascript`、`pdm`、`perl`、`php`、`pip`、`pip3`、`pipx`、`pnpm`、`podman`、`poetry`、`powershell`、`pwsh`、`pypy3`、`pytest`、`python`、`R`、`rake`、`rscript`、`ruby`、`sbt`、`sed`、`sh`、`source`、`ssh`、`swift`、`tclsh`、`tcsh`、`uv`、`xargs`、`yarn`、`zsh`。
+
+`python3`、`python3.12` 这类 `python3` 系列同样匹配。`git` 不在清单里：仓库别名、钩子、`git -c core.sshCommand=...` 都能让 `git` 执行命令，但 `git status`、`git diff` 是编码场景里最高频的命令，按完整命令字符串记住它们是 `ask` 策略能日常使用的前提，所以 `git` 保持可记住，每条命令各自审批。
+
+路径无法在 Workspace 内解析的调用、`delete` 与 `task` 不可记住。命中危险命令规则的调用不可记住，例如 `rm -rf /`、`sudo`、`mkfs`、`dd of=/dev/...`。连续拒绝 3 次后本轮自动停止。
 
 非交互模式（stdin 不是终端或 `--output-format json`）无法请求审批：`--approval ask` 遇到需要审批的调用会报错并提示改用 `readonly` 或 `auto`；`--approval auto` 只有在 `run_shell` 要删除或覆盖工作区之外的路径时才会报错，报错会列出这些路径，此时不会建议改用 `auto`。
 

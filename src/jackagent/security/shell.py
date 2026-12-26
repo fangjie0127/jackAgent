@@ -70,6 +70,40 @@ INTERPRETER_PROGRAMS = frozenset(
         "cargo",
         "go",
         "pytest",
+        # 其余解释器；R 经 program_name 小写后是 r。
+        "pypy3",
+        "ipython",
+        "r",
+        "tclsh",
+        "expect",
+        "julia",
+        "java",
+        "swift",
+        # awk / sed / find 能执行命令或脚本，ssh 在远端执行命令。
+        "awk",
+        "gawk",
+        "sed",
+        "find",
+        "ssh",
+        # 容器与命名空间工具能在宿主或其他容器里执行命令。
+        "docker",
+        "podman",
+        "kubectl",
+        "nsenter",
+        # 包管理器与构建工具的 run / exec 之类子命令执行任意代码。
+        "poetry",
+        "pdm",
+        "hatch",
+        "pipx",
+        "conda",
+        "mamba",
+        "nix",
+        "just",
+        "bazel",
+        "gradle",
+        "mvn",
+        "sbt",
+        "rake",
     }
 )
 _PYTHON3_PROGRAM = re.compile(r"python3(?:\.\d+)*")
