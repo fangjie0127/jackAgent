@@ -349,6 +349,19 @@ def test_trust_project_config_flag_does_not_bypass_approval_rule(
 
     assert result.exit_code == 2
     assert "项目配置不能放宽审批策略" in result.stderr
+    assert "请删掉项目配置里的这一行" in result.stderr
+
+
+@pytest.mark.parametrize("flag", ["--approval auto", "--approval readonly", "--approval ask"])
+def test_cli_approval_flag_skips_the_project_approval_rule(
+    monkeypatch: pytest.MonkeyPatch, workdir: Path, flag: str
+) -> None:
+    _project_config(workdir, '[agent]\napproval = "auto"\n')
+
+    result, _recorded = _run_one_shot(monkeypatch, "--trust-project-config", *flag.split())
+
+    assert result.exit_code == 0, result.output
+    assert "项目配置不能放宽审批策略" not in result.stderr
 
 
 def test_trust_project_config_flag_rejects_shell_env_passthrough_with_explanation(

@@ -232,7 +232,8 @@ def project_trust(
     if record is None:
         return ProjectTrust(config_path, TrustStatus.UNTRUSTED, raw=raw)
     if record.sha256 != content_digest(raw):
-        return ProjectTrust(config_path, TrustStatus.CHANGED, raw=raw)
+        # Why: 显示「上次信任时间」要用它，内容变了只代表需要重新确认。
+        return ProjectTrust(config_path, TrustStatus.CHANGED, record.trusted_at, raw=raw)
     return ProjectTrust(config_path, TrustStatus.TRUSTED, record.trusted_at, raw=raw)
 
 

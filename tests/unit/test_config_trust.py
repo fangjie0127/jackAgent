@@ -83,6 +83,18 @@ def test_trusted_project_config_requires_reconfirmation_after_change(workdir: Pa
     assert load_config().model.name == "changed-model"
 
 
+def test_changed_project_trust_keeps_last_trusted_at(workdir: Path) -> None:
+    path = _project_config(workdir)
+    trusted = remember_project_trust(path)
+    path.write_text('[model]\nname = "changed-model"\n', encoding="utf-8")
+
+    trust = inspect_project_trust()
+
+    assert trust is not None and trust.status is TrustStatus.CHANGED
+    assert trusted.trusted_at is not None
+    assert trust.trusted_at == trusted.trusted_at
+
+
 def test_this_run_trust_loads_without_writing_store(workdir: Path) -> None:
     _project_config(workdir)
 
@@ -191,6 +203,19 @@ def test_cli_approval_flag_overrides_tightened_project_approval(workdir: Path) -
     )
 
     assert config.agent.approval == "auto"
+
+
+def test_project_approval_check_runs_only_when_cli_has_no_approval(workdir: Path) -> None:
+    _project_config(workdir, '[agent]\napproval = "auto"\n')
+    trust = inspect_project_trust(trust_this_run=True)
+
+    with pytest.raises(ConfigError, match="请删掉项目配置里的这一行"):
+        load_config(project_trust=trust)
+
+    for approval in ("auto", "ask", "readonly"):
+        config = load_config(cli_overrides={"agent": {"approval": approval}}, project_trust=trust)
+
+        assert config.agent.approval == approval
 
 
 def test_upward_search_never_returns_global_config(home_dir: Path, workdir: Path) -> None:

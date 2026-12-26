@@ -354,7 +354,9 @@ def load_config(
         else:
             source = str(trust.path)
             project_layer = _validate_layer(_parse_toml(trust.raw, source), source)
-            _check_project_approval(merged, project_layer, source)
+            # Why: 命令行显式指定的审批策略优先级最高，项目层这一行不起作用，不必为它报错。
+            if _nested_value(cli_overrides or {}, "agent", "approval") is None:
+                _check_project_approval(merged, project_layer, source)
             _check_project_env_passthrough(project_layer, source)
             merged = _deep_merge(merged, project_layer)
 
@@ -442,7 +444,8 @@ def _check_project_approval(
     if APPROVAL_STRICTNESS[project_approval] < APPROVAL_STRICTNESS[base_approval]:
         raise ConfigError(
             f'{source}: 项目配置不能放宽审批策略（agent.approval = "{project_approval}"'
-            f' 宽于全局配置或默认值的 "{base_approval}"），需要放宽请使用命令行参数 --approval'
+            f' 宽于全局配置或默认值的 "{base_approval}"），请删掉项目配置里的这一行；'
+            "确需放宽时使用命令行参数 --approval"
         )
 
 
