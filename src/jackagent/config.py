@@ -207,8 +207,8 @@ workspace_extra_dirs = []              # 允许访问的工作区外目录
 enabled = ["fs", "shell", "office", "todo", "ask_user", "image", "memory", "mcp", "subagent", "web"]
 shell_timeout_s = 120
 shell_max_output_chars = 30000
-# run_shell 启动的 shell 不会继承名称含 KEY / SECRET / TOKEN / PASSWORD 的环境变量，
-# 需要放行的变量名列在 shell_env_passthrough；MCP stdio server 不使用这份名单，
+# run_shell 启动的 shell 与 officecli 子进程不会继承名称含 KEY / SECRET / TOKEN / PASSWORD 的
+# 环境变量，需要放行的变量名列在 shell_env_passthrough；MCP stdio server 不使用这份名单，
 # 需要的变量写在 server 自己的 env 里；项目级配置不能设置此项
 shell_env_passthrough = []
 grep_max_matches = 200

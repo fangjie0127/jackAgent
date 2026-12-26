@@ -139,7 +139,7 @@ def _patch_officecli(
     path: str = "/usr/bin/officecli",
 ) -> None:
     info = office_module.OfficeCliInfo(path=path, version=version, supported=supported)
-    monkeypatch.setattr(office_module, "detect_officecli", lambda: info)
+    monkeypatch.setattr(office_module, "detect_officecli", lambda env_passthrough: info)
 
 
 def _patch_browser(
@@ -1057,7 +1057,7 @@ def test_cli_omits_office_tools_when_officecli_missing(
     monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
     fake = ScriptedChatModel(script=[AIMessage(content="回答")])
     _patch_model(monkeypatch, fake)
-    monkeypatch.setattr(office_module, "detect_officecli", lambda: None)
+    monkeypatch.setattr(office_module, "detect_officecli", lambda env_passthrough: None)
 
     result = runner.invoke(app, ["你好"])
 

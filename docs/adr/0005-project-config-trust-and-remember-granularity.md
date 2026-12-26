@@ -30,11 +30,11 @@
 - **白名单（只传 `PATH` / `HOME` / `LANG` 等）**：最安全，但每引入一个工具（`uv`、`node`、nvm、代理设置）都要补白名单，容易悄悄坏掉。
 - **黑名单（名称含 `KEY` / `SECRET` / `TOKEN` / `PASSWORD` 即不传）加全局放行名单**：零配置覆盖常见凭据命名，代价是误伤（`TOKENIZERS_PARALLELISM`）与漏网（名称不含这四个词的凭据）。采用，并在文档写明局限。
 
-决定：过滤函数只有一份（`filter_subprocess_env`），`run_shell` 的 `Popen` 与 MCP `_stdio_env` 共用；MCP server 配置里显式写出的 `env` 永远传入（用户亲手配置，且常用于把 `${VAR}` 转交给可信 server）。
+决定：过滤函数只有一份（`filter_subprocess_env`），jackAgent 自己拉起的子进程都经过它——`run_shell` 的 `Popen`、office 工具与 `detect_officecli` 调用的 `officecli`、MCP `_stdio_env`、系统提示词取分支与状态用的 `git`；MCP server 配置里显式写出的 `env` 永远传入（用户亲手配置，且常用于把 `${VAR}` 转交给可信 server）。
 
-**放行名单只作用于 `run_shell`，不拆成两份名单**：`[tools] shell_env_passthrough` 放行的是模型生成的任意命令，本来就应当是用户主动做出的决定；MCP server 需要哪个变量，写在它自己的 `[mcp.servers.<name>.env]` 里就够了——显式、只对这一个 server 生效，出现在项目级配置里时会作为 `mcp.servers` 变化进入信任确认。让同一份名单再放行所有 stdio server，等于为 shell 的一项便利扩大凭据的可达范围，所以 MCP stdio 只按默认规则过滤。
+**放行名单作用于 `run_shell` 与 `officecli`，不拆成两份名单**：`[tools] shell_env_passthrough` 放行的是模型触发的子进程——模型生成的命令，以及模型发起的 office 工具调用——本来就应当是用户主动做出的决定，两者共用这一份名单。名单经 `OfficeSettings.env_passthrough` 由 `runner` 从全局配置显式传入各 office 工具，`jackagent doctor` 检测 officecli 时传的是同一份。MCP server 需要哪个变量，写在它自己的 `[mcp.servers.<name>.env]` 里就够了——显式、只对这一个 server 生效，出现在项目级配置里时会作为 `mcp.servers` 变化进入信任确认。让同一份名单再放行所有 stdio server，等于为 shell 的一项便利扩大凭据的可达范围，所以 MCP stdio 只按默认规则过滤。`git` 也只按默认规则过滤、不接入名单：这两条命令只读本地分支与状态，用不到凭据。
 
-放行名单只能来自全局配置：它决定哪些凭据会进入子进程，不应由仓库作者来定，因此项目层出现该键直接报 `ConfigError`。过滤只影响子进程，jackAgent 自身读取 `api_key_env` 的方式不变。
+放行名单只能来自全局配置：它决定哪些凭据会进入子进程，不应由仓库作者来定，因此项目层出现该键直接报错并说明原因。过滤只影响子进程，jackAgent 自身读取 `api_key_env` 的方式不变。
 
 ### `auto` 策略下工作区之外的删除 / 覆盖
 

@@ -464,7 +464,9 @@ def tools_command(ctx: typer.Context) -> None:
         registry = ToolRegistry.resolve(
             config,
             memory_available=_probe_memory_available(config),
-            office_available=office_tools.office_tools_available(),
+            office_available=office_tools.office_tools_available(
+                config.tools.shell_env_passthrough
+            ),
             mcp_tools=[spec.meta for spec in specs],
             web_available=web_tools_available(config),
         )
@@ -735,8 +737,8 @@ def _check_model_tool_calling(config: Config) -> _Check:
     )
 
 
-def _check_officecli() -> _Check:
-    info = office_tools.detect_officecli()
+def _check_officecli(config: Config) -> _Check:
+    info = office_tools.detect_officecli(config.tools.shell_env_passthrough)
     if info is None:
         return _Check(
             "officecli",
@@ -892,7 +894,7 @@ def doctor(ctx: typer.Context) -> None:
             _check_model_connectivity(config),
             _check_model_tool_calling(config),
             _check_memory(config),
-            _check_officecli(),
+            _check_officecli(config),
             _check_headless_browser(),
             _check_git(),
         ]

@@ -215,7 +215,7 @@ workspace_extra_dirs = []              # Workspace 之外允许访问的目录
 enabled = ["fs", "shell", "office", "todo", "ask_user", "image", "memory", "mcp", "subagent", "web"]
 shell_timeout_s = 120
 shell_max_output_chars = 30000
-shell_env_passthrough = []              # 名称含 KEY / SECRET / TOKEN / PASSWORD 但仍要传给 run_shell 子进程的变量
+shell_env_passthrough = []              # 名称含 KEY / SECRET / TOKEN / PASSWORD 但仍要传给 run_shell 与 officecli 子进程的变量
 grep_max_matches = 200
 office_view_max_rows = 500
 ```
@@ -232,10 +232,11 @@ uv sync --extra litellm
 
 ### 子进程环境变量过滤
 
-`run_shell` 启动的 shell 与 MCP `stdio` server 默认不会继承名称含 `KEY`、`SECRET`、`TOKEN`、`PASSWORD` 的环境变量（不区分大小写，例如 `DEEPSEEK_API_KEY`、`GITHUB_TOKEN`、`db_password`），避免模型生成的命令或第三方 server 读到凭据；`PATH`、`HOME`、`LANG` 等其余变量照常继承。
+`run_shell` 启动的 shell、office 工具调用的 `officecli`、MCP `stdio` server 默认不会继承名称含 `KEY`、`SECRET`、`TOKEN`、`PASSWORD` 的环境变量（不区分大小写，例如 `DEEPSEEK_API_KEY`、`GITHUB_TOKEN`、`db_password`），避免模型生成的命令或第三方程序读到凭据；`PATH`、`HOME`、`LANG` 等其余变量照常继承。
 
-- `run_shell` 需要放行时，在**全局** `~/.jackagent/config.toml` 的 `[tools] shell_env_passthrough` 里写变量名（区分大小写、完整匹配）。这份名单只作用于 `run_shell`。项目级配置不能设置这一项：它决定哪些凭据会进入子进程，不应由仓库作者来定，写入会报错并说明原因。
+- `run_shell` 与 `officecli` 需要放行时，在**全局** `~/.jackagent/config.toml` 的 `[tools] shell_env_passthrough` 里写变量名（区分大小写、完整匹配）；`jackagent doctor` 检测 officecli 时用的是同一份名单。项目级配置不能设置这一项：它决定哪些凭据会进入子进程，不应由仓库作者来定，写入会报错并说明原因。
 - MCP `stdio` server 不使用这份名单，只按默认规则过滤。某个 server 确实需要名称命中规则的变量时，写在该 server 自己的 `[mcp.servers.<name>.env]` 里，显式写出的变量始终会传给该 server，例如 `[mcp.servers.github.env] GITHUB_TOKEN = "${GITHUB_TOKEN}"`。
+- 系统提示词里的分支与 `git status` 摘要也只按默认规则过滤，不接入放行名单：这两条命令只读本地信息，用不到凭据。
 - 过滤只影响子进程：jackAgent 自身读取的 `model.api_key_env`、Hindsight、Langfuse 等环境变量不受影响。
 - 这是按变量名的粗过滤，只看名称是否含有这四个词：`TOKENIZERS_PARALLELISM`、`KEYBOARD_LAYOUT` 这类变量也会被过滤，需要时用 `shell_env_passthrough` 放行；名称里不含这四个词的凭据（例如 `DB_PASS`、`PRIVATE_CERT`、`GIT_CREDENTIAL`）不会被过滤，请把这类变量改名为包含 `KEY` / `SECRET` / `TOKEN` / `PASSWORD`，或在运行前从环境里移除。
 

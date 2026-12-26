@@ -108,6 +108,33 @@ def test_git_summary_returns_none_when_git_command_fails(
     assert load_project_context(workdir).git_summary is None
 
 
+def test_git_subprocess_env_is_filtered_by_default_rule(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (workdir / ".git").mkdir()
+    monkeypatch.setenv("GIT_PROBE_API_KEY", "dropped-secret")
+    monkeypatch.setenv("git_probe_token", "dropped-token")
+    monkeypatch.setenv("GIT_PROBE_PLAIN", "kept-plain")
+    captured: list[dict[str, str]] = []
+
+    def fake_run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        env = kwargs.get("env")
+        assert isinstance(env, dict)
+        captured.append(env)
+        return subprocess.CompletedProcess(command, 0, "main\n", "")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    assert load_project_context(workdir).git_summary is not None
+
+    assert captured
+    for env in captured:
+        assert "GIT_PROBE_API_KEY" not in env
+        assert "git_probe_token" not in env
+        assert env["GIT_PROBE_PLAIN"] == "kept-plain"
+        assert env["PATH"]
+
+
 def test_runtime_system_prompt_includes_instructions_and_git_block(
     workdir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

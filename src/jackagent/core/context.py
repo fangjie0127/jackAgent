@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import os
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
+
+from jackagent.security.env import filter_subprocess_env
 
 MAX_INSTRUCTION_CHARS = 8000
 GIT_STATUS_MAX_LINES = 50
@@ -99,12 +102,14 @@ def _git_branch(workspace: Path) -> str | None:
 
 
 def _run_git(workspace: Path, *args: str) -> str | None:
+    # 只读取本地分支与状态，用不到凭据，因此只按默认规则过滤，不接入 shell_env_passthrough。
     completed = subprocess.run(
         ["git", "-C", str(workspace), *args],
         capture_output=True,
         text=True,
         timeout=GIT_TIMEOUT_S,
         check=False,
+        env=filter_subprocess_env(os.environ, ()),
     )
     if completed.returncode != 0:
         return None

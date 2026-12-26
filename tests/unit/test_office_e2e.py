@@ -17,7 +17,7 @@ from jackagent.tools.ask_user import non_interactive_ask
 from tests.unit.fakes import ScriptedChatModel
 
 REAL_DETECT_OFFICECLI = office_module.detect_officecli
-REAL_OFFICECLI_INFO = REAL_DETECT_OFFICECLI()
+REAL_OFFICECLI_INFO = REAL_DETECT_OFFICECLI(())
 if REAL_OFFICECLI_INFO is None or not REAL_OFFICECLI_INFO.supported:
     pytest.skip("需要可用的 officecli（>= 1.0.137）", allow_module_level=True)
 
@@ -93,7 +93,9 @@ def _tool_results(events: list[Any]) -> list[tuple[str, dict[str, Any]]]:
 def test_e2e_csv_to_three_slide_pptx_with_checks(
     workdir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(office_module, "detect_officecli", lambda: REAL_OFFICECLI_INFO)
+    monkeypatch.setattr(
+        office_module, "detect_officecli", lambda env_passthrough: REAL_OFFICECLI_INFO
+    )
     (workdir / "sales.csv").write_text(
         "季度,销售额\nQ1,120\nQ2,150\nQ3,180\n",
         encoding="utf-8",
@@ -180,7 +182,9 @@ def test_e2e_csv_to_three_slide_pptx_with_checks(
 
 
 def test_e2e_word_contract_to_xlsx_clauses(workdir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(office_module, "detect_officecli", lambda: REAL_OFFICECLI_INFO)
+    monkeypatch.setattr(
+        office_module, "detect_officecli", lambda env_passthrough: REAL_OFFICECLI_INFO
+    )
     contract = workdir / "contract.docx"
     _real_officecli("create", str(contract))
     contract_commands = json.dumps(

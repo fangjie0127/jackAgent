@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import subprocess
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -205,10 +205,12 @@ def test_office_worker_runs_multistep_document_task(
     workdir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     info = office_module.OfficeCliInfo(path="/usr/bin/officecli", version="1.0.137", supported=True)
-    monkeypatch.setattr(office_module, "detect_officecli", lambda: info)
+    monkeypatch.setattr(office_module, "detect_officecli", lambda env_passthrough: info)
     calls: list[list[str]] = []
 
-    def fake_process(args: list[str], timeout: int) -> subprocess.CompletedProcess[str]:
+    def fake_process(
+        args: list[str], timeout: int, env_passthrough: Collection[str]
+    ) -> subprocess.CompletedProcess[str]:
         calls.append(list(args))
         if args[1] == "create":
             return _completed('{"success": true, "data": "Created"}')

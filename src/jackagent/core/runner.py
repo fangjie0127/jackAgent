@@ -289,7 +289,9 @@ class SessionRuntime:
             memory_available=self._memory is not None,
             office_available=(
                 "office" in self._config.tools.enabled
-                and office_tools_module.office_tools_available()
+                and office_tools_module.office_tools_available(
+                    self._config.tools.shell_env_passthrough
+                )
             ),
             mcp_tools=[spec.meta for spec in self._mcp_tools],
             web_available=web_tools_available(self._config),
@@ -837,6 +839,7 @@ class SessionRuntime:
                 boundary=boundary,
                 session_id=self._session.meta.id,
                 view_max_rows=self._config.tools.office_view_max_rows,
+                env_passthrough=tuple(self._config.tools.shell_env_passthrough),
             )
         )
         self._registry.validate_group_tools("office", [tool.name for tool in raw_office_tools])
