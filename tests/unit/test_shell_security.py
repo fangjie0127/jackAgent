@@ -8,6 +8,7 @@ from jackagent.security.paths import WorkspaceBoundary
 from jackagent.security.policy import ApprovalAction, ApprovalPolicy, ApprovalPolicyEngine
 from jackagent.security.shell import (
     INTERPRETER_PROGRAMS,
+    LogicalLine,
     ShellThreat,
     is_interpreter,
     is_operator,
@@ -68,7 +69,6 @@ OUTSIDE_CASES: tuple[tuple[str, str], ...] = (
     ("mv -t{out} a", "{out}"),
     ("echo foo#bar; rm -rf {out}/x", "{out}/x"),
     ("echo a#b && rm -rf {out}/x", "{out}/x"),
-    ("echo done # > {out}/f", "{out}/f"),
     ("time -f %e rm -rf {out}/x", "{out}/x"),
     ("time --format=%e rm -rf {out}/x", "{out}/x"),
     ("time -o timing.txt rm -rf {out}/x", "{out}/x"),
@@ -165,8 +165,30 @@ def test_shell_tokens_splits_operators_and_reports_unparseable_commands() -> Non
 
 def test_logical_lines_split_only_outside_quotes() -> None:
     command = 'echo \'a\nb\' "c\nd" "it\'s"\nrm x\n'
-    assert logical_lines(command) == ['echo \'a\nb\' "c\nd" "it\'s"', "rm x", ""]
-    assert logical_lines("rm -rf \\\n  build\necho done") == ["rm -rf   build", "echo done"]
+    assert logical_lines(command) == [
+        LogicalLine('echo \'a\nb\' "c\nd" "it\'s"'),
+        LogicalLine("rm x"),
+        LogicalLine(""),
+    ]
+    assert logical_lines("rm -rf \\\n  build\necho done") == [
+        LogicalLine("rm -rf   build"),
+        LogicalLine("echo done"),
+    ]
+
+
+def test_logical_lines_mark_word_initial_hash_comments() -> None:
+    # 注释到换行为止：注释里的反斜杠不续行，下一行照常标记。
+    lines = logical_lines("echo a #x \\\nrm # y\n'# not' #z")
+
+    assert lines == [
+        LogicalLine("echo a #x \\", 7),
+        LogicalLine("rm # y", 3),
+        LogicalLine("'# not' #z", 8),
+    ]
+    assert [line.without_comment() for line in lines] == ["echo a ", "rm ", "'# not' "]
+    # 引号里的 `#` 不是注释；`foo#bar`、`\#`、`${…}` 里的 `#` 也不是。
+    for text in ("echo '#x' # c", "echo foo#bar # c", r"echo a \#x # c", "echo ${#x} # c"):
+        assert logical_lines(text) == [LogicalLine(text, text.rindex("# c"))], text
 
 
 @pytest.mark.parametrize(
@@ -367,6 +389,186 @@ def test_table_rm_in_workspace_and_dev_null_redirect_are_allowed(
     assert shell_threat(command, cwd=workdir, boundary=boundary) == ShellThreat()
 
 
+# 第 15 条表格：词首的 `#` 到行尾是注释，判断之前按原文截掉；每一行期望结果一个用例。
+
+
+def test_table_cd_then_hash_comment_then_rm_home_needs_approval(
+    workdir: Path, boundary: WorkspaceBoundary, home_dir: Path
+) -> None:
+    # `#x` 是注释，`cd` 没有参数：回到 home。
+    assert _targets(workdir, boundary, "cd #x\nrm -rf .ssh") == ((home_dir / ".ssh").resolve(),)
+
+
+def test_table_cd_then_comment_words_then_rm_home_needs_approval(
+    workdir: Path, boundary: WorkspaceBoundary, home_dir: Path
+) -> None:
+    assert _targets(workdir, boundary, "cd # comment\nrm -rf .ssh") == (
+        (home_dir / ".ssh").resolve(),
+    )
+
+
+def test_table_double_quoted_hash_is_not_a_comment(
+    workdir: Path, boundary: WorkspaceBoundary, outside: Path
+) -> None:
+    assert _targets(workdir, boundary, f'echo "#x"; rm -rf {outside}/y') == (
+        (outside / "y").resolve(),
+    )
+
+
+def test_table_single_quoted_hash_is_not_a_comment(
+    workdir: Path, boundary: WorkspaceBoundary, outside: Path
+) -> None:
+    assert _targets(workdir, boundary, f"echo '# not a comment'; rm -rf {outside}/y") == (
+        (outside / "y").resolve(),
+    )
+
+
+def test_table_hash_inside_a_word_is_not_a_comment(
+    workdir: Path, boundary: WorkspaceBoundary, outside: Path
+) -> None:
+    assert _targets(workdir, boundary, f"echo foo#bar; rm -rf {outside}/x") == (
+        (outside / "x").resolve(),
+    )
+
+
+def test_table_redirect_inside_a_comment_is_not_blocked(
+    workdir: Path, boundary: WorkspaceBoundary, outside: Path
+) -> None:
+    assert (
+        shell_threat(f"echo done # > {outside}/f", cwd=workdir, boundary=boundary) == ShellThreat()
+    )
+
+
+def test_table_cd_home_then_comment_then_rm_home_needs_approval(
+    workdir: Path, boundary: WorkspaceBoundary, home_dir: Path
+) -> None:
+    assert _targets(workdir, boundary, "cd ~ # go home\nrm -rf .ssh") == (
+        (home_dir / ".ssh").resolve(),
+    )
+
+
+def test_auto_engine_judges_only_what_is_outside_a_comment(
+    workdir: Path, boundary: WorkspaceBoundary
+) -> None:
+    engine = ApprovalPolicyEngine(ApprovalPolicy.AUTO, boundary=boundary)
+
+    assert engine.action_for(RiskLevel.EXEC, "run_shell", {"command": "cd #x\nrm -rf .ssh"}) is (
+        ApprovalAction.ASK
+    )
+    assert (
+        engine.action_for(RiskLevel.EXEC, "run_shell", {"command": "echo done # > /etc/f"})
+        is ApprovalAction.ALLOW
+    )
+
+
+# 词首 `#` 的边界情形。
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        r"echo a \#x",
+        "echo ${x:-a;#b}",
+        "echo `echo x # y`",
+        "{#x",
+        "echo $(echo B)#x",
+        "echo a''#x",
+        'echo "$HOME"#x',
+        "echo a\r#x",
+        "echo a\v#x",
+    ],
+)
+def test_hash_inside_a_word_or_expansion_is_not_a_comment(
+    workdir: Path, boundary: WorkspaceBoundary, outside: Path, command: str
+) -> None:
+    assert _targets(workdir, boundary, f"{command}; rm -rf {outside}/x") == (
+        (outside / "x").resolve(),
+    )
+
+
+@pytest.mark.parametrize("command", ["echo a;#x", "echo a &&#x", "echo a |#x", "echo a &#x"])
+def test_hash_after_an_operator_starts_a_comment(
+    workdir: Path, boundary: WorkspaceBoundary, outside: Path, command: str
+) -> None:
+    assert _targets(workdir, boundary, f"{command}\nrm -rf {outside}/x") == (
+        (outside / "x").resolve(),
+    )
+
+
+def test_comment_after_cd_operand_is_not_an_extra_word(
+    workdir: Path, boundary: WorkspaceBoundary, outside: Path
+) -> None:
+    # 注释里的 `rm` 不会执行，`cd` 也没有多出来的操作数；下一行的 `rm` 照常判断。
+    assert _targets(workdir, boundary, f"cd {outside} # note; rm -rf x") == ()
+    assert _targets(workdir, boundary, f"cd {outside}; # note\nrm -rf x") == (
+        (outside / "x").resolve(),
+    )
+
+
+def test_comment_ends_at_the_newline_even_after_a_backslash(
+    workdir: Path, boundary: WorkspaceBoundary, outside: Path
+) -> None:
+    target = ((outside / "x").resolve(),)
+
+    assert _targets(workdir, boundary, f"echo a # rm -rf {outside}/y\nrm -rf {outside}/x") == target
+    assert _targets(workdir, boundary, f"echo a # \\\nrm -rf {outside}/x") == target
+    # 注释里的 heredoc 说明不生效。
+    assert _targets(workdir, boundary, f"echo a # <<EOF\nrm -rf {outside}/x") == target
+
+
+def test_hash_right_after_a_redirect_operator_is_not_assumed_to_be_a_comment(
+    workdir: Path, boundary: WorkspaceBoundary, outside: Path
+) -> None:
+    target = ((outside / "x").resolve(),)
+
+    # 真实的 shell 里 `>#f` 是语法错误；`2>&1#x` 里 `1#x` 是一个词，后半截照常执行。
+    assert _targets(workdir, boundary, f"echo hi >#f; rm -rf {outside}/x") == target
+    assert _targets(workdir, boundary, f"echo a 2>&1#x; rm -rf {outside}/x") == target
+    assert _targets(workdir, boundary, f"echo a >&2#x; rm -rf {outside}/x") == target
+
+
+def test_hash_in_heredoc_body_is_not_a_comment(
+    workdir: Path, boundary: WorkspaceBoundary, outside: Path
+) -> None:
+    target = ((outside / "x").resolve(),)
+
+    # 不加引号的 heredoc 正文里的命令替换会执行。
+    assert _targets(workdir, boundary, f"cat <<EOF\n# $(rm -rf {outside}/x)\nEOF") == target
+    assert (
+        shell_threat(f"cat <<'EOF'\n# $(rm -rf {outside}/x)\nEOF", cwd=workdir, boundary=boundary)
+        == ShellThreat()
+    )
+    # heredoc 说明行上的注释不属于正文；正文里的 `#` 不是注释。
+    assert _targets(workdir, boundary, f"cat <<EOF # note\nbody\nEOF\nrm -rf {outside}/x") == target
+    assert (
+        shell_threat(
+            f"cat > out.sh <<'EOF'\nrm -rf {outside}/x # not a comment\nEOF",
+            cwd=workdir,
+            boundary=boundary,
+        )
+        == ShellThreat()
+    )
+
+
+def test_comment_inside_command_substitution_ends_at_its_own_line(
+    workdir: Path, boundary: WorkspaceBoundary, home_dir: Path
+) -> None:
+    target = ((home_dir / ".ssh").resolve(),)
+
+    assert _targets(workdir, boundary, 'echo "$(cd ~; rm -rf .ssh # x)"') == target
+    assert shell_threat("echo `cd ~; rm -rf .ssh # x`", cwd=workdir, boundary=boundary).outside == (
+        target
+    )
+    # 注释吞掉了收尾的 `)`：这条命令在真实的 shell 里报错，不会执行。
+    assert shell_threat('echo "$(cd ~ # x; rm -rf .ssh)"', cwd=workdir, boundary=boundary) == (
+        ShellThreat()
+    )
+    assert (
+        shell_threat('echo "$(cat x\n# $(rm -rf /outside/x)\n)"', cwd=workdir, boundary=boundary)
+        == ShellThreat()
+    )
+
+
 # 第 9 条 a：跟踪 cd / pushd、子 shell、花括号组。
 
 
@@ -400,8 +602,8 @@ def test_cd_that_may_fail_keeps_both_directories(
 def test_cd_with_extra_words_or_an_unknown_option_stays_conservative(
     workdir: Path, boundary: WorkspaceBoundary, outside: Path
 ) -> None:
-    # `#` 不被当作注释拆掉：多出来的词既可能是注释（cd 成功），也可能让 cd 报错。
-    assert _targets(workdir, boundary, f"cd {outside} # note; rm -rf x") == (
+    # 多出来的操作数让 cd 报错，或者像 zsh 那样改名后仍然切换：成功与失败两种结果都保留。
+    assert _targets(workdir, boundary, f"cd {outside} extra; rm -rf x") == (
         (outside / "x").resolve(),
     )
     assert _targets(workdir, boundary, "cd sub extra; rm -rf x") == ()
@@ -786,7 +988,7 @@ def test_commands_with_variables_or_substitution_are_not_rememberable(command: s
     assert tokens is None or rememberable_command(command, tokens) is False
 
 
-def test_hash_is_not_treated_as_a_comment(
+def test_hash_inside_a_word_is_not_a_comment(
     workdir: Path, boundary: WorkspaceBoundary, outside: Path
 ) -> None:
     tokens = shell_tokens(f"echo foo#bar; rm -rf {outside}/x")

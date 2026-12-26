@@ -184,12 +184,28 @@ class Heredoc:
     strip_tabs: bool = False
 
 
+@dataclass(frozen=True)
+class LogicalLine:
+    """引号之外的换行之间的一段原文。"""
+
+    text: str
+    # 词首 `#` 注释的开始位置；-1 表示没有注释。
+    comment_at: int = -1
+
+    def without_comment(self) -> str:
+        return self.text if self.comment_at < 0 else self.text[: self.comment_at]
+
+
 def shell_tokens(command: str) -> list[str] | None:
-    """把命令切成 token，操作符单独成项；无法解析时返回 None。"""
+    """把命令切成 token，操作符单独成项；无法解析时返回 None。
+
+    `#` 在这里永远不是注释：词首的注释由 `logical_lines` 按原文截掉。
+    """
     try:
         lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
         lexer.whitespace_split = True
-        # Why: `#` 只在词首才是注释，交由 shlex 处理会把 `a#b; rm` 的后半截整段吞掉。
+        # Why: shlex 把任何位置的 `#` 都当注释，`a#b; rm` 的后半截会被整段吞掉；
+        # 词首的注释由 logical_lines 按原文截掉。
         lexer.commenters = ""
         return list(lexer)
     except ValueError:
@@ -370,6 +386,7 @@ def shell_threat(command: str, *, cwd: Path, boundary: WorkspaceBoundary) -> She
     跟踪字面量 `cd` / `pushd`、括号子 shell 与花括号组。目录判断不了（目标是变量或命令替换、
     `cd -`、不带参数的 `pushd`、`popd`、`env -C`、`eval` / `source`、无法解析的命令）时，
     出现 rm / mv / rmdir / tee / 写重定向就归入 undetermined，没有这些操作则不判。
+    词首的 `#` 注释到行尾为止，判断之前截掉；heredoc 正文里的 `#` 不是注释。
     """
     return _analyse(command, (cwd,), boundary, 0).threat()
 
@@ -380,23 +397,24 @@ def _analyse(command: str, start: _Dirs, boundary: WorkspaceBoundary, depth: int
     body_dirs: _Dirs = ()
     for line in logical_lines(command):
         if pending:
-            tracker.substitutions(line, body_dirs)
-            if _ends_heredoc(line, pending[0]):
+            tracker.substitutions(line.text, body_dirs)
+            if _ends_heredoc(line.text, pending[0]):
                 pending.pop(0)
             continue
-        tokens = shell_tokens(line)
+        text = line.without_comment()
+        tokens = shell_tokens(text)
         if tokens is None or any(
             is_operator(token) and not is_supported_operator(token) for token in tokens
         ):
-            tracker.unparseable(line)
+            tracker.unparseable(text)
             continue
         tokens, pending = _without_heredoc_intros(tokens)
         tracker.feed(tokens)
         if not (tokens and tokens[-1] in _LINE_CONTINUATIONS):
             tracker.separator(";")
         dirs = tracker.line_dirs()
-        tracker.substitutions(line, dirs)
-        body_dirs = dirs if _UNQUOTED_HEREDOC.search(line) is not None else ()
+        tracker.substitutions(text, dirs)
+        body_dirs = dirs if _UNQUOTED_HEREDOC.search(text) is not None else ()
     return tracker
 
 
@@ -664,7 +682,7 @@ class _Tracker:
             if not operands_only and rest and rest[0].startswith("-") and rest[0] != "-":
                 # 表外选项：这个 shell 认不认说不准，按判断不了处理。
                 return self._unknown_dir(f"cd {rest[0]} 的选项无法静态判断", entry)
-        # 多出来的操作数可能是注释（shlex 不把 # 当注释）：cd 成功与失败两种结果都保留。
+        # 多出来的操作数让 cd 报错，或者像 zsh 那样改名后仍然切换：成功与失败两种结果都保留。
         extra = len(rest) > 1
         rest = rest[:1]
         target = rest[0] if rest else ("~" if name == "cd" else "")
@@ -735,33 +753,98 @@ class _Tracker:
                 self._undetermined.extend(inner.undetermined)
 
 
-def logical_lines(command: str) -> list[str]:
-    """按引号之外的换行拆分命令；引号内与反斜杠后的换行保持原样。"""
-    lines: list[str] = []
+# 词首的 `#` 到行尾是注释：行首，或者没有加引号的空白、`;` `|` `&`、独立的括号之后。
+# 拿不准的位置（`{` `}` `<` `>`、引号、反引号、`${…}`、转义之后的 `#`）都不当注释。
+_BLANKS = " \t"
+_WORD_ENDING_OPERATORS = ";|&"
+# 这些字符之后的括号属于同一个词（命令替换、进程替换），不结束前面的词。
+_PAREN_PREFIXES = "$<>"
+
+
+class _CommentTracker:
+    """逐字跟踪引号、反引号、`${…}` 与括号，判断一个 `#` 是不是词首注释的开头。"""
+
+    def __init__(self) -> None:
+        # 没有闭合的引号；引号里的换行不是命令分隔符。
+        self.quote = ""
+        self._backtick = False
+        self._braces = 0
+        # 每层括号是不是独立的操作符。
+        self._parens: list[bool] = []
+        # 上一个空白或操作符之后是否已经开始一个词。
+        self._started = False
+
+    def new_line(self) -> None:
+        self._started = False
+
+    def escaped(self) -> None:
+        self._started = True
+
+    def quoted(self, char: str) -> None:
+        if char == self.quote:
+            self.quote = ""
+
+    def feed(self, char: str, before: str) -> bool:
+        """记下一个引号之外、没有转义的字符，返回它是否开始了一段注释。"""
+        comment = char == "#" and not (self._started or self._braces or self._backtick)
+        self._started = char not in _BLANKS and char not in _WORD_ENDING_OPERATORS
+        if char in "'\"":
+            self.quote = char
+        elif char == "`":
+            self._backtick = not self._backtick
+        elif not self._backtick:
+            self._braces += char == "{" and before == "$"
+            self._braces -= char == "}" and self._braces > 0
+            if char == "(":
+                inner = before in _PAREN_PREFIXES
+                self._parens.append(not inner)
+                self._started = inner
+            elif char == ")" and self._parens:
+                self._started = not self._parens.pop()
+        return comment
+
+
+def logical_lines(command: str) -> list[LogicalLine]:
+    """按引号之外的换行拆分命令，并标出每段里词首 `#` 注释的开始位置。
+
+    引号内与反斜杠后的换行保持原样；注释里的反斜杠不续行，换行之后的下一行照常判断。
+    """
+    lines: list[LogicalLine] = []
     current: list[str] = []
-    quote = ""
+    comment_at = -1
+    tracker = _CommentTracker()
     index = 0
     while index < len(command):
         char = command[index]
-        if char == "\\" and quote != "'":
-            if command[index : index + 2] == "\\\n":
+        if comment_at >= 0:
+            if char == "\n":
+                lines.append(LogicalLine("".join(current), comment_at))
+                current, comment_at = [], -1
+                tracker.new_line()
+            else:
+                current.append(char)
+            index += 1
+        elif char == "\\" and tracker.quote != "'":
+            pair = command[index : index + 2]
+            if pair == "\\\n":
                 index += 2
                 continue
-            current.append(command[index : index + 2])
+            current.append(pair)
+            tracker.escaped()
             index += 2
-            continue
-        if char == "\n" and not quote:
-            lines.append("".join(current))
+        elif char == "\n" and not tracker.quote:
+            lines.append(LogicalLine("".join(current)))
             current = []
+            tracker.new_line()
             index += 1
-            continue
-        if not quote and char in "'\"":
-            quote = char
-        elif quote == char:
-            quote = ""
-        current.append(char)
-        index += 1
-    lines.append("".join(current))
+        else:
+            current.append(char)
+            index += 1
+            if tracker.quote:
+                tracker.quoted(char)
+            elif tracker.feed(char, command[index - 2] if index > 1 else ""):
+                comment_at = sum(len(part) for part in current) - 1
+    lines.append(LogicalLine("".join(current), comment_at))
     return lines
 
 
