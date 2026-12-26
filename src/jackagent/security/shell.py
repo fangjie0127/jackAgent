@@ -575,6 +575,8 @@ class _Tracker:
             if name == "eval":
                 # eval 把参数用空格连起来再当作命令执行，目录是执行到这里时的目录。
                 self._analyse_inner(" ".join(arguments), judge_entry, "嵌套的 eval 无法解析")
+            # 本行自己的重定向属于外层 shell，照常判断：`eval 'echo x' > /etc/hosts`。
+            self._judge_ops(body, judge_entry, self._reason or _UNDETERMINED_REASON)
             return self._unknown_dir(f"{name} 的内容无法静态判断", entry)
         if name in CWD_CHANGING_COMMANDS:
             return self._change_dir(name, body[1:], entry)

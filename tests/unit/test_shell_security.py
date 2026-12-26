@@ -1159,6 +1159,56 @@ def test_logical_lines_count_heredoc_bodies_by_line() -> None:
     ]
 
 
+# 第 22 条表格：eval / source 自己那一行上的重定向属于外层 shell，照常判断；每一行期望结果一个用例。
+
+
+def test_table_eval_own_line_redirect_to_outside_needs_approval(
+    workdir: Path, boundary: WorkspaceBoundary
+) -> None:
+    assert _targets(workdir, boundary, "eval 'echo x' > /etc/hosts") == (
+        Path("/etc/hosts").resolve(),
+    )
+
+
+def test_table_source_redirect_to_outside_needs_approval(
+    workdir: Path, boundary: WorkspaceBoundary
+) -> None:
+    assert _targets(workdir, boundary, "source x.sh > /etc/hosts") == (
+        Path("/etc/hosts").resolve(),
+    )
+
+
+def test_table_dot_source_redirect_to_outside_needs_approval(
+    workdir: Path, boundary: WorkspaceBoundary
+) -> None:
+    assert _targets(workdir, boundary, ". x.sh > /etc/hosts") == (Path("/etc/hosts").resolve(),)
+
+
+def test_table_sh_c_own_line_redirect_to_outside_needs_approval(
+    workdir: Path, boundary: WorkspaceBoundary
+) -> None:
+    # 参照：sh -c 早已如此，eval / source 现在与它一致。
+    assert _targets(workdir, boundary, "sh -c 'echo x' > /etc/hosts") == (
+        Path("/etc/hosts").resolve(),
+    )
+
+
+def test_opaque_command_own_line_writes_follow_the_outer_directory(
+    workdir: Path, boundary: WorkspaceBoundary, home_dir: Path
+) -> None:
+    # 工作区内的相对目标照旧放行，切换目录之后按切换后的目录判断。
+    assert (
+        shell_threat("cd build && source x.sh > ../out.txt", cwd=workdir, boundary=boundary)
+        == ShellThreat()
+    )
+    appended = "cd ~ && eval 'echo x' >> .zshrc"
+    assert _targets(workdir, boundary, appended) == ((home_dir / ".zshrc").resolve(),)
+    # tee 是管道里独立的一条命令，本来就照常判断；读入不是写入。
+    piped = "eval 'echo x' | tee /etc/hosts"
+    assert _targets(workdir, boundary, piped) == (Path("/etc/hosts").resolve(),)
+    assert shell_threat("source x.sh < /etc/hosts", cwd=workdir, boundary=boundary) == ShellThreat()
+
+
 @pytest.mark.parametrize("program", sorted(INTERPRETER_PROGRAMS))
 def test_interpreter_programs_are_not_rememberable(program: str) -> None:
     command = f"{program} --version"
