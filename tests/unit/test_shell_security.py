@@ -1069,6 +1069,96 @@ def test_sink_targets_are_not_exempt_as_delete_operands(
     assert shell_threat("echo hi | tee /dev/null", cwd=workdir, boundary=boundary) == ShellThreat()
 
 
+# 第 21 条表格：heredoc 的正文按原文逐行数到结束符那一行，正文里的引号不吞后面的行。
+
+
+def test_table_heredoc_stray_quote_then_rm_outside_needs_approval(
+    workdir: Path, boundary: WorkspaceBoundary
+) -> None:
+    command = "cat <<'EOF'\nsay \"hello\nEOF\nrm -rf /etc/x\nEOF"
+
+    assert _targets(workdir, boundary, command) == (Path("/etc/x").resolve(),)
+
+
+def test_table_heredoc_apostrophe_then_rm_outside_needs_approval(
+    workdir: Path, boundary: WorkspaceBoundary
+) -> None:
+    command = "cat <<'EOF' > notes.txt\nit's a test\nEOF\nrm -rf /etc/hosts"
+
+    assert _targets(workdir, boundary, command) == (Path("/etc/hosts").resolve(),)
+
+
+def test_table_heredoc_apostrophe_then_rm_in_workspace_is_allowed(
+    workdir: Path, boundary: WorkspaceBoundary
+) -> None:
+    command = "cat <<'EOF' > notes.txt\nit's a test\nEOF\nrm -rf build"
+
+    assert shell_threat(command, cwd=workdir, boundary=boundary) == ShellThreat()
+
+
+def test_table_heredoc_delete_in_body_is_not_judged(
+    workdir: Path, boundary: WorkspaceBoundary
+) -> None:
+    command = "cat <<'EOF' > notes.txt\nrm -rf /etc/hosts\nEOF"
+
+    assert shell_threat(command, cwd=workdir, boundary=boundary) == ShellThreat()
+
+
+def test_table_heredoc_without_terminator_is_not_judged(
+    workdir: Path, boundary: WorkspaceBoundary
+) -> None:
+    assert shell_threat("cat <<'EOF'\nit's fine", cwd=workdir, boundary=boundary) == ShellThreat()
+
+
+def test_table_unquoted_heredoc_apostrophe_then_cd_and_rm_is_allowed(
+    workdir: Path, boundary: WorkspaceBoundary
+) -> None:
+    command = "cat <<EOF\nit's fine\nEOF\ncd build && rm -rf x"
+
+    assert shell_threat(command, cwd=workdir, boundary=boundary) == ShellThreat()
+
+
+def test_heredoc_bodies_follow_the_terminator_rules(
+    workdir: Path, boundary: WorkspaceBoundary, outside: Path
+) -> None:
+    target = ((outside / "x").resolve(),)
+    # 结束符带尾巴、缩进的结束符（没有 <<-）都不算结束符，后面仍然是正文。
+    trailing = f"cat <<'EOF'\nit's\nEOF; rm -rf {outside}/x\n  EOF\nrm -rf {outside}/y\nEOF"
+    assert shell_threat(trailing, cwd=workdir, boundary=boundary) == ShellThreat()
+    # <<- 去掉行首的制表符之后是结束符，之后的命令照常判断。
+    tabbed = f"cat <<-'EOF'\n\tit's\n\tEOF\nrm -rf {outside}/x"
+    assert _targets(workdir, boundary, tabbed) == target
+    # 同一行引入两个 heredoc，两段正文依次数完。
+    paired = "cat <<A <<B\nit's \"x\nA\nmore 'y\nB\n" + f"rm -rf {outside}/x"
+    assert _targets(workdir, boundary, paired) == target
+    # 说明行上的注释不属于正文。
+    noted = "cat <<EOF # it's a note\nbody\nEOF\n" + f"rm -rf {outside}/x"
+    assert _targets(workdir, boundary, noted) == target
+    # 不加引号的正文里的命令替换会执行，照旧要审批。
+    expanded = f"cat <<EOF\n$(rm -rf {outside}/x)\nEOF"
+    assert _targets(workdir, boundary, expanded) == target
+
+
+def test_logical_lines_count_heredoc_bodies_by_line() -> None:
+    command = "cat <<'EOF'\nsay \"hello\nEOF\nrm x\nEOF\n"
+
+    assert [line.text for line in logical_lines(command)] == [
+        "cat <<'EOF'",
+        'say "hello',
+        "EOF",
+        "rm x",
+        "EOF",
+        "",
+    ]
+    # 找不到结束符时后面全部是正文。
+    unterminated = "cat <<'EOF'\nit's fine\nrm x"
+    assert [line.text for line in logical_lines(unterminated)] == [
+        "cat <<'EOF'",
+        "it's fine",
+        "rm x",
+    ]
+
+
 @pytest.mark.parametrize("program", sorted(INTERPRETER_PROGRAMS))
 def test_interpreter_programs_are_not_rememberable(program: str) -> None:
     command = f"{program} --version"

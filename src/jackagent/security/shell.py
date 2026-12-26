@@ -826,17 +826,33 @@ def logical_lines(command: str) -> list[LogicalLine]:
     """按引号之外的换行拆分命令，并标出每段里词首 `#` 注释的开始位置。
 
     引号内与反斜杠后的换行保持原样；注释里的反斜杠不续行，换行之后的下一行照常判断。
+    heredoc 的正文按原文逐行数到结束符那一行为止，不跟踪引号；找不到结束符时后面全部是正文。
     """
     lines: list[LogicalLine] = []
+    pending: list[Heredoc] = []
     current: list[str] = []
     comment_at = -1
     tracker = _CommentTracker()
     index = 0
+
+    def close_line() -> None:
+        line = LogicalLine("".join(current), comment_at)
+        lines.append(line)
+        pending.extend(_heredocs_after(line))
+
     while index < len(command):
+        if pending:
+            end = command.find("\n", index)
+            body = command[index:] if end < 0 else command[index:end]
+            lines.append(LogicalLine(body))
+            if _ends_heredoc(body, pending[0]):
+                pending.pop(0)
+            index = len(command) if end < 0 else end + 1
+            continue
         char = command[index]
         if comment_at >= 0:
             if char == "\n":
-                lines.append(LogicalLine("".join(current), comment_at))
+                close_line()
                 current, comment_at = [], -1
                 tracker.new_line()
             else:
@@ -851,7 +867,7 @@ def logical_lines(command: str) -> list[LogicalLine]:
             tracker.escaped()
             index += 2
         elif char == "\n" and not tracker.quote:
-            lines.append(LogicalLine("".join(current)))
+            close_line()
             current = []
             tracker.new_line()
             index += 1
@@ -862,8 +878,20 @@ def logical_lines(command: str) -> list[LogicalLine]:
                 tracker.quoted(char)
             elif tracker.feed(char, command[index - 2] if index > 1 else ""):
                 comment_at = sum(len(part) for part in current) - 1
-    lines.append(LogicalLine("".join(current), comment_at))
+    # 结尾落在 heredoc 正文里时正文已经逐行交出，不再补一个空段。
+    if not pending:
+        close_line()
     return lines
+
+
+def _heredocs_after(line: LogicalLine) -> list[Heredoc]:
+    """这一段引入的 heredoc，正文按这个顺序排在它后面；无法解析的段当作没有。"""
+    tokens = shell_tokens(line.without_comment())
+    if tokens is None or any(
+        is_operator(token) and not is_supported_operator(token) for token in tokens
+    ):
+        return []
+    return _without_heredoc_intros(tokens)[1]
 
 
 def _ends_heredoc(line: str, heredoc: Heredoc) -> bool:
