@@ -81,6 +81,7 @@ class ToolsConfig(BaseModel):
     enabled: list[ToolName] = Field(default_factory=lambda: list(DEFAULT_ENABLED_TOOLS))
     shell_timeout_s: int = Field(default=120, gt=0)
     shell_max_output_chars: int = Field(default=30000, gt=0)
+    shell_env_passthrough: list[str] = Field(default_factory=list)
     grep_max_matches: int = Field(default=200, gt=0)
     office_view_max_rows: int = Field(default=500, gt=0)
 
@@ -206,6 +207,9 @@ workspace_extra_dirs = []              # 允许访问的工作区外目录
 enabled = ["fs", "shell", "office", "todo", "ask_user", "image", "memory", "mcp", "subagent", "web"]
 shell_timeout_s = 120
 shell_max_output_chars = 30000
+# run_shell 与 MCP stdio 子进程不会继承名称含 KEY / SECRET / TOKEN / PASSWORD 的环境变量，
+# 需要放行的变量名列在 shell_env_passthrough；项目级配置不能设置此项
+shell_env_passthrough = []
 grep_max_matches = 200
 office_view_max_rows = 500
 
@@ -324,6 +328,7 @@ def load_config(
         source = str(trust.path)
         project_layer = _validate_layer(_read_toml(trust.path), source)
         _check_project_approval(merged, project_layer, source)
+        _check_project_env_passthrough(project_layer, source)
         merged = _deep_merge(merged, project_layer)
 
     if cli_overrides:
@@ -394,6 +399,16 @@ def _check_project_approval(
             f'{source}: 项目配置不能放宽审批策略（agent.approval = "{project_approval}"'
             f' 宽于全局配置或默认值的 "{base_approval}"），需要放宽请使用命令行参数 --approval'
         )
+
+
+def _check_project_env_passthrough(project_layer: Mapping[str, Any], source: str) -> None:
+    if _nested_value(project_layer, "tools", "shell_env_passthrough") is None:
+        return
+    raise ConfigError(
+        f"{source}: 项目配置不能设置 tools.shell_env_passthrough"
+        "（会让名称含 KEY / SECRET / TOKEN / PASSWORD 的环境变量传给 shell 与 MCP 子进程），"
+        "如需放行请配置在全局 ~/.jackagent/config.toml"
+    )
 
 
 def _nested_value(mapping: Mapping[str, Any], *keys: str) -> Any:

@@ -2,13 +2,15 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
+from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
 from jackagent.security.paths import WorkspaceBoundary, WorkspaceBoundaryError
+from jackagent.security.shell import outside_write_targets, rememberable_command, shell_tokens
 from jackagent.tools.registry import RiskLevel
 
 
@@ -101,6 +103,7 @@ REMEMBER_PATH_ARGS: dict[str, str] = {
     "edit_file": "file_path",
     "office_create": "path",
 }
+SHELL_REMEMBER_DESCRIPTION = "记住这条命令（完全一致才免审）"
 
 
 @dataclass(frozen=True)
@@ -133,13 +136,15 @@ def remember_scope(
 
 
 def _exec_scope(tool: str, args: Mapping[str, Any]) -> RememberScope | None:
+    if tool != "run_shell":
+        return None
     command = args.get("command")
-    if tool != "run_shell" or not isinstance(command, str):
+    if not isinstance(command, str):
         return None
-    tokens = command.split()
-    if not tokens:
+    tokens = shell_tokens(command)
+    if tokens is None or not rememberable_command(command, tokens):
         return None
-    return RememberScope("command", tokens[0], f"仅以 {tokens[0]} 开头的命令")
+    return RememberScope("command", command, SHELL_REMEMBER_DESCRIPTION)
 
 
 def _host_scope(args: Mapping[str, Any]) -> RememberScope | None:
@@ -219,6 +224,7 @@ class ApprovalPolicyEngine:
         boundary: WorkspaceBoundary | None = None,
     ) -> None:
         self._policy = policy
+        self._boundary = boundary
         self._remembered = RememberedApprovals(boundary) if remembered is None else remembered
 
     @property
@@ -238,14 +244,30 @@ class ApprovalPolicyEngine:
         rule = match_dangerous_command(command)
         return None if rule is None else rule.reason
 
+    def outside_targets(self, tool: str, args: Mapping[str, Any]) -> tuple[Path, ...]:
+        """auto 策略下 run_shell 要删除或覆盖的工作区外路径；其余情况一律为空。"""
+        if self._policy is not ApprovalPolicy.AUTO or self._boundary is None:
+            return ()
+        if tool != "run_shell":
+            return ()
+        command = args.get("command")
+        cwd_arg = args.get("cwd")
+        if not isinstance(command, str) or not (cwd_arg is None or isinstance(cwd_arg, str)):
+            return ()
+        try:
+            cwd = self._boundary.resolve_cwd(cwd_arg)
+        except WorkspaceBoundaryError:
+            return ()
+        return outside_write_targets(command, cwd=cwd, boundary=self._boundary)
+
     def action_for(self, risk: RiskLevel, tool: str, args: Mapping[str, Any]) -> ApprovalAction:
         base = POLICY_MATRIX[self._policy][risk]
         if base == ApprovalAction.ALLOW:
-            if (
-                self._policy == ApprovalPolicy.AUTO
-                and self.dangerous_reason(risk, tool, args) is not None
-            ):
-                return ApprovalAction.DENY
+            if self._policy == ApprovalPolicy.AUTO:
+                if self.dangerous_reason(risk, tool, args) is not None:
+                    return ApprovalAction.DENY
+                if self.outside_targets(tool, args):
+                    return ApprovalAction.ASK
             return ApprovalAction.ALLOW
         if base == ApprovalAction.DENY:
             return ApprovalAction.DENY
@@ -259,9 +281,11 @@ class ApprovalPolicyEngine:
         return self.action_for(risk, tool, args) == ApprovalAction.ASK
 
     def can_remember(self, risk: RiskLevel, tool: str, args: Mapping[str, Any]) -> bool:
-        if risk == RiskLevel.READONLY:
+        if risk is RiskLevel.READONLY:
             return False
         if self.dangerous_reason(risk, tool, args) is not None:
+            return False
+        if self.outside_targets(tool, args):
             return False
         return self._remembered.scope_for(risk, tool, args) is not None
 
@@ -292,6 +316,7 @@ class ApprovalRequest:
     can_remember: bool
     agent: str | None = None
     remember_scope: str | None = None
+    outside_targets: tuple[str, ...] = ()
 
 
 class ApprovalError(Exception):
@@ -302,20 +327,30 @@ class ApprovalError(Exception):
 
 
 class ApprovalUnavailableError(ApprovalError):
-    def __init__(self, tool: str) -> None:
-        super().__init__(
-            "approval_unavailable",
-            f"当前为非交互模式，无法为工具 {tool} 请求审批："
-            "非交互模式下 --approval ask 不能向用户请求审批，"
-            "请改用 --approval readonly 或 --approval auto。",
+    def __init__(self, tool: str, outside_targets: Sequence[str] = ()) -> None:
+        super().__init__("approval_unavailable", _unavailable_message(tool, outside_targets))
+
+
+def _unavailable_message(tool: str, outside_targets: Sequence[str]) -> str:
+    if outside_targets:
+        return (
+            f"当前为非交互模式，无法确认工具 {tool} 的调用："
+            f"该命令要删除或覆盖工作区之外的路径（{'、'.join(outside_targets)}），"
+            "auto 策略下这类操作必须由用户确认。"
+            "请在交互模式下运行，或把命令改为只操作工作区内的路径。"
         )
+    return (
+        f"当前为非交互模式，无法为工具 {tool} 请求审批："
+        "非交互模式下 --approval ask 不能向用户请求审批，"
+        "请改用 --approval readonly 或 --approval auto。"
+    )
 
 
 ApprovalCallback = Callable[[ApprovalRequest], ApprovalChoice]
 
 
 def non_interactive_approval(request: ApprovalRequest) -> ApprovalChoice:
-    raise ApprovalUnavailableError(request.tool)
+    raise ApprovalUnavailableError(request.tool, request.outside_targets)
 
 
 def rejection_message(tool: str) -> str:

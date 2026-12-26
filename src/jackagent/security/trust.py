@@ -90,6 +90,12 @@ class ProjectTrust:
         return self.status in {TrustStatus.TRUSTED, TrustStatus.THIS_RUN}
 
 
+def trust_status_label(trust: ProjectTrust | None) -> str:
+    if trust is None:
+        return _STATUS_LABELS[TrustStatus.NONE]
+    return f"{trust.label}（{trust.path}）"
+
+
 @dataclass(frozen=True)
 class ConfigChange:
     key: str

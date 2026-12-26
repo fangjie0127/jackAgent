@@ -10,6 +10,7 @@ from jackagent.core.runner import SessionRuntime
 from jackagent.core.session import SessionError, SessionStore, workspace_key
 from jackagent.core.skills import Mode
 from jackagent.security.policy import ApprovalError
+from jackagent.security.trust import ProjectTrust, trust_status_label
 from jackagent.ui.render import Renderer
 
 HELP_TEXT = """可用命令：
@@ -36,9 +37,11 @@ def run_repl(
     input_fn: InputFn | None = None,
     *,
     use_prompt_toolkit: bool = True,
+    project_trust: ProjectTrust | None,
 ) -> None:
     reader = input_fn if input_fn is not None else _make_input_fn(use_prompt_toolkit)
     renderer.human("jackAgent 交互式会话（输入 /help 查看命令，/exit 退出）。")
+    renderer.human(_status_line(runtime, project_trust))
     while True:
         line = reader(_prompt(runtime))
         if line is None:
@@ -59,6 +62,11 @@ def run_repl(
 
 def _prompt(runtime: SessionRuntime) -> str:
     return f"jackagent ({runtime.model_name})> "
+
+
+def _status_line(runtime: SessionRuntime, project_trust: ProjectTrust | None) -> str:
+    policy = runtime.approval_policy.value
+    return f"审批策略：{policy} ｜ 项目配置：{trust_status_label(project_trust)}"
 
 
 def _make_input_fn(use_prompt_toolkit: bool) -> InputFn:

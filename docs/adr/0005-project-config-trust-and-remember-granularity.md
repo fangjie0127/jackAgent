@@ -22,4 +22,34 @@
 
 ## run_shell 加固（阶段二）
 
-本节在阶段二补充：子进程环境变量过滤、auto 策略下工作区外危险路径拦截、`run_shell` 按完整命令字符串记住。
+`run_shell` 与 MCP `stdio` server 原先继承完整环境变量，模型生成的命令或第三方 server 执行一条 `env` 就能读到 `DEEPSEEK_API_KEY` 之类的凭据；`auto` 策略下除了有限的硬拒绝规则，`rm -rf ../shared`、`mv ~/Documents /tmp`、`echo x > ~/.ssh/authorized_keys` 这类命令会直接执行；`run_shell` 的「允许并记住」按首 token 匹配，记住 `git status` 等于放行本会话内所有 `git` 命令。这三点都落在 `run_shell` 上，一并加固：解析与过滤逻辑放在新的 `security/shell.py` 与 `security/env.py`，`tools/shell.py`、`mcp/manager.py` 与 `security/policy.py` 只调用它们。
+
+### 子进程环境变量
+
+- **子进程不继承任何环境变量**：最严格，但 `PATH`、`HOME`、locale 全部丢失，绝大多数命令与 server 无法工作。
+- **白名单（只传 `PATH` / `HOME` / `LANG` 等）**：最安全，但每引入一个工具（`uv`、`node`、nvm、代理设置）都要补白名单，容易悄悄坏掉。
+- **黑名单（名称含 `KEY` / `SECRET` / `TOKEN` / `PASSWORD` 即不传）加全局放行名单**：零配置覆盖常见凭据命名，代价是误伤（`TOKENIZERS_PARALLELISM`）与漏网（名称不含这四个词的凭据）。采用，并在文档写明局限。
+
+决定：过滤函数只有一份（`filter_subprocess_env`），`run_shell` 的 `Popen` 与 MCP `_stdio_env` 共用；MCP server 配置里显式写出的 `env` 永远传入（用户亲手配置，且常用于把 `${VAR}` 转交给可信 server）。放行名单 `[tools] shell_env_passthrough` 只能来自全局配置：项目级配置若能设置它，等于仓库作者决定哪些凭据传给自己注册的 MCP server，与本 ADR 的信任目标冲突，因此项目层出现该键直接报 `ConfigError`。过滤只影响子进程，jackAgent 自身读取 `api_key_env` 的方式不变。
+
+### `auto` 策略下工作区之外的删除 / 覆盖
+
+- **只靠已有的硬拒绝规则**：零误报，但规则是有限的模式表，表外的误删会直接执行。
+- **`auto` 下所有 `run_shell` 都改为审批**：等于取消 `auto`。
+- **静态解析 `rm` / `mv` / `rmdir` 操作数与 `>` / `>>` 目标，落在可写目录之外才审批**：覆盖 `auto` 下最常见、最不可逆的误操作，其余命令保持免审。采用。
+
+决定：判定放在 `ApprovalPolicyEngine`（`action_for` 返回 `ASK`），复用现有 HITL 链路——`auto` 策略只给 `run_shell` 注册 `interrupt_on`，由 `when` 谓词决定是否中断；`ask` 策略不变。解析保持保守：引号不闭合、含命令替换、`eval`、改过目录的命令一律不判（跳过这一层而不是拒绝），宁可漏判也不因解析失败拦下正常命令。`auto` 的含义仍是「我信任这个仓库，不审批」，不是沙箱；这一层是纵深防御而不是边界，文档明示，系统级沙箱以后单独做，这次不假装做出了边界。交互式弹审批并标红列出路径，且不可记住；非交互沿用 fail-closed，但报错改为解释路径并建议改到交互模式或只操作工作区内的路径，不再建议改用 `auto`。内置子 Agent（`explore` / `office-worker`）不绑定 `run_shell`，并按 deepagents 的默认行为继承主 Agent 的 `interrupt_on`，这一层只作用于主 Agent，不为子 Agent 另加拒绝逻辑。
+
+### `run_shell` 按完整命令字符串记住
+
+- **维持首 token**：可用性最好，但 `git`、`docker`、`npm` 这类多用途程序记住一次等于整类放行。
+- **`run_shell` 一律不可记住**：最安全，但 `ask` 策略下反复执行同一条命令会被持续打断。
+- **按完整命令字符串记住（完全一致才免审）**：与用户在审批提示里看到的内容一一对应，记住了什么就免审什么；代价是参数略有不同就要重新审批。采用。
+
+决定：只有单条简单命令可记住。含管道、`;`、`&&`、`||`、命令替换、重定向或换行的命令，以及首 token（剥掉 `VAR=value`、`env`、`command` / `builtin` / `exec` / `nohup` / `time` 等前缀之后）是解释器或包管理器（`sh`、`python` / `python3`、`node`、`uv`、`npx`、`make` 等）的命令没有「记住」选项——它们的实际行为由参数、脚本文件或子命令决定，「完全一致」约束不住。记住键 `风险:工具:范围` 的范围就是完整命令字符串，审批提示写明「记住这条命令（完全一致才免审）」；工作区之外删除 / 覆盖的调用不可记住。
+
+### 后果
+
+- 新增配置键 `[tools] shell_env_passthrough`（默认空）；被误伤的变量需要显式放行，名称不含四个关键词的凭据不会被过滤。
+- 非交互加 `auto` 不再是「永不失败」：工作区之外的删除 / 覆盖会报错退出（退出码 1），目标文件保持原样。
+- REPL 启动时在欢迎语下方多一行「审批策略：… ｜ 项目配置：…」，提示词不变。

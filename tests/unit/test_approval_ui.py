@@ -21,6 +21,7 @@ def _request(
     dangerous: bool = False,
     can_remember: bool = True,
     remember_scope: str | None = None,
+    outside_targets: tuple[str, ...] = (),
 ) -> ApprovalRequest:
     return ApprovalRequest(
         call_id="c1",
@@ -31,6 +32,7 @@ def _request(
         dangerous=dangerous,
         can_remember=can_remember,
         remember_scope=remember_scope,
+        outside_targets=outside_targets,
     )
 
 
@@ -90,6 +92,26 @@ def test_format_approval_prompt_marks_dangerous_and_not_rememberable() -> None:
     assert "\x1b[31m警告：该调用命中高风险命令规则，本次不可记住。\x1b[0m" in prompt
     assert "[3]" not in prompt
     assert "命令：sudo rm -rf /" in prompt
+
+
+def test_format_approval_prompt_lists_outside_targets_in_red_without_remember() -> None:
+    prompt = format_approval_prompt(
+        _request(
+            tool="run_shell",
+            risk=RiskLevel.EXEC,
+            summary="命令：rm -rf /elsewhere/x /elsewhere/y",
+            can_remember=False,
+            outside_targets=("/elsewhere/x", "/elsewhere/y"),
+        )
+    )
+    assert (
+        "\x1b[31m警告：该命令要删除或覆盖工作区之外的路径，需要你确认：/elsewhere/x、/elsewhere/y\x1b[0m"
+        in prompt
+    )
+    assert "高风险" not in prompt
+    assert "记住：" not in prompt
+    assert "[3]" not in prompt
+    assert "命令：rm -rf /elsewhere/x /elsewhere/y" in prompt
 
 
 def test_interactive_approval_loops_on_invalid_input_and_returns_choice() -> None:

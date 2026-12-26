@@ -82,15 +82,18 @@ def test_match_dangerous_command_allows_benign_commands(command: str) -> None:
     assert match_dangerous_command(command) is None
 
 
-def test_remember_scope_uses_tool_for_exec_token_host_and_path() -> None:
+def test_remember_scope_uses_tool_for_exec_command_host_and_path() -> None:
     assert remember_scope(RiskLevel.READONLY, "read_file", {}, BOUNDARY) is None
     tool_scope = remember_scope(RiskLevel.WRITE, "hindsight_retain", {}, BOUNDARY)
     assert tool_scope is not None
     assert tool_scope.value == "hindsight_retain"
     assert tool_scope.description == "仅此工具 hindsight_retain"
-    exec_scope = remember_scope(RiskLevel.EXEC, "run_shell", {"command": "pytest -q"}, BOUNDARY)
-    assert exec_scope is not None and exec_scope.value == "pytest"
-    assert exec_scope.description == "仅以 pytest 开头的命令"
+    exec_scope = remember_scope(
+        RiskLevel.EXEC, "run_shell", {"command": "git status --short"}, BOUNDARY
+    )
+    assert exec_scope is not None and exec_scope.value == "git status --short"
+    assert exec_scope.kind == "command"
+    assert exec_scope.description == "记住这条命令（完全一致才免审）"
     assert remember_scope(RiskLevel.EXEC, "run_shell", {"command": "  "}, BOUNDARY) is None
     host_scope = remember_scope(
         RiskLevel.NETWORK, "web_fetch", {"url": "https://Example.com/a?b=1"}, BOUNDARY
@@ -153,7 +156,9 @@ def test_remember_scope_office_edit_covers_document_and_merge_output() -> None:
 def test_remembered_approvals_stores_keys_and_refuses_dangerous_or_missing_tokens() -> None:
     remembered = RememberedApprovals(BOUNDARY)
     assert remembered.remember(RiskLevel.WRITE, "hindsight_retain", {}) is True
-    assert remembered.remember(RiskLevel.EXEC, "run_shell", {"command": "pytest -q"}) is True
+    assert (
+        remembered.remember(RiskLevel.EXEC, "run_shell", {"command": "git status --short"}) is True
+    )
     assert (
         remembered.remember(RiskLevel.WRITE, "write_file", {"file_path": "a.txt", "content": "x"})
         is True
@@ -164,7 +169,7 @@ def test_remembered_approvals_stores_keys_and_refuses_dangerous_or_missing_token
     assert remembered.remember(RiskLevel.WRITE, "delete", {"file_path": "a.txt"}) is False
     assert remembered.snapshot() == {
         "write:hindsight_retain:hindsight_retain",
-        "exec:run_shell:pytest",
+        "exec:run_shell:git status --short",
         "write:write_file:/workspace/a.txt",
     }
     assert remembered.is_remembered(RiskLevel.WRITE, "hindsight_retain", {}) is True
@@ -220,15 +225,58 @@ def test_engine_ask_interrupts_write_and_dangerous_exec_and_honors_remembered() 
     assert engine.action_for(RiskLevel.WRITE, "hindsight_recall", {}) == ApprovalAction.ASK
 
 
-def test_engine_ask_remember_exec_by_first_token() -> None:
+def test_engine_ask_remember_exec_by_exact_command() -> None:
     engine = ApprovalPolicyEngine(ApprovalPolicy.ASK, boundary=BOUNDARY)
-    assert engine.remember(RiskLevel.EXEC, "run_shell", {"command": "pytest -q"}) is True
-    assert engine.action_for(RiskLevel.EXEC, "run_shell", {"command": "pytest tests"}) == (
-        ApprovalAction.ALLOW
+    remembered = {"command": "git status --short"}
+    assert engine.remember(RiskLevel.EXEC, "run_shell", remembered) is True
+    assert engine.action_for(RiskLevel.EXEC, "run_shell", remembered) == ApprovalAction.ALLOW
+    assert engine.action_for(RiskLevel.EXEC, "run_shell", {"command": "git status --short "}) == (
+        ApprovalAction.ASK
+    )
+    assert engine.action_for(RiskLevel.EXEC, "run_shell", {"command": "git status --Short"}) == (
+        ApprovalAction.ASK
     )
     assert engine.action_for(RiskLevel.EXEC, "run_shell", {"command": "git status"}) == (
         ApprovalAction.ASK
     )
+    assert engine.action_for(RiskLevel.EXEC, "run_shell", {"command": "git log --short"}) == (
+        ApprovalAction.ASK
+    )
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "python3 -m pytest",
+        "/bin/bash -c 'ls'",
+        "uv run pytest",
+        "ls | grep x",
+        "echo a && echo b",
+        "echo a; echo b",
+        "echo $(ls)",
+        "echo `ls`",
+        "echo x > out.txt",
+        "ls\npwd",
+        "echo 'unbalanced",
+    ],
+)
+def test_engine_ask_never_offers_remember_for_interpreter_or_compound_commands(
+    command: str,
+) -> None:
+    engine = ApprovalPolicyEngine(ApprovalPolicy.ASK, boundary=BOUNDARY)
+    args = {"command": command}
+
+    assert engine.can_remember(RiskLevel.EXEC, "run_shell", args) is False
+    assert engine.remember_scope(RiskLevel.EXEC, "run_shell", args) is None
+    assert engine.remember(RiskLevel.EXEC, "run_shell", args) is False
+    assert engine.action_for(RiskLevel.EXEC, "run_shell", args) == ApprovalAction.ASK
+
+
+def test_engine_ask_never_offers_remember_for_task() -> None:
+    engine = ApprovalPolicyEngine(ApprovalPolicy.ASK, boundary=BOUNDARY)
+
+    assert engine.can_remember(RiskLevel.EXEC, "task", {"description": "搜索"}) is False
+    assert engine.remember(RiskLevel.EXEC, "task", {"description": "搜索"}) is False
 
 
 def test_engine_ask_remember_write_is_limited_to_one_file() -> None:
@@ -360,3 +408,26 @@ def test_non_interactive_approval_raises_unavailable_with_both_flags() -> None:
     assert "--approval auto" in error.message
     assert "非交互模式" in error.message
     assert "hindsight_retain" in error.message
+
+
+def test_non_interactive_approval_for_outside_target_explains_path_instead_of_flags() -> None:
+    request = ApprovalRequest(
+        call_id="c1",
+        tool="run_shell",
+        risk=RiskLevel.EXEC,
+        args={"command": "rm -rf /elsewhere/x"},
+        summary="命令：rm -rf /elsewhere/x",
+        dangerous=False,
+        can_remember=False,
+        outside_targets=("/elsewhere/x", "/elsewhere/y"),
+    )
+    with pytest.raises(ApprovalUnavailableError) as exc_info:
+        non_interactive_approval(request)
+    error = exc_info.value
+    assert error.code == "approval_unavailable"
+    assert "非交互模式" in error.message
+    assert "工作区之外的路径（/elsewhere/x、/elsewhere/y）" in error.message
+    assert "run_shell" in error.message
+    assert "请改用 --approval" not in error.message
+    assert "--approval readonly" not in error.message
+    assert "--approval auto" not in error.message

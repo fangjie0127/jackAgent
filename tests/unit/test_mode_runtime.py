@@ -278,6 +278,7 @@ def test_repl_mode_help_show_switch_and_invalid(
                 "/exit",
             ]
         ),
+        project_trust=None,
     )
 
     captured = capsys.readouterr()
@@ -305,6 +306,7 @@ def test_repl_mode_switch_changes_prompt_and_keeps_bound_tools(
         runtime,
         TextRenderer(),
         _input_fn(["/mode code", "第一轮问题", "/mode office", "第二轮问题", "/exit"]),
+        project_trust=None,
     )
 
     captured = capsys.readouterr()

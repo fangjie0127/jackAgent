@@ -245,6 +245,7 @@ class SessionRuntime:
         self._policy_engine = ApprovalPolicyEngine(
             ApprovalPolicy(config.agent.approval),
             RememberedApprovals(self._boundary),
+            self._boundary,
         )
         self._mcp: McpToolsProvider = McpManager(config, self.workspace) if mcp is None else mcp
         self._mcp_tools: list[McpToolSpec] = self._mcp.load_tools()
@@ -335,6 +336,10 @@ class SessionRuntime:
     @property
     def registry(self) -> ToolRegistry:
         return self._registry
+
+    @property
+    def approval_policy(self) -> ApprovalPolicy:
+        return self._policy_engine.policy
 
     def set_model(self, model_name: str) -> None:
         self._model_name = model_name
@@ -617,6 +622,7 @@ class SessionRuntime:
             dangerous_reason = self._policy_engine.dangerous_reason(risk, name, args)
             can_remember = self._policy_engine.can_remember(risk, name, args)
             scope = self._policy_engine.remember_scope(risk, name, args)
+            outside = self._policy_engine.outside_targets(name, args)
             summary = describe_tool_call(name, args)
             request = ApprovalRequest(
                 call_id=call_id,
@@ -628,6 +634,7 @@ class SessionRuntime:
                 can_remember=can_remember,
                 agent=agent,
                 remember_scope=None if scope is None else scope.description,
+                outside_targets=tuple(str(path) for path in outside),
             )
             yield self._events.approval_required(
                 call_id=call_id,
@@ -816,6 +823,7 @@ class SessionRuntime:
                     session_id=self._session.meta.id,
                     timeout_s=self._config.tools.shell_timeout_s,
                     max_output_chars=self._config.tools.shell_max_output_chars,
+                    env_passthrough=tuple(self._config.tools.shell_env_passthrough),
                 )
             )
         ]

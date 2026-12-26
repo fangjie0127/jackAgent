@@ -21,6 +21,7 @@ from mcp.shared._httpx_utils import create_mcp_http_client
 
 from jackagent.config import Config, McpServerConfig
 from jackagent.core.memory import resolve_bank
+from jackagent.security.env import filter_subprocess_env
 from jackagent.tools.registry import RiskLevel, ToolMeta
 
 _ENV_VAR_PATTERN = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
@@ -274,7 +275,7 @@ class McpManager:
         return url.replace("{bank_id}", bank)
 
     def _stdio_env(self, server: McpServerConfig) -> dict[str, str]:
-        env = os.environ.copy()
+        env = filter_subprocess_env(os.environ, self._config.tools.shell_env_passthrough)
         for key, value in server.env.items():
             env[key] = _expand_env(value)
         return env

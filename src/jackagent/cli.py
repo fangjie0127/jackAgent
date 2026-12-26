@@ -278,7 +278,12 @@ def root(
             if _run_one_shot(runtime, renderer, prompt) != int(ExitCode.OK):
                 raise typer.Exit(int(ExitCode.ERROR))
             return
-        run_repl(runtime, renderer, use_prompt_toolkit=output_format is OutputFormat.TEXT)
+        run_repl(
+            runtime,
+            renderer,
+            use_prompt_toolkit=output_format is OutputFormat.TEXT,
+            project_trust=trust,
+        )
     finally:
         if runtime is not None:
             runtime.close()

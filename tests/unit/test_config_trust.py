@@ -140,6 +140,23 @@ def test_project_config_can_tighten_approval(
     assert config.agent.approval == expected
 
 
+def test_shell_env_passthrough_is_empty_by_default_and_comes_from_global_config_only(
+    workdir: Path,
+) -> None:
+    assert Config().tools.shell_env_passthrough == []
+    _write(global_config_path(), '[tools]\nshell_env_passthrough = ["CUSTOM_API_KEY"]\n')
+    _project_config(workdir, '[tools]\nshell_env_passthrough = ["PROJECT_SECRET"]\n')
+
+    with pytest.raises(ConfigError, match=r"项目配置不能设置 tools\.shell_env_passthrough"):
+        load_config(project_trust=inspect_project_trust(trust_this_run=True))
+
+    _project_config(workdir, '[model]\nname = "project-model"\n')
+    config = load_config(project_trust=inspect_project_trust(trust_this_run=True))
+
+    assert config.tools.shell_env_passthrough == ["CUSTOM_API_KEY"]
+    assert config.model.name == "project-model"
+
+
 def test_cli_approval_flag_overrides_tightened_project_approval(workdir: Path) -> None:
     _project_config(workdir, '[agent]\napproval = "readonly"\n')
 

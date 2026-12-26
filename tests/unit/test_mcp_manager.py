@@ -210,6 +210,58 @@ def test_stdio_env_and_relative_cwd_expansion(
         manager.close()
 
 
+def test_stdio_env_drops_inherited_secret_names_but_keeps_explicit_env(
+    workdir: Path, home_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MCP_PROBE_TOKEN", "inherited-token")
+    monkeypatch.setenv("MCP_PROBE_PASSWORD", "inherited-password")
+    monkeypatch.setenv("MCP_PROBE_PLAIN", "inherited-plain")
+    monkeypatch.setenv("MCP_PROBE_API_KEY", "leaked-secret")
+    config = _config(
+        {
+            "echo": _stdio_server(
+                env={
+                    "MCP_PROBE_TOKEN": "explicit-token",
+                    "MCP_PROBE_PASSWORD": "${MCP_PROBE_PASSWORD}",
+                }
+            )
+        }
+    )
+    manager = McpManager(config, workdir, warn=lambda _: None)
+    try:
+        manager.load_tools()
+
+        def server_env(name: str) -> str:
+            return manager.call_tool("echo", "get_env", {"name": name})
+
+        assert server_env("MCP_PROBE_API_KEY") == ""
+        assert server_env("MCP_PROBE_TOKEN") == "explicit-token"
+        assert server_env("MCP_PROBE_PASSWORD") == "inherited-password"
+        assert server_env("MCP_PROBE_PLAIN") == "inherited-plain"
+        assert server_env("HOME") == str(home_dir)
+        assert server_env("PATH")
+    finally:
+        manager.close()
+
+
+def test_stdio_env_passthrough_restores_named_variable(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MCP_PROBE_SECRET", "kept-secret")
+    config = Config.model_validate(
+        {
+            "mcp": {"servers": {"echo": _stdio_server()}},
+            "tools": {"shell_env_passthrough": ["MCP_PROBE_SECRET"]},
+        }
+    )
+    manager = McpManager(config, workdir, warn=lambda _: None)
+    try:
+        manager.load_tools()
+        assert manager.call_tool("echo", "get_env", {"name": "MCP_PROBE_SECRET"}) == "kept-secret"
+    finally:
+        manager.close()
+
+
 def test_url_template_and_header_env_expansion(
     workdir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -7,13 +7,19 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+import pytest
 from langchain_core.messages import AIMessage
 
 from jackagent.config import Config
 from jackagent.core.events import Event
 from jackagent.core.runner import SessionRuntime
 from jackagent.core.session import SessionStore, session_tmp_dir
-from jackagent.security.policy import ApprovalChoice, ApprovalRequest
+from jackagent.security.policy import (
+    ApprovalChoice,
+    ApprovalRequest,
+    ApprovalUnavailableError,
+    non_interactive_approval,
+)
 from jackagent.tools.ask_user import non_interactive_ask
 from jackagent.ui.approval import format_approval_prompt
 from tests.unit.fakes import ScriptedChatModel
@@ -58,6 +64,7 @@ def _runtime(
     approval: str = "auto",
     choices: Sequence[ApprovalChoice] = (),
     tools_config: dict[str, Any] | None = None,
+    non_interactive: bool = False,
 ) -> tuple[SessionRuntime, ScriptedChatModel, list[ApprovalRequest]]:
     config_data: dict[str, Any] = {
         "agent": {"approval": approval},
@@ -82,7 +89,7 @@ def _runtime(
         model_factory=lambda name: fake,
         ask=non_interactive_ask,
         memory=None,
-        approve=approve,
+        approve=non_interactive_approval if non_interactive else approve,
     )
     return runtime, fake, asked
 
@@ -339,26 +346,287 @@ def test_shell_nonzero_exit_returns_structured_failure(workdir: Path) -> None:
     assert payload["timed_out"] is False
 
 
-def test_ask_remembered_shell_command_skips_second_approval(workdir: Path) -> None:
+def test_ask_remembered_shell_command_skips_second_approval_only_for_exact_command(
+    workdir: Path,
+) -> None:
     runtime, _fake, asked = _runtime(
         workdir,
         [
-            _call("echo first", call_id="c1"),
+            _call("echo done", call_id="c1"),
             AIMessage(content="第一轮"),
-            _call("echo second", call_id="c2"),
+            _call("echo done", call_id="c2"),
             AIMessage(content="第二轮"),
+            _call("echo once", call_id="c3"),
+            AIMessage(content="第三轮"),
         ],
         approval="ask",
-        choices=[ApprovalChoice.REMEMBER],
+        choices=[ApprovalChoice.REMEMBER, ApprovalChoice.ALLOW],
     )
 
     list(runtime.run_turn("执行第一条命令"))
     assert len(asked) == 1
+    assert asked[0].can_remember is True
+    assert asked[0].remember_scope == "记住这条命令（完全一致才免审）"
+    assert "[3]" in format_approval_prompt(asked[0])
 
-    events = list(runtime.run_turn("执行第二条命令"))
-
+    events = list(runtime.run_turn("执行同一条命令"))
     assert len(asked) == 1
     assert all(event.type != "approval_required" for event in events)
     end = _tool_ends(events)[0]
     assert end.ok is True
-    assert "second" in json.loads(end.text or "")["output"]
+    assert "done" in json.loads(end.text or "")["output"]
+
+    events = list(runtime.run_turn("执行差一个字符的命令"))
+    assert len(asked) == 2
+    assert asked[1].tool == "run_shell"
+    end = _tool_ends(events)[0]
+    assert end.ok is True
+    assert "once" in json.loads(end.text or "")["output"]
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["python3 script.py", "uv run pytest", "echo a && echo b", "ls | grep x", "echo x > out.txt"],
+)
+def test_ask_compound_or_interpreter_command_offers_no_remember_option(
+    workdir: Path, command: str
+) -> None:
+    runtime, _fake, asked = _runtime(
+        workdir,
+        [_call(command), AIMessage(content="完成")],
+        approval="ask",
+        choices=[ApprovalChoice.ALLOW],
+    )
+
+    list(runtime.run_turn("执行命令"))
+
+    assert len(asked) == 1
+    assert asked[0].can_remember is False
+    assert asked[0].remember_scope is None
+    assert "[3]" not in format_approval_prompt(asked[0])
+
+
+def _outside_dir(tmp_path: Path) -> Path:
+    outside = tmp_path / "outside"
+    outside.mkdir(exist_ok=True)
+    return outside
+
+
+def test_auto_inside_delete_and_redirect_run_without_approval(workdir: Path) -> None:
+    (workdir / "build").mkdir()
+    runtime, _fake, asked = _runtime(
+        workdir,
+        [_call("rm -rf build && echo hi > out.txt", call_id="c1"), AIMessage(content="完成")],
+    )
+
+    events = list(runtime.run_turn("清理构建产物"))
+
+    assert asked == []
+    assert all(event.type != "approval_required" for event in events)
+    assert _tool_ends(events)[0].ok is True
+    assert not (workdir / "build").exists()
+    assert (workdir / "out.txt").is_file()
+
+
+def test_auto_outside_delete_prompts_with_path_and_runs_only_after_approval(
+    tmp_path: Path, workdir: Path
+) -> None:
+    outside = _outside_dir(tmp_path)
+    victim = outside / "victim.txt"
+    victim.write_text("keep", encoding="utf-8")
+    runtime, _fake, asked = _runtime(
+        workdir,
+        [_call(f"rm -rf {outside}/victim.txt"), AIMessage(content="已删除")],
+        choices=[ApprovalChoice.ALLOW],
+    )
+
+    events = list(runtime.run_turn("删除外部文件"))
+
+    assert len(asked) == 1
+    request = asked[0]
+    assert request.tool == "run_shell"
+    assert request.risk.value == "exec"
+    assert request.dangerous is False
+    assert request.can_remember is False
+    assert request.outside_targets == (str(victim.resolve()),)
+    prompt = format_approval_prompt(request)
+    assert "\x1b[31m" in prompt
+    assert "工作区之外的路径" in prompt
+    assert str(victim.resolve()) in prompt
+    assert "[3]" not in prompt
+    assert _tool_ends(events)[0].ok is True
+    assert not victim.exists()
+
+
+def test_auto_outside_delete_denied_leaves_file_and_non_interactive_fails_closed(
+    tmp_path: Path, workdir: Path
+) -> None:
+    outside = _outside_dir(tmp_path)
+    victim = outside / "victim.txt"
+    victim.write_text("keep", encoding="utf-8")
+    denied, _fake, asked = _runtime(
+        workdir,
+        [_call(f"rm -rf {outside}/victim.txt"), AIMessage(content="已拒绝")],
+        choices=[ApprovalChoice.DENY],
+    )
+
+    events = list(denied.run_turn("删除外部文件"))
+
+    assert len(asked) == 1
+    assert _tool_ends(events)[0].ok is False
+    assert "用户拒绝了该工具调用" in (_tool_ends(events)[0].text or "")
+    assert victim.read_text(encoding="utf-8") == "keep"
+
+    unattended, _fake, _asked = _runtime(
+        workdir,
+        [_call(f"rm -rf {outside}/victim.txt"), AIMessage(content="不应执行")],
+        non_interactive=True,
+    )
+
+    with pytest.raises(ApprovalUnavailableError) as info:
+        list(unattended.run_turn("删除外部文件"))
+
+    message = info.value.message
+    assert "工作区之外的路径" in message
+    assert str(victim.resolve()) in message
+    assert "请改用 --approval" not in message
+    assert victim.read_text(encoding="utf-8") == "keep"
+
+
+@pytest.mark.parametrize("operator", [">", ">>", ">|"])
+def test_auto_outside_write_redirect_needs_approval(
+    tmp_path: Path, workdir: Path, operator: str
+) -> None:
+    outside = _outside_dir(tmp_path)
+    target = (outside / "log.txt").resolve()
+    denied, _fake, asked = _runtime(
+        workdir,
+        [_call(f"echo x {operator} {outside}/log.txt"), AIMessage(content="已拒绝")],
+        choices=[ApprovalChoice.DENY],
+    )
+
+    list(denied.run_turn("写外部文件"))
+
+    assert len(asked) == 1
+    assert asked[0].outside_targets == (str(target),)
+    assert not target.exists()
+
+    allowed, _fake, _asked = _runtime(
+        workdir,
+        [_call(f"echo x {operator} {outside}/log.txt"), AIMessage(content="已写入")],
+        choices=[ApprovalChoice.ALLOW],
+    )
+
+    events = list(allowed.run_turn("写外部文件"))
+
+    assert _tool_ends(events)[0].ok is True
+    assert target.read_text(encoding="utf-8").strip() == "x"
+
+
+def test_auto_relative_and_home_targets_resolve_before_prompting(
+    tmp_path: Path, workdir: Path, home_dir: Path
+) -> None:
+    outside = _outside_dir(tmp_path)
+    commands = [
+        "rm -rf ../outside/victim.txt",
+        f"mv {outside}/victim.txt .",
+        "rmdir ~/stale",
+        "echo x >~/notes.txt",
+    ]
+    expected = [
+        str((outside / "victim.txt").resolve()),
+        str((outside / "victim.txt").resolve()),
+        str((home_dir / "stale").resolve()),
+        str((home_dir / "notes.txt").resolve()),
+    ]
+    runtime, _fake, asked = _runtime(
+        workdir,
+        [
+            message
+            for index, command in enumerate(commands)
+            for message in (_call(command, call_id=f"c{index}"), AIMessage(content="下一步"))
+        ],
+        choices=[ApprovalChoice.DENY] * len(commands),
+    )
+
+    for _ in commands:
+        list(runtime.run_turn("继续"))
+
+    assert [request.outside_targets for request in asked] == [(path,) for path in expected]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo 'unbalanced",
+        "cd {outside} && echo hi",
+        "echo $(pwd)",
+        "echo `pwd`",
+        "T={outside}; echo x > $T/log.txt",
+    ],
+)
+def test_auto_commands_that_cannot_be_analyzed_are_not_blocked(
+    tmp_path: Path, workdir: Path, command: str
+) -> None:
+    outside = _outside_dir(tmp_path)
+    runtime, _fake, asked = _runtime(
+        workdir,
+        [_call(command.format(outside=outside)), AIMessage(content="完成")],
+    )
+
+    events = list(runtime.run_turn("执行命令"))
+
+    assert asked == []
+    assert all(event.type != "approval_required" for event in events)
+
+
+def test_shell_subprocess_does_not_inherit_secret_env_names(
+    workdir: Path, home_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("JACKAGENT_PROBE_API_KEY", "sk-leak")
+    monkeypatch.setenv("jackagent_probe_token", "tok-leak")
+    monkeypatch.setenv("jackagent_probe_secret", "secret-leak")
+    monkeypatch.setenv("JACKAGENT_PROBE_PASSWORD", "pw-leak")
+    monkeypatch.setenv("JACKAGENT_PROBE_PLAIN", "plain")
+    runtime, _fake, _ = _runtime(
+        workdir,
+        [
+            _call(
+                'echo "key=[$JACKAGENT_PROBE_API_KEY] token=[$jackagent_probe_token] '
+                "secret=[$jackagent_probe_secret] password=[$JACKAGENT_PROBE_PASSWORD] "
+                "plain=[$JACKAGENT_PROBE_PLAIN] home=[$HOME] "
+                'path_set=$([ -n "$PATH" ] && echo yes)"'
+            ),
+            AIMessage(content="完成"),
+        ],
+    )
+
+    events = list(runtime.run_turn("检查环境变量"))
+
+    output = json.loads(_tool_ends(events)[0].text or "")["output"]
+    assert "key=[]" in output
+    assert "token=[]" in output
+    assert "secret=[]" in output
+    assert "password=[]" in output
+    assert "plain=[plain]" in output
+    assert f"home=[{home_dir}]" in output
+    assert "path_set=yes" in output
+
+
+def test_shell_env_passthrough_restores_named_variables(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("JACKAGENT_PROBE_API_KEY", "sk-kept")
+    monkeypatch.setenv("jackagent_probe_token", "tok-leak")
+    runtime, _fake, _ = _runtime(
+        workdir,
+        [
+            _call('echo "[$JACKAGENT_PROBE_API_KEY] [$jackagent_probe_token]"'),
+            AIMessage(content="完成"),
+        ],
+        tools_config={"shell_env_passthrough": ["JACKAGENT_PROBE_API_KEY"]},
+    )
+
+    events = list(runtime.run_turn("检查环境变量"))
+
+    assert json.loads(_tool_ends(events)[0].text or "")["output"].strip() == "[sk-kept] []"

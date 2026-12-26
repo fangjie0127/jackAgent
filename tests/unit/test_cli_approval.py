@@ -225,6 +225,52 @@ def test_cli_ask_non_tty_with_write_call_fails_with_alternatives(
     assert records[3]["ok"] is False
 
 
+def test_cli_auto_non_tty_with_outside_delete_fails_with_path_not_flags(
+    monkeypatch: pytest.MonkeyPatch, home_dir: Path, workdir: Path
+) -> None:
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    _disable_memory_auto(workdir)
+    _patch_memory(monkeypatch, FakeHindsightClient())
+    outside = workdir.parent / "outside"
+    outside.mkdir()
+    victim = outside / "victim.txt"
+    victim.write_text("keep", encoding="utf-8")
+    fake = ScriptedChatModel(
+        script=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "run_shell",
+                        "args": {"command": f"rm -rf {outside}/victim.txt"},
+                        "id": "c1",
+                        "type": "tool_call",
+                    }
+                ],
+            ),
+            AIMessage(content="不应出现"),
+        ]
+    )
+    _patch_model(monkeypatch, fake)
+
+    result = runner.invoke(app, ["--approval", "auto", "删除外部文件"])
+
+    assert result.exit_code == 1
+    assert "非交互模式" in result.stderr
+    assert "工作区之外的路径" in result.stderr
+    assert str(victim.resolve()) in result.stderr
+    assert "请改用 --approval" not in result.stderr
+    assert victim.read_text(encoding="utf-8") == "keep"
+    records = _session_lines(_session_files(home_dir)[0])
+    assert [record["type"] for record in records] == [
+        "session_meta",
+        "user_message",
+        "tool_call",
+        "tool_result",
+    ]
+    assert records[3]["ok"] is False
+
+
 def test_cli_json_ask_non_tty_emits_approval_unavailable_error(
     monkeypatch: pytest.MonkeyPatch, home_dir: Path, workdir: Path
 ) -> None:

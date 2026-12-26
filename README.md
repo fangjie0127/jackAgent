@@ -148,9 +148,13 @@ jackagent "读一下 contract.docx，提取关键条款做成 Excel 表"
 
 | 策略 | readonly | write | exec | network |
 | --- | --- | --- | --- | --- |
-| `auto` | 允许 | 允许 | 允许，命中危险命令规则时拒绝 | 允许 |
+| `auto` | 允许 | 允许 | 允许；命中危险命令规则时拒绝；`run_shell` 要删除或覆盖工作区之外的路径时审批 | 允许 |
 | `ask` | 允许 | 审批 | 审批 | 审批 |
 | `readonly` | 允许 | 隐藏 | 隐藏 | 隐藏 |
+
+`auto` 策略下，`run_shell` 命令里显式写出的 `rm` / `mv` / `rmdir` 操作数与 `>` / `>>` 目标，解析后落在 Workspace 可写目录之外时需要审批，审批提示会标红列出这些路径（`mv` 同时检查来源与目标；相对路径按本次调用的 `cwd` 解析，`~` 会展开；`--approval ask` 的行为不变）。这是保守的静态解析，不是安全边界。`auto` 的含义是「我信任这个仓库，不审批」，它不是沙箱：引号不闭合、含 `$()` 或反引号、`eval`、改过目录（`cd` / `pushd` / `popd`）的命令以及 `sh -c`、`env -S`、`xargs`、`find -delete`、`tee`、`cp` 等写法不做判断，也不会因为无法解析而拒绝；需要严格隔离时使用 `ask` 或 `readonly`，系统级沙箱另行立项，不在当前范围内。
+
+交互式会话启动时会显示一行当前审批策略与项目配置的信任状态（已信任 / 未信任 / 已变化 / 仅本次 / 没有项目配置）。
 
 `ask` 策略下，交互式审批支持 `1` 允许、`2` 拒绝、`3` 允许并记住。记住只在本 Session 有效，且按最小范围生效，审批提示会写明记住的范围：
 
@@ -161,11 +165,11 @@ jackagent "读一下 contract.docx，提取关键条款做成 Excel 表"
 | `write` | `office_edit` | 仅这一份文档，`merge` 时含模板与输出文件 |
 | `network` | `web_fetch` | 仅这一个域名 |
 | `network` | `web_search`、其他 `write` / `network` 工具 | 仅这一个工具 |
-| `exec` | `run_shell` | 按命令首 token 匹配（例如记住 `pytest -q` 后，`pytest tests` 不再询问） |
+| `exec` | `run_shell` | 仅这一条命令：完整命令字符串完全一致才免审，差一个字符也会重新询问 |
 
-路径无法在 Workspace 内解析的调用、`delete` 与 `task` 不可记住。命中危险命令规则的调用不可记住，例如 `rm -rf /`、`sudo`、`mkfs`、`dd of=/dev/...`。连续拒绝 3 次后本轮自动停止。
+`run_shell` 只有单条简单命令可以记住：含管道、`;`、`&&`、`||`、命令替换、重定向或换行的命令，以及首 token 是解释器或包管理器（`sh`、`bash`、`zsh`、`python`、`python3`、`node`、`npx`、`uv`、`pip`、`cargo`、`go`、`make`、`pytest` 等）的命令都没有「记住」选项，审批提示会写明「记住这条命令（完全一致才免审）」。路径无法在 Workspace 内解析的调用、`delete` 与 `task` 不可记住。命中危险命令规则的调用不可记住，例如 `rm -rf /`、`sudo`、`mkfs`、`dd of=/dev/...`。连续拒绝 3 次后本轮自动停止。
 
-`--approval ask` 在非交互模式下无法请求审批，遇到需要审批的调用会报错并提示改用 `readonly` 或 `auto`。
+非交互模式（stdin 不是终端或 `--output-format json`）无法请求审批：`--approval ask` 遇到需要审批的调用会报错并提示改用 `readonly` 或 `auto`；`--approval auto` 只有在 `run_shell` 要删除或覆盖工作区之外的路径时才会报错，报错会列出这些路径，此时不会建议改用 `auto`。
 
 ## 配置
 
@@ -181,7 +185,7 @@ jackagent "读一下 contract.docx，提取关键条款做成 Excel 表"
 - 信任记录保存在 `~/.jackagent/trusted_projects.json`，按配置文件内容的摘要匹配；配置被改动后视为「已变化」，需要重新确认。
 - 非交互模式（stdin 不是终端，或使用 `--output-format json`）不弹出确认，直接忽略项目配置，并在 stderr 给出提示。`--trust-project-config` 只在本次运行信任项目配置，不写入信任记录。
 - `jackagent config trust` / `jackagent config untrust` 管理信任记录；`jackagent config path` 显示信任状态（已信任 / 未信任 / 已变化 / 仅本次）。
-- 项目级配置只能收紧审批策略（`readonly` > `ask` > `auto`），放宽会报配置错误；需要放宽请使用命令行参数 `--approval`。
+- 项目级配置只能收紧审批策略（`readonly` > `ask` > `auto`），放宽会报配置错误；需要放宽请使用命令行参数 `--approval`。项目级配置也不能设置 `tools.shell_env_passthrough`，该项只能写在全局配置里。
 
 `jackagent config init` 生成的配置文件包含所有配置项与注释。常用片段：
 
@@ -205,6 +209,7 @@ workspace_extra_dirs = []              # Workspace 之外允许访问的目录
 enabled = ["fs", "shell", "office", "todo", "ask_user", "image", "memory", "mcp", "subagent", "web"]
 shell_timeout_s = 120
 shell_max_output_chars = 30000
+shell_env_passthrough = []              # 名称含 KEY / SECRET / TOKEN / PASSWORD 但仍要传给子进程的变量
 grep_max_matches = 200
 office_view_max_rows = 500
 ```
@@ -218,6 +223,15 @@ uv sync --extra litellm
 ```
 
 `[memory]`、`[web]`、`[observability]`、`[mcp]` 的配置见对应章节。
+
+### 子进程环境变量过滤
+
+`run_shell` 启动的 shell 与 MCP `stdio` server 默认不会继承名称含 `KEY`、`SECRET`、`TOKEN`、`PASSWORD` 的环境变量（不区分大小写，例如 `DEEPSEEK_API_KEY`、`GITHUB_TOKEN`、`db_password`），避免模型生成的命令或第三方 server 读到凭据；`PATH`、`HOME`、`LANG` 等其余变量照常继承。
+
+- 需要放行时，在**全局** `~/.jackagent/config.toml` 的 `[tools] shell_env_passthrough` 里写变量名（区分大小写、完整匹配）。项目级配置不能设置这一项，写入会报配置错误。
+- MCP server 配置里 `[mcp.servers.<name>.env]` 显式写出的变量始终会传给该 server，即使名称命中过滤规则，例如 `[mcp.servers.github.env] GITHUB_TOKEN = "${GITHUB_TOKEN}"`。
+- 过滤只影响子进程：jackAgent 自身读取的 `model.api_key_env`、Hindsight、Langfuse 等环境变量不受影响。
+- 这是按变量名的粗过滤，只看名称是否含有这四个词：`TOKENIZERS_PARALLELISM`、`KEYBOARD_LAYOUT` 这类变量也会被过滤，需要时用 `shell_env_passthrough` 放行；名称里不含这四个词的凭据（例如 `DB_PASS`、`PRIVATE_CERT`、`GIT_CREDENTIAL`）不会被过滤，请把这类变量改名为包含 `KEY` / `SECRET` / `TOKEN` / `PASSWORD`，或在运行前从环境里移除。
 
 ## Mode 与 Skills
 
@@ -322,6 +336,13 @@ reflect = "readonly"
 ```
 
 `risk` 是该 server 下工具的默认风险等级（`readonly` | `write` | `exec` | `network`，默认 `write`），`tool_risks` 按 MCP 原始工具名覆盖单个工具。`stdio` 的 `cwd` 为相对路径时相对于 Workspace 解析。`enabled = false` 可以临时停用某个 server。
+
+`stdio` server 不会继承名称含 `KEY` / `SECRET` / `TOKEN` / `PASSWORD` 的环境变量（见[子进程环境变量过滤](#子进程环境变量过滤)），`[mcp.servers.<name>.env]` 里显式写出的变量不受影响，例如：
+
+```toml
+[mcp.servers.github.env]
+GITHUB_TOKEN = "${GITHUB_TOKEN}"
+```
 
 非只读工具按 Approval Policy 处理：`ask` 下执行前审批，`readonly` 下隐藏，`auto` 下直接执行。只读工具在 `readonly` 策略下仍可使用。
 
@@ -432,6 +453,9 @@ docker compose up -d
 
 - 启动时报「未设置模型 API Key 环境变量」：执行 `export <api_key_env>=...`，或在配置中把 `model.api_key_env` 改为你实际使用的环境变量名。
 - 非交互执行时报「非交互模式下 --approval ask 不能向用户请求审批」：改用 `--approval readonly` 或 `--approval auto`，或在终端中运行交互式会话。
+- 非交互执行时报「该命令要删除或覆盖工作区之外的路径」：`--approval auto` 下 `run_shell` 命令的删除、覆盖目标在 Workspace 之外，这类操作必须由用户确认；在终端中运行交互式会话，或把命令改为只操作工作区内的路径。
+- `run_shell` 或 MCP `stdio` server 里读不到某个环境变量：名称含 `KEY` / `SECRET` / `TOKEN` / `PASSWORD` 的变量不会传给子进程，见[子进程环境变量过滤](#子进程环境变量过滤)。
+- `run_shell` 的审批提示里没有「记住」选项：只有单条简单命令可以记住，含管道、`;`、`&&`、`||`、命令替换、重定向、换行的命令，以及首 token 是解释器或包管理器的命令都不能记住。
 - 自定义 Skill 被跳过：检查目录是否包含 `SKILL.md`，frontmatter 是否有 `name` 与 `description`，以及 `name` 是否与目录名一致。
 - 配置报错：检查是否写了未知配置键或类型不匹配，可用 `jackagent config path` 定位文件，再用 `jackagent config show` 查看合并后的配置。
 - 提示「项目配置 ... 尚未信任，本次已忽略」：项目级 `.jackagent/config.toml` 默认不加载，用 `jackagent config path` 查看状态，确认无误后执行 `jackagent config trust`，或使用 `--trust-project-config` 仅本次信任。
