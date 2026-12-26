@@ -163,10 +163,21 @@ def _exec_scope(
 
 def _host_scope(args: Mapping[str, Any]) -> RememberScope | None:
     url = args.get("url")
-    host = urlsplit(url).hostname if isinstance(url, str) else None
+    if not isinstance(url, str):
+        return None
+    parts = urlsplit(url)
+    host = parts.hostname
     if not host:
         return None
-    return RememberScope("host", host.lower(), f"仅此域名 {host.lower()}")
+    try:
+        port = parts.port
+    except ValueError:
+        return None
+    if port is None:
+        return RememberScope("host", host.lower(), f"仅此域名 {host.lower()}")
+    # Why: 同一域名不同端口是不同的服务，端口要进入记住的范围。
+    scoped = f"{host.lower()}:{port}"
+    return RememberScope("host", scoped, f"仅此域名和端口 {scoped}")
 
 
 def _remember_targets(tool: str, args: Mapping[str, Any]) -> list[str] | None:

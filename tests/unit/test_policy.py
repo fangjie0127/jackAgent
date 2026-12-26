@@ -101,6 +101,45 @@ def test_remember_scope_uses_exec_command_host_and_path() -> None:
     assert search_scope is not None and search_scope.value == "web_search"
 
 
+def test_web_fetch_remember_scope_includes_the_port() -> None:
+    plain = remember_scope(
+        RiskLevel.NETWORK, "web_fetch", {"url": "https://example.com/a"}, BOUNDARY
+    )
+    ported = remember_scope(
+        RiskLevel.NETWORK, "web_fetch", {"url": "https://example.com:8443/b"}, BOUNDARY
+    )
+
+    assert plain is not None and plain.value == "example.com"
+    assert ported is not None and ported.value == "example.com:8443"
+    assert ported.description == "仅此域名和端口 example.com:8443"
+    assert (
+        remember_scope(
+            RiskLevel.NETWORK, "web_fetch", {"url": "https://example.com:bad/b"}, BOUNDARY
+        )
+        is None
+    )
+
+    engine = ApprovalPolicyEngine(ApprovalPolicy.ASK, boundary=BOUNDARY)
+    assert engine.remember(RiskLevel.NETWORK, "web_fetch", {"url": "https://example.com/a"}) is True
+
+    assert (
+        engine.action_for(RiskLevel.NETWORK, "web_fetch", {"url": "https://example.com:8443/b"})
+        == ApprovalAction.ASK
+    )
+    assert (
+        engine.remember(RiskLevel.NETWORK, "web_fetch", {"url": "https://example.com:8443/b"})
+        is True
+    )
+    assert (
+        engine.action_for(RiskLevel.NETWORK, "web_fetch", {"url": "https://example.com:8443/other"})
+        == ApprovalAction.ALLOW
+    )
+    assert (
+        engine.action_for(RiskLevel.NETWORK, "web_fetch", {"url": "https://example.com/other"})
+        == ApprovalAction.ALLOW
+    )
+
+
 def test_write_tool_without_target_path_is_not_rememberable() -> None:
     engine = ApprovalPolicyEngine(ApprovalPolicy.ASK, boundary=BOUNDARY)
     args = {"content": "用户偏好 uv"}
