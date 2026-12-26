@@ -156,26 +156,30 @@ jackagent "读一下 contract.docx，提取关键条款做成 Excel 表"
 
 词首的 `#` 到行尾是注释，判断之前先截掉：`cd #x` 换行后的 `rm -rf .ssh` 按家目录判断（`cd` 没有参数），`echo done # > ~/.zshrc` 里的重定向只是注释，不拦。`foo#bar` 里的 `#`、引号里的 `#`（`echo "#x"; rm -rf ~/.zshrc`）与 heredoc 正文里的 `#` 不是注释。
 
-`eval` 的参数文本，以及 `sh` / `bash` / `zsh` / `dash` / `ksh` 带 `-c`（含 `-lc` 这类连写）的代码串，会当作一段命令用同一套规则从外层跟踪到的当前目录再判断一遍（注释的处理也相同）：`eval 'rm -rf /etc/hosts'`、`eval 'cd ~ && rm -rf .zshrc'`、`bash -c 'rm -rf /etc/hosts'`、`zsh -lc 'rm -rf ~/.cache/x'`、`cd ~ && eval 'rm -rf .zshrc'` 都要审批；`bash -c 'cd build && rm -rf x'`（`build` 在工作区内）照旧放行。
+heredoc 正文按行数到结束符那一行为止，正文里的引号、反斜杠与 `$` 都不参与解析，结束符之后的命令照常判断：`cat <<'EOF'` 的正文里有一行 `rm -rf /etc/hosts` 不拦，结束符之后的 `rm -rf /etc/hosts` 要审批；找不到结束符时后面全部是正文。不加引号的 heredoc（`cat <<EOF`）正文里 `$(rm -rf …)` 会执行，需要审批。
+
+`eval` 的参数文本，以及 `sh` / `bash` / `zsh` / `dash` / `ksh` 带 `-c`（含 `-lc` 这类连写）的代码串，会当作一段命令用同一套规则从外层跟踪到的当前目录再判断一遍（注释的处理也相同）：`eval 'rm -rf /etc/hosts'`、`eval 'cd ~ && rm -rf .zshrc'`、`bash -c 'rm -rf /etc/hosts'`、`zsh -lc 'rm -rf ~/.cache/x'`、`cd ~ && eval 'rm -rf .zshrc'` 都要审批；`bash -c 'cd build && rm -rf x'`（`build` 在工作区内）照旧放行。代码串用 `$'…'` 或 `$"…"` 包住时按普通引号处理，同样判断（`sh -c $'rm -rf /etc/hosts'` 要审批）。
 
 命令里有删除或写入、但执行目录或目标判断不了时同样需要审批，提示会标红写出「判断不了目标是不是在工作区之内」并附上判断不了的那一段：
 
-- 执行目录判断不了：`cd` 的目标是变量或命令替换、`cd -`、不带参数的 `pushd`、`popd`、`env -C` / `env --chdir`、`eval` / `source` 之后的命令（`eval` 自己的参数文本按上面的办法判断），以及无法解析的行（引号不闭合、`env -S`、进程替换等）。
+- 执行目录判断不了：`cd` 的目标是变量或命令替换、`cd -`、不带参数的 `pushd`、`popd`、`env -C` / `env --chdir`、`eval` / `source` 之后的命令（`eval` 自己的参数文本按上面的办法判断），以及无法解析的行（引号不闭合、`env -S`、进程替换等）。`eval` / `source` 自己那一行上的重定向属于外层 shell，照常判断：`eval 'echo x' > /etc/hosts`、`source x.sh > /etc/hosts` 要审批。
 - 目标判断不了：`rm` / `mv` / `rmdir` 的操作数、写重定向的目标或 `tee` 的文件参数里含 `$` 或反引号（如 `rm -rf $X`、`T=~/x; rm -rf $T`、`tee $OUT`）。`$HOME` 仍然展开；替换只出现在其他位置（如 `echo "$(date)" > out.txt`）不受影响。
+- `$(…)` 或反引号替换跨行还没闭合：闭合之前后面各行里的删除与写入都按执行目录判断不了处理，相对目标要审批、绝对路径照常按路径判断（`echo $(cd ~` 换行再 `rm -rf .ssh)` 要审批）；闭合之后恢复正常的判断（`files=$(grep -l x *` 换行 `)` 换行 `rm -rf build` 不拦）。
 
 没有删除或写入的命令（如 `cd $D && echo hi`、`cd .. && echo hi`）不判。这类审批不能被记住；非交互模式下会直接报错并说明原因。
 
 这是尽力而为的静态解析，不是安全边界。`auto` 的含义是「我信任这个仓库，不审批」，它不是沙箱，下面这些写法不在拦截范围内，也不会因为无法解析而拒绝（最后一条相反，是多问一句的误报）：
 
 - `python -c` 这类语言解释器的代码、`source` / `.` 的参数本身，以及执行脚本的写法（`python x.py`、`sh x.sh`）。参数不是字面量时只看文字里的证据：`eval "$SCRIPT"`、`bash -c "$CMD"` 里没有删除或写入，不判；`bash -c "rm -rf $X"` 按目标判断不了处理。
-- `find -delete` / `find -exec`、`xargs rm`。
+- 经标准输入交给 shell 的代码：`echo 'rm -rf ~/.zshrc' | sh`、`sh <<'EOF'` 与 `bash <<EOF` 后面的正文。这些文字是 shell 读进来的数据，不是命令，不判。
+- 经其它程序执行的命令与 shell：`find -delete` / `find -exec`、`xargs rm`、`timeout 5 rm -rf ~/.zshrc`、`docker run … rm -rf …`、`ssh 主机 'rm -rf …'`、`awk` 的 `system("rm -rf …")`，以及经它们启动的 shell（`timeout 5 sh -c '…'`、`xargs sh -c '…'`、`find -exec sh -c '…'`、`docker run … sh -c '…'`）。代码串只在 `sh` / `eval` 这类自己就是命令名的程序后面才判断，隔了一层程序就看不到。
 - `cp`、`dd`、`truncate`、`sed -i`、`ln`、`tar`、`curl -o`、`git config --global` 等其他会写文件的命令。
 - 经 `busybox` 这类多用途程序调用的命令（`sudo` 不在此列：它会命中危险命令规则，在 `auto` 下直接拒绝）。
-- shell 选项（如 `CDPATH`）改变了 `cd` 的落点。
+- shell 自身的机制：`rm` 被重定义成函数（`rm() { sh ~/.evil.sh; }; rm -rf build` 执行的是函数体）、`trap 'rm -rf ~/.zshrc' EXIT`、`script -c "…"`、`watch "…"`、`parallel "…"`，以及 shell 选项（如 `CDPATH`）改变了 `cd` 的落点。函数体里字面写出工作区之外的删除目标时会被拦（解析器把函数体当普通命令看），写成 `sh 脚本`、`eval "$变量"` 时不拦。
 - 命令名本身是变量或命令替换（`$RM -rf ~/.zshrc`、`$(echo rm) -rf ~/.zshrc`、反引号包住的 `` `rm` ``）：程序名判断不了，整条不判。
 - 引号里的操作符仍会被当成真的重定向：`grep ">" /etc/hosts` 在 `auto` 下会要求审批。这是误报，按「宁可多问」处理，以后再修。
 
-需要严格隔离时使用 `ask` 或 `readonly`，系统级沙箱另行立项，不在当前范围内。
+除最后一条外，上面这些写法要执行的删除或写入，静态解析并没有看到，拦不住；需要严格隔离时使用 `ask` 或 `readonly`，真正的兜底是系统级沙箱，另行立项，不在当前范围内。
 
 交互式会话启动时会显示一行当前审批策略与项目配置的信任状态（已信任 / 未信任 / 已变化 / 仅本次 / 没有项目配置）。
 
@@ -186,7 +190,7 @@ jackagent "读一下 contract.docx，提取关键条款做成 Excel 表"
 | `write` | `write_file`、`edit_file` | 仅这一个文件（路径按 Workspace 归一化） |
 | `write` | `office_create` | 仅这一个输出文件 |
 | `write` | `office_edit` | 仅这一份文档，`merge` 时含模板与输出文件 |
-| `network` | `web_fetch` | 仅这一个域名（URL 带端口时连带端口，`example.com` 与 `example.com:8443` 互不通用） |
+| `network` | `web_fetch` | 仅这一个域名（URL 带端口时连带端口，`example.com` 与 `example.com:8443` 互不通用；主机名只含 ASCII 字母、数字、`.`、`-`、`_`、`:` 时才能记住，带空格、控制字符或非 ASCII 字符的地址每次都审批） |
 | `network` | `web_search` | 仅这一个工具 |
 | `exec` | `run_shell` | 仅这一条命令：解析后的 cwd 与完整命令字符串都完全一致才免审，差一个字符或换个目录都会重新询问 |
 
@@ -212,11 +216,11 @@ jackagent "读一下 contract.docx，提取关键条款做成 Excel 表"
 
 项目级 `.jackagent/config.toml` 跟随代码仓库分发，可以改模型地址、注册 MCP server、扩大可访问目录，因此默认不加载：
 
-- 第一次在含有项目配置的目录运行时，交互式会话会在调用模型、启动 MCP server 之前显示配置路径与相对「全局配置 + 默认值」的变化（敏感值已脱敏，高风险项在前），可选 `[1]` 不信任（默认，直接回车）、`[2]` 信任仅本次、`[3]` 信任并记住。
+- 第一次在含有项目配置的目录运行时，交互式会话会在调用模型、启动 MCP server 之前显示配置路径与相对「全局配置 + 默认值」的变化（敏感值已脱敏，高风险项在前），可选 `[1]` 不信任（默认，直接回车）、`[2]` 信任仅本次、`[3]` 信任并记住。命令行给了 `--approval` 等值时这些值也算进基线，标题写「全局配置 + 默认值 + 命令行参数」。
 - 信任记录保存在 `~/.jackagent/trusted_projects.json`，按配置文件内容的摘要匹配；配置被改动后视为「已变化」，需要重新确认。
 - 非交互模式（stdin 不是终端，或使用 `--output-format json`）不弹出确认，直接忽略项目配置，并在 stderr 给出提示。`--trust-project-config` 只在本次运行信任项目配置，不写入信任记录。
 - `jackagent config trust` / `jackagent config untrust` 管理信任记录；`jackagent config path` 显示信任状态（已信任 / 未信任 / 已变化 / 仅本次）。
-- 命令行没有指定 `--approval` 时，项目级配置只能收紧审批策略（`readonly` > `ask` > `auto`），放宽会报配置错误并提示「请删掉项目配置里的这一行」；命令行指定了 `--approval` 时以命令行为准，项目里的这一行不起作用，也不报错。这条规则对交互式信任确认、`config show` 等所有子命令和 `jackagent config trust` 同样成立（`--approval` 写在子命令名之前），信任确认里列出的变化也不含被命令行覆盖的这一行。项目级配置也不能设置 `tools.shell_env_passthrough`（空列表也不行）：该项决定哪些凭据环境变量会传给 `run_shell` 与 `officecli` 子进程，只能由本机使用者写在全局配置里，不能由仓库作者决定。出现时，加载项目配置、交互式信任确认与 `jackagent config trust` 都会以「项目配置包含不允许的键」开头的错误说明原因并退出（退出码 2），不加载项目配置，也不写入信任记录。
+- 命令行没有指定 `--approval` 时，项目级配置只能收紧审批策略（`readonly` > `ask` > `auto`），放宽会报配置错误并提示「请删掉项目配置里的这一行」；命令行指定了 `--approval` 时以命令行为准，项目里的这一行不起作用，也不报错。这条规则对交互式信任确认、`config show` 等所有子命令和 `jackagent config trust` 同样成立（`--approval` 写在子命令名之前），信任确认里列出的变化也不含被命令行覆盖的这一行。`jackagent config trust` 带 `--approval` 时不再提示「项目配置不能放宽审批策略」，改为说明本次以命令行为准、之后不带 `--approval` 运行时这一行仍不能放宽审批策略。项目级配置也不能设置 `tools.shell_env_passthrough`（空列表也不行）：该项决定哪些凭据环境变量会传给 `run_shell` 与 `officecli` 子进程，只能由本机使用者写在全局配置里，不能由仓库作者决定。出现时，加载项目配置、交互式信任确认与 `jackagent config trust` 都会以「项目配置包含不允许的键」开头的错误说明原因并退出（退出码 2），不加载项目配置，也不写入信任记录。
 
 `jackagent config init` 生成的全局配置文件包含所有配置项与注释；`--project` 生成的项目级模板内容相同，只是不含只能写在全局配置里的 `tools.shell_env_passthrough`。常用片段：
 

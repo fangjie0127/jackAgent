@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
 from jackagent.cli import app
@@ -131,3 +132,79 @@ def test_adr_states_the_trust_store_is_not_locked() -> None:
 
     assert "信任库读写没有加锁" in adr
     assert "并发" in adr
+
+
+PLAN_PATH = ADR_PATH.parents[1] / "implementation-plan.md"
+# 不拦清单的四个类别（经标准输入交给 shell 的代码、经其它程序执行的命令与 shell、解释器的代码、
+# shell 自身的机制）与不拦的原因：三份文档各有一句。
+MISSED_SENTENCES: tuple[tuple[Path, tuple[str, ...]], ...] = (
+    (
+        README_PATH,
+        (
+            "经标准输入交给 shell 的代码：`echo 'rm -rf ~/.zshrc' | sh`",
+            "经其它程序执行的命令与 shell：`find -delete` / `find -exec`、`xargs rm`",
+            "`timeout 5 rm -rf ~/.zshrc`",
+            "`python -c` 这类语言解释器的代码",
+            "shell 自身的机制：`rm` 被重定义成函数",
+            "`trap 'rm -rf ~/.zshrc' EXIT`",
+            '`script -c "…"`',
+            '`watch "…"`',
+            '`parallel "…"`',
+            "shell 选项（如 `CDPATH`）改变了 `cd` 的落点",
+            "经 `busybox` 这类多用途程序调用的命令",
+            "静态解析并没有看到",
+        ),
+    ),
+    (
+        PLAN_PATH,
+        (
+            "经标准输入交给 shell 的代码（`echo '…' | sh`、`sh <<EOF` 加正文）",
+            "经其它程序执行的命令与 shell（`find -delete` / `-exec`、`xargs rm`",
+            "`timeout 5 rm -rf …`",
+            "`python -c` 这类语言解释器的代码",
+            "`rm` 被重定义成函数",
+            "`trap 'rm -rf ~/.zshrc' EXIT`",
+            "shell 选项（`CDPATH`）对 `cd` 落点的改变",
+            '`script -c "…"`',
+            '`watch "…"`',
+            '`parallel "…"`',
+            "经 `busybox` 这类多用途程序调用的命令",
+            "静态解析并没有看到",
+        ),
+    ),
+    (
+        ADR_PATH,
+        (
+            "经标准输入交给 shell 的代码（`echo '…' | sh`、`sh <<EOF` 加正文）",
+            "经其它程序执行的命令与 shell（`find -delete` / `-exec`、`xargs rm`、`timeout`",
+            "`docker run`、`ssh`、`awk` 的 `system()`",
+            "`python -c` 这类语言解释器的代码",
+            "`rm` 被重定义成函数、`trap`、`CDPATH` 改变 `cd` 的落点、`script -c`",
+            "`watch`、`parallel`",
+            "经 `busybox` 调用的命令",
+            "静态解析并没有看到",
+        ),
+    ),
+)
+# 这一批写明的行为与文案：三份文档措辞一致。
+CONSISTENT_WORDING = (
+    "按行数到结束符那一行为止",
+    "自己那一行上的重定向属于外层 shell",
+    "跨行还没闭合",
+    "按普通引号处理",
+    "「全局配置 + 默认值 + 命令行参数」",
+    "「项目配置不能放宽审批策略」",
+    "主机名只含 ASCII 字母、数字",
+)
+
+
+@pytest.mark.parametrize(("path", "sentences"), MISSED_SENTENCES, ids=("README", "plan", "ADR"))
+def test_shell_security_docs_list_what_is_missed_in_the_same_words(
+    path: Path, sentences: tuple[str, ...]
+) -> None:
+    text = path.read_text(encoding="utf-8")
+
+    for sentence in sentences:
+        assert sentence in text, sentence
+    for wording in CONSISTENT_WORDING:
+        assert wording in text, wording
