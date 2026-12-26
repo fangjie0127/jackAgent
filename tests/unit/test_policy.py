@@ -141,7 +141,23 @@ def test_web_fetch_remember_scope_includes_the_port() -> None:
 
 
 @pytest.mark.parametrize(
-    "url", ["http://[::1/", "http://[::1", "http://example.com:8 0/", "notaurl", ""]
+    "url",
+    [
+        "http://[::1/",
+        "http://[::1",
+        "http://example.com:8 0/",
+        "notaurl",
+        "",
+        # 主机里有控制字符、% 或非 ASCII 字符：客户端可能连到别的主机，或者根本抓不到。
+        "http://exa\x0bmple.com/",
+        "http://exa\x00mple.com/",
+        "http://exa\xa0mple.com/",
+        "http://exa\\mple.com/",
+        "http://example%2ecom/",
+        "http://[fe80::1%25eth0]/",
+        "http://example。com/",
+        "http://例え.jp/",
+    ],
 )
 def test_malformed_url_is_not_rememberable_and_still_asks(url: str) -> None:
     engine = ApprovalPolicyEngine(ApprovalPolicy.ASK, boundary=BOUNDARY)
@@ -157,14 +173,29 @@ def test_malformed_url_is_not_rememberable_and_still_asks(url: str) -> None:
 
 def test_url_with_a_space_in_the_host_still_asks() -> None:
     call = {"url": "http://exa mple.com/"}
+    engine = ApprovalPolicyEngine(ApprovalPolicy.ASK, boundary=BOUNDARY)
 
-    assert remember_scope(RiskLevel.NETWORK, "web_fetch", call, BOUNDARY) is not None
-    assert (
-        ApprovalPolicyEngine(ApprovalPolicy.ASK, boundary=BOUNDARY).action_for(
-            RiskLevel.NETWORK, "web_fetch", call
-        )
-        == ApprovalAction.ASK
-    )
+    # 之前按原样记成 host "exa mple.com"：这样的地址抓不到，记下来的只是一条无用的记录。
+    assert remember_scope(RiskLevel.NETWORK, "web_fetch", call, BOUNDARY) is None
+    assert engine.remember(RiskLevel.NETWORK, "web_fetch", call) is False
+    assert engine.action_for(RiskLevel.NETWORK, "web_fetch", call) == ApprovalAction.ASK
+    assert engine.remembered.snapshot() == frozenset()
+
+
+@pytest.mark.parametrize(
+    ("url", "value"),
+    [
+        ("http://127.0.0.1:8443/", "127.0.0.1:8443"),
+        ("http://[::1]/", "::1"),
+        ("http://_dmarc.example.com/", "_dmarc.example.com"),
+        ("http://example.com./", "example.com."),
+        ("http://xn--r8jz45g.jp/", "xn--r8jz45g.jp"),
+    ],
+)
+def test_ascii_host_characters_stay_rememberable(url: str, value: str) -> None:
+    scope = remember_scope(RiskLevel.NETWORK, "web_fetch", {"url": url}, BOUNDARY)
+
+    assert scope is not None and scope.value == value
 
 
 def test_write_tool_without_target_path_is_not_rememberable() -> None:

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+import string
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
@@ -108,6 +109,9 @@ REMEMBER_PATH_ARGS: dict[str, str] = {
     "office_create": "path",
 }
 SHELL_REMEMBER_DESCRIPTION = "记住这条命令（命令与 cwd 完全一致才免审）"
+# Why: 只有 ASCII 的域名 / IP 字面量，各个客户端连到的才是同一个主机；带空白、控制字符、%
+# 或非 ASCII 的主机会被客户端改写成别的主机或者直接拒绝，这样的范围记不住。
+HOST_CHARS = frozenset(string.ascii_letters + string.digits + "-._:")
 
 
 @dataclass(frozen=True)
@@ -172,7 +176,7 @@ def _host_scope(args: Mapping[str, Any]) -> RememberScope | None:
     except ValueError:
         # Why: 畸形地址（括号不配对的 IPv6、端口里有空格）解析时报错；记不住它，审批照常提示。
         return None
-    if not host:
+    if not host or any(char not in HOST_CHARS for char in host):
         return None
     if port is None:
         return RememberScope("host", host.lower(), f"仅此域名 {host.lower()}")
