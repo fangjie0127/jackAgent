@@ -152,7 +152,24 @@ jackagent "读一下 contract.docx，提取关键条款做成 Excel 表"
 | `ask` | 允许 | 审批 | 审批 | 审批 |
 | `readonly` | 允许 | 隐藏 | 隐藏 | 隐藏 |
 
-`auto` 策略下，`run_shell` 命令里显式写出的 `rm` / `mv` / `rmdir` 操作数与 `>` / `>>` 目标，解析后落在 Workspace 可写目录之外时需要审批，审批提示会标红列出这些路径（`mv` 同时检查来源与目标；相对路径按本次调用的 `cwd` 解析，`~` 会展开；`--approval ask` 的行为不变）。这是保守的静态解析，不是安全边界。`auto` 的含义是「我信任这个仓库，不审批」，它不是沙箱：引号不闭合、含 `$()` 或反引号、`eval`、改过目录（`cd` / `pushd` / `popd`）的命令以及 `sh -c`、`env -S`、`xargs`、`find -delete`、`tee`、`cp` 等写法不做判断，也不会因为无法解析而拒绝；需要严格隔离时使用 `ask` 或 `readonly`，系统级沙箱另行立项，不在当前范围内。
+`auto` 策略下，`run_shell` 命令里显式写出的 `rm` / `mv` / `rmdir` 操作数、`tee` 的文件参数与 `>` / `>>` 目标，解析后落在 Workspace 可写目录之外时需要审批，审批提示会标红列出这些路径（`mv` 同时检查来源与目标；相对路径按本次调用的 `cwd` 解析，`~` 会展开；`--approval ask` 的行为不变）。解析会跟踪字面量 `cd 路径` / `pushd 路径` 带来的目录变化（相对切换前的目录，不带参数的 `cd` 是家目录，`( … )` 退出后恢复原目录，`{ …; }` 不恢复），所以 `cd ~ && rm -rf .zshrc`、`(cd ~ && rm -rf .ssh)`、`cd /tmp/x; rm -rf y` 都按切换后的目录判断；`cd build && rm -rf x`（`build` 在工作区内）照旧放行。
+
+命令里有删除或写入、但执行目录或目标判断不了时同样需要审批，提示会标红写出「判断不了目标是不是在工作区之内」并附上判断不了的那一段：
+
+- 执行目录判断不了：`cd` 的目标是变量或命令替换、`cd -`、不带参数的 `pushd`、`popd`、`env -C` / `env --chdir`、`eval` / `source` 之后的命令，以及无法解析的行（引号不闭合、`env -S`、进程替换等）。
+- 目标判断不了：`rm` / `mv` / `rmdir` 的操作数、写重定向的目标或 `tee` 的文件参数里含 `$` 或反引号（如 `rm -rf $X`、`T=~/x; rm -rf $T`、`tee $OUT`）。`$HOME` 仍然展开；替换只出现在其他位置（如 `echo "$(date)" > out.txt`）不受影响。
+
+没有删除或写入的命令（如 `cd $D && echo hi`、`cd .. && echo hi`）不判。这类审批不能被记住；非交互模式下会直接报错并说明原因。
+
+这是尽力而为的静态解析，不是安全边界。`auto` 的含义是「我信任这个仓库，不审批」，它不是沙箱，下面这些写法不在拦截范围内，也不会因为无法解析而拒绝：
+
+- `sh -c`、`python -c`，以及 `eval`、`source` 的参数本身。
+- `find -delete` / `find -exec`、`xargs rm`。
+- `cp`、`dd`、`truncate`、`sed -i`、`ln`、`tar`、`curl -o`、`git config --global` 等其他会写文件的命令。
+- 经 `sudo`、`busybox` 等前缀调用的命令。
+- shell 选项（如 `CDPATH`）改变了 `cd` 的落点。
+
+需要严格隔离时使用 `ask` 或 `readonly`，系统级沙箱另行立项，不在当前范围内。
 
 交互式会话启动时会显示一行当前审批策略与项目配置的信任状态（已信任 / 未信任 / 已变化 / 仅本次 / 没有项目配置）。
 
@@ -163,7 +180,7 @@ jackagent "读一下 contract.docx，提取关键条款做成 Excel 表"
 | `write` | `write_file`、`edit_file` | 仅这一个文件（路径按 Workspace 归一化） |
 | `write` | `office_create` | 仅这一个输出文件 |
 | `write` | `office_edit` | 仅这一份文档，`merge` 时含模板与输出文件 |
-| `network` | `web_fetch` | 仅这一个域名 |
+| `network` | `web_fetch` | 仅这一个域名（URL 带端口时连带端口，`example.com` 与 `example.com:8443` 互不通用） |
 | `network` | `web_search` | 仅这一个工具 |
 | `exec` | `run_shell` | 仅这一条命令：解析后的 cwd 与完整命令字符串都完全一致才免审，差一个字符或换个目录都会重新询问 |
 
@@ -193,7 +210,7 @@ jackagent "读一下 contract.docx，提取关键条款做成 Excel 表"
 - 信任记录保存在 `~/.jackagent/trusted_projects.json`，按配置文件内容的摘要匹配；配置被改动后视为「已变化」，需要重新确认。
 - 非交互模式（stdin 不是终端，或使用 `--output-format json`）不弹出确认，直接忽略项目配置，并在 stderr 给出提示。`--trust-project-config` 只在本次运行信任项目配置，不写入信任记录。
 - `jackagent config trust` / `jackagent config untrust` 管理信任记录；`jackagent config path` 显示信任状态（已信任 / 未信任 / 已变化 / 仅本次）。
-- 项目级配置只能收紧审批策略（`readonly` > `ask` > `auto`），放宽会报配置错误；需要放宽请使用命令行参数 `--approval`。项目级配置也不能设置 `tools.shell_env_passthrough`（空列表也不行）：该项决定哪些凭据环境变量会传给 `run_shell` 与 `officecli` 子进程，只能由本机使用者写在全局配置里，不能由仓库作者决定。出现时，加载项目配置、交互式信任确认与 `jackagent config trust` 都会以「项目配置包含不允许的键」开头的错误说明原因并退出（退出码 2），不加载项目配置，也不写入信任记录。
+- 命令行没有指定 `--approval` 时，项目级配置只能收紧审批策略（`readonly` > `ask` > `auto`），放宽会报配置错误并提示「请删掉项目配置里的这一行」；命令行指定了 `--approval` 时以命令行为准，项目里的这一行不起作用，也不报错。项目级配置也不能设置 `tools.shell_env_passthrough`（空列表也不行）：该项决定哪些凭据环境变量会传给 `run_shell` 与 `officecli` 子进程，只能由本机使用者写在全局配置里，不能由仓库作者决定。出现时，加载项目配置、交互式信任确认与 `jackagent config trust` 都会以「项目配置包含不允许的键」开头的错误说明原因并退出（退出码 2），不加载项目配置，也不写入信任记录。
 
 `jackagent config init` 生成的全局配置文件包含所有配置项与注释；`--project` 生成的项目级模板内容相同，只是不含只能写在全局配置里的 `tools.shell_env_passthrough`。常用片段：
 
@@ -236,7 +253,7 @@ uv sync --extra litellm
 
 `run_shell` 启动的 shell、office 工具调用的 `officecli`、MCP `stdio` server 默认不会继承名称含 `KEY`、`SECRET`、`TOKEN`、`PASSWORD` 的环境变量（不区分大小写，例如 `DEEPSEEK_API_KEY`、`GITHUB_TOKEN`、`db_password`），避免模型生成的命令或第三方程序读到凭据；`PATH`、`HOME`、`LANG` 等其余变量照常继承。
 
-- `run_shell` 与 `officecli` 需要放行时，在**全局** `~/.jackagent/config.toml` 的 `[tools] shell_env_passthrough` 里写变量名（区分大小写、完整匹配）；`jackagent doctor` 检测 officecli 时用的是同一份名单。项目级配置不能设置这一项：它决定哪些凭据会进入子进程，不应由仓库作者来定，写入会报错并说明原因。
+- `run_shell` 与 `officecli` 需要放行时，在**全局** `~/.jackagent/config.toml` 的 `[tools] shell_env_passthrough` 里写变量名（精确匹配、区分大小写，不支持通配符或前后缀：`*_KEY`、`API_` 这类写法匹配不到任何变量，要一个变量一行地写出完整名称）；`jackagent doctor` 检测 officecli 时用的是同一份名单。项目级配置不能设置这一项：它决定哪些凭据会进入子进程，不应由仓库作者来定，写入会报错并说明原因。
 - MCP `stdio` server 不使用这份名单，只按默认规则过滤。某个 server 确实需要名称命中规则的变量时，写在该 server 自己的 `[mcp.servers.<name>.env]` 里，显式写出的变量始终会传给该 server，例如 `[mcp.servers.github.env] GITHUB_TOKEN = "${GITHUB_TOKEN}"`。
 - 系统提示词里的分支与 `git status` 摘要也只按默认规则过滤，不接入放行名单：这两条命令只读本地信息，用不到凭据。
 - 过滤只影响子进程：jackAgent 自身读取的 `model.api_key_env`、Hindsight、Langfuse 等环境变量不受影响。
@@ -463,6 +480,7 @@ docker compose up -d
 - 启动时报「未设置模型 API Key 环境变量」：执行 `export <api_key_env>=...`，或在配置中把 `model.api_key_env` 改为你实际使用的环境变量名。
 - 非交互执行时报「非交互模式下 --approval ask 不能向用户请求审批」：改用 `--approval readonly` 或 `--approval auto`，或在终端中运行交互式会话。
 - 非交互执行时报「该命令要删除或覆盖工作区之外的路径」：`--approval auto` 下 `run_shell` 命令的删除、覆盖目标在 Workspace 之外，这类操作必须由用户确认；在终端中运行交互式会话，或把命令改为只操作工作区内的路径。
+- 非交互执行时报「命令里有删除或写文件的操作，但判断不了目标是不是在工作区之内」：`--approval auto` 下 `run_shell` 命令带删除或写入，但执行目录或目标是变量、命令替换等无法事先判断的形式（如 `rm -rf $X`、`cd $D && rm -rf x`、`env -C ~ rm -rf .zshrc`）；在终端中运行交互式会话，或把命令写成路径确定的字面量。
 - `run_shell` 或 MCP `stdio` server 里读不到某个环境变量：名称含 `KEY` / `SECRET` / `TOKEN` / `PASSWORD` 的变量不会传给子进程，见[子进程环境变量过滤](#子进程环境变量过滤)。
 - `run_shell` 的审批提示里没有「记住」选项：只有单条简单命令可以记住，含管道、`;`、`&&`、`||`、命令替换、重定向、换行的命令，以及首 token 是解释器或包管理器的命令都不能记住。
 - 自定义 Skill 被跳过：检查目录是否包含 `SKILL.md`，frontmatter 是否有 `name` 与 `description`，以及 `name` 是否与目录名一致。

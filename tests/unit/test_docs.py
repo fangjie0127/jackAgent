@@ -6,6 +6,7 @@ from pathlib import Path
 from typer.testing import CliRunner
 
 from jackagent.cli import app
+from jackagent.security.env import filter_subprocess_env
 from jackagent.security.shell import INTERPRETER_PROGRAMS
 
 README_PATH = Path(__file__).resolve().parents[2] / "README.md"
@@ -67,3 +68,47 @@ def test_readme_lists_every_non_rememberable_program() -> None:
     assert {name.lower() for name in listed} == INTERPRETER_PROGRAMS
     assert len(listed) == len(INTERPRETER_PROGRAMS)
     assert "git" not in listed
+
+
+ADR_PATH = Path(__file__).resolve().parents[2] / (
+    "docs/adr/0005-project-config-trust-and-remember-granularity.md"
+)
+UNINTERCEPTED_WRITINGS = (
+    "`sh -c`",
+    "`python -c`",
+    "`find -delete`",
+    "`find -exec`",
+    "`xargs rm`",
+    "`cp`",
+    "`dd`",
+    "`truncate`",
+    "`sed -i`",
+    "`ln`",
+    "`tar`",
+    "`curl -o`",
+    "`git config --global`",
+)
+
+
+def test_readme_states_path_interception_is_best_effort_and_lists_what_it_misses() -> None:
+    readme = README_PATH.read_text(encoding="utf-8")
+
+    assert "尽力而为的静态解析，不是安全边界" in readme
+    for writing in UNINTERCEPTED_WRITINGS:
+        assert writing in readme, writing
+
+
+def test_readme_states_shell_env_passthrough_matches_whole_names_only() -> None:
+    readme = README_PATH.read_text(encoding="utf-8")
+    env = {"FOO_KEY": "1", "foo_key": "2", "BAR_KEY": "3"}
+
+    assert "精确匹配、区分大小写，不支持通配符" in readme
+    assert filter_subprocess_env(env, ("FOO_KEY",)) == {"FOO_KEY": "1"}
+    assert filter_subprocess_env(env, ("*_KEY", "FOO_")) == {}
+
+
+def test_adr_states_the_trust_store_is_not_locked() -> None:
+    adr = ADR_PATH.read_text(encoding="utf-8")
+
+    assert "信任库读写没有加锁" in adr
+    assert "并发" in adr
