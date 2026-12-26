@@ -152,6 +152,7 @@ def test_interactive_remember_applies_project_config_and_writes_store(
     assert f"路径：{project}" in result.stderr
     assert "状态：尚未信任。" in result.stderr
     assert "model.name: deepseek-chat → project-model" in result.stderr
+    assert "相对「全局配置 + 默认值」的变化（敏感值已脱敏）：" in result.stderr
     assert "请选择：[1] 不信任（默认，回车）  [2] 信任仅本次  [3] 信任并记住" in result.stderr
     assert "已信任并记住项目配置" in result.stderr
     trust = inspect_project_trust()
@@ -164,7 +165,9 @@ def test_interactive_remember_trusts_the_bytes_the_user_confirmed(
     project = _project_config(workdir, PROJECT_MODEL_CONFIG)
     _interactive(monkeypatch)
 
-    def confirm_after_swap(trust: ProjectTrust, changes: Sequence[ConfigChange]) -> TrustChoice:
+    def confirm_after_swap(
+        trust: ProjectTrust, changes: Sequence[ConfigChange], **_options: Any
+    ) -> TrustChoice:
         # 用户看完改动并确认之后、写入信任库之前，文件被换掉。
         project.write_text('[model]\nname = "swapped-model"\n', encoding="utf-8")
         return TrustChoice.REMEMBER
@@ -402,9 +405,27 @@ def test_table_interactive_cli_approval_reaches_the_trust_prompt(
     assert "[项目配置] 发现项目级配置，加载前需要确认：" in result.stderr
     assert "请选择：[1] 不信任（默认，回车）  [2] 信任仅本次  [3] 信任并记住" in result.stderr
     assert "model.name: deepseek-chat → project-model" in result.stderr
-    # 命令行的审批策略两边一样，项目配置里的 agent.approval 这次不起作用，不列为改动。
+    # 命令行的审批策略两边一样，项目配置里的 agent.approval 这次不起作用，不列为改动；
+    # 基线的说法把它算进去。
     assert "agent.approval" not in result.stderr
     assert LOOSENING_MESSAGE not in result.stderr
+    assert "相对「全局配置 + 默认值 + 命令行参数」的变化（敏感值已脱敏）：" in result.stderr
+    assert "「全局配置 + 默认值」" not in result.stderr
+    assert recorded == ["project-model"]
+
+
+def test_table_cli_mode_counts_in_the_baseline_like_cli_approval(
+    monkeypatch: pytest.MonkeyPatch, workdir: Path
+) -> None:
+    _project_config(workdir, '[agent]\nmode = "code"\n' + PROJECT_MODEL_CONFIG)
+    _interactive(monkeypatch)
+
+    result, recorded = _run_one_shot(monkeypatch, "--mode", "code", input="2\n")
+
+    assert result.exit_code == 0, result.output
+    assert "相对「全局配置 + 默认值 + 命令行参数」的变化（敏感值已脱敏）：" in result.stderr
+    assert "agent.mode" not in result.stderr
+    assert "model.name: deepseek-chat → project-model" in result.stderr
     assert recorded == ["project-model"]
 
 
@@ -499,6 +520,13 @@ def test_config_trust_honors_the_cli_approval_flag(workdir: Path) -> None:
     assert f"已信任项目配置：{project}" in result.stdout
     assert "model.name: deepseek-chat → project-model" in result.stdout
     assert "agent.approval" not in result.stdout
+    # 命令行的值算进基线：不再说「项目配置不能放宽审批策略」，改为说明审批策略为什么不列入变化。
+    assert "配置改动后需重新确认；项目配置不能放宽审批策略。" not in result.stdout
+    assert (
+        "配置改动后需重新确认；本次以命令行的 --approval 为准，项目配置里的审批策略不列入变化；"
+        "不带 --approval 运行时，这一行仍不能放宽审批策略。"
+    ) in result.stdout
+    assert "相对「全局配置 + 默认值 + 命令行参数」的变化（敏感值已脱敏）：" in result.stdout
     assert TrustStore().get(project) is not None
     # 记住信任不等于放宽：之后不带 --approval 照旧拒绝。
     later = runner.invoke(app, ["config", "show"])
@@ -524,6 +552,8 @@ def test_config_trust_records_project_and_untrust_removes_it(workdir: Path) -> N
 
     assert trusted.exit_code == 0, trusted.output
     assert f"已信任项目配置：{project}" in trusted.stdout
+    assert "配置改动后需重新确认；项目配置不能放宽审批策略。" in trusted.stdout
+    assert "相对「全局配置 + 默认值」的变化（敏感值已脱敏）：" in trusted.stdout
     assert "model.name: deepseek-chat → project-model" in trusted.stdout
     assert TrustStore().get(project) is not None
 

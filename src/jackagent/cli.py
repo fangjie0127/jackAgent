@@ -81,6 +81,8 @@ from jackagent.ui.approval import make_approval_callback
 from jackagent.ui.render import JsonRenderer, Renderer, TextRenderer
 from jackagent.ui.repl import run_repl
 from jackagent.ui.trust import (
+    TRUSTED_HINT,
+    TRUSTED_WITH_CLI_HINT,
     format_config_changes,
     interactive_trust_confirmation,
 )
@@ -392,7 +394,7 @@ def _resolve_project_trust(
         _warn_stderr(_project_ignored_hint(trust))
         return trust
     changes = project_config_changes(raw=trust.raw, cli_overrides=cli_overrides)
-    choice = interactive_trust_confirmation(trust, changes)
+    choice = interactive_trust_confirmation(trust, changes, cli_overrides=cli_overrides)
     if choice is TrustChoice.REMEMBER:
         trusted = _remember_project_trust(trust.path, raw=trust.raw)
         typer.echo(f"已信任并记住项目配置：{trusted.path}（改动后需重新确认）。", err=True)
@@ -667,11 +669,12 @@ def config_trust(ctx: typer.Context) -> None:
     trust = inspect_project_trust(Path.cwd())
     if trust is None:
         raise ConfigError("当前目录及其父目录未找到项目级配置 .jackagent/config.toml")
-    changes = project_config_changes(raw=trust.raw, cli_overrides=_with_root_approval(ctx))
+    overrides = _with_root_approval(ctx)
+    changes = project_config_changes(raw=trust.raw, cli_overrides=overrides)
     trusted = _remember_project_trust(trust.path, raw=trust.raw)
     typer.echo(f"已信任项目配置：{trusted.path}")
-    typer.echo("配置改动后需重新确认；项目配置不能放宽审批策略。")
-    for line in format_config_changes(changes):
+    typer.echo(TRUSTED_WITH_CLI_HINT if overrides else TRUSTED_HINT)
+    for line in format_config_changes(changes, cli_overrides=overrides):
         typer.echo(line)
 
 

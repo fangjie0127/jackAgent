@@ -46,7 +46,7 @@ def test_parse_trust_choice_maps_numbers_words_and_enter_default(
 def test_format_trust_prompt_shows_path_status_changes_and_options() -> None:
     trust = ProjectTrust(Path("/p/.jackagent/config.toml"), TrustStatus.UNTRUSTED)
 
-    prompt = format_trust_prompt(trust, CHANGES)
+    prompt = format_trust_prompt(trust, CHANGES, cli_overrides=None)
 
     assert "[项目配置] 发现项目级配置，加载前需要确认：" in prompt
     assert "路径：/p/.jackagent/config.toml" in prompt
@@ -64,7 +64,7 @@ def test_format_trust_prompt_shows_path_status_changes_and_options() -> None:
 def test_format_trust_prompt_marks_changed_project_config() -> None:
     trust = ProjectTrust(Path("/p/config.toml"), TrustStatus.CHANGED, "2026-01-01T00:00:00+00:00")
 
-    prompt = format_trust_prompt(trust, ())
+    prompt = format_trust_prompt(trust, (), cli_overrides=None)
 
     assert (
         "状态：上次信任后改过（上次信任时间 2026-01-01T00:00:00+00:00），需要重新确认。" in prompt
@@ -72,12 +72,29 @@ def test_format_trust_prompt_marks_changed_project_config() -> None:
     assert "与「全局配置 + 默认值」没有差异。" in prompt
 
 
+def test_config_changes_count_command_line_values_in_the_baseline() -> None:
+    overrides = {"agent": {"approval": "auto"}}
+    trust = ProjectTrust(Path("/p/config.toml"), TrustStatus.UNTRUSTED)
+
+    assert format_config_changes((), cli_overrides=overrides) == [
+        "与「全局配置 + 默认值 + 命令行参数」没有差异。"
+    ]
+    assert format_config_changes((), cli_overrides=None) == ["与「全局配置 + 默认值」没有差异。"]
+    titled = format_config_changes(CHANGES, cli_overrides=overrides)
+    assert titled[0] == "相对「全局配置 + 默认值 + 命令行参数」的变化（敏感值已脱敏）："
+    assert titled[1:] == format_config_changes(CHANGES, cli_overrides=None)[1:]
+    prompt = format_trust_prompt(trust, CHANGES, cli_overrides=overrides)
+    assert titled[0] in prompt
+    assert "「全局配置 + 默认值」" not in prompt
+
+
 def test_format_config_changes_renders_bool_and_list_values() -> None:
     lines = format_config_changes(
         (
             ConfigChange("model.supports_vision", False, True, ""),
             ConfigChange("mcp.servers.echo.args", None, ["-m", "x"], ""),
-        )
+        ),
+        cli_overrides=None,
     )
 
     assert lines[1:] == [
@@ -93,6 +110,7 @@ def test_interactive_trust_confirmation_loops_on_invalid_input() -> None:
     choice = interactive_trust_confirmation(
         ProjectTrust(Path("/p/config.toml"), TrustStatus.UNTRUSTED),
         CHANGES,
+        cli_overrides=None,
         read_line=lambda: next(inputs),
         write=outputs.append,
     )
@@ -106,10 +124,16 @@ def test_interactive_trust_confirmation_eof_and_enter_mean_distrust() -> None:
     trust = ProjectTrust(Path("/p/config.toml"), TrustStatus.UNTRUSTED)
     written: list[str] = []
     write = written.append
-    assert interactive_trust_confirmation(trust, (), read_line=lambda: "", write=write) is (
-        TrustChoice.DISTRUST
+    assert (
+        interactive_trust_confirmation(
+            trust, (), cli_overrides=None, read_line=lambda: "", write=write
+        )
+        is TrustChoice.DISTRUST
     )
-    assert interactive_trust_confirmation(trust, (), read_line=lambda: "\n", write=write) is (
-        TrustChoice.DISTRUST
+    assert (
+        interactive_trust_confirmation(
+            trust, (), cli_overrides=None, read_line=lambda: "\n", write=write
+        )
+        is TrustChoice.DISTRUST
     )
     assert len(written) == 2
