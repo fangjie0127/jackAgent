@@ -6,10 +6,16 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from prompt_toolkit import PromptSession
+from prompt_toolkit.application.current import get_app
 from prompt_toolkit.completion import CompleteEvent, Completer, Completion
 from prompt_toolkit.document import Document
 from prompt_toolkit.filters import has_focus
-from prompt_toolkit.formatted_text import AnyFormattedText, StyleAndTextTuples
+from prompt_toolkit.formatted_text import (
+    AnyFormattedText,
+    StyleAndTextTuples,
+    fragment_list_width,
+    to_formatted_text,
+)
 from prompt_toolkit.history import FileHistory
 from prompt_toolkit.input import Input
 from prompt_toolkit.key_binding import KeyBindings, KeyPressEvent
@@ -26,8 +32,10 @@ from prompt_toolkit.layout import (
     VSplit,
     Window,
 )
+from prompt_toolkit.layout.utils import explode_text_fragments
 from prompt_toolkit.output import Output
 from prompt_toolkit.styles import Style
+from prompt_toolkit.utils import get_cwidth
 
 from jackagent.config import GLOBAL_CONFIG_DIR, ModelOption
 from jackagent.core.runner import SessionRuntime
@@ -308,6 +316,8 @@ def default_history_path() -> Path:
 
 _OPTIONAL_ROW = D(min=0, max=1, preferred=1)
 _BORDER_STYLE = "class:box-border"
+_RIGHT_PADDING = 1
+_ROW_CHROME = 2 + _RIGHT_PADDING
 
 
 class _ContentHeight(HSplit):
@@ -362,7 +372,29 @@ def _spacer() -> Window:
 
 
 def _note_row(text: AnyFormattedText) -> Window:
-    return Window(FormattedTextControl(text), height=_OPTIONAL_ROW, wrap_lines=False)
+    return Window(FormattedTextControl(_fitted(text)), height=_OPTIONAL_ROW, wrap_lines=False)
+
+
+def _fitted(text: AnyFormattedText) -> Callable[[], StyleAndTextTuples]:
+    def fragments() -> StyleAndTextTuples:
+        content = to_formatted_text(text)
+        width = get_app().output.get_size().columns - _ROW_CHROME
+        if fragment_list_width(content) <= width:
+            return content
+        head = _head(content, width - 1)
+        return [*head, (head[-1][0] if head else "", "…")]
+
+    return fragments
+
+
+def _head(fragments: StyleAndTextTuples, width: int) -> StyleAndTextTuples:
+    head: StyleAndTextTuples = []
+    for style, char, *_ in explode_text_fragments(fragments):
+        width -= get_cwidth(char)
+        if width < 0:
+            break
+        head.append((style, char))
+    return head
 
 
 def _edge(left: str, right: str) -> VSplit:
@@ -380,7 +412,7 @@ def _side() -> Window:
 
 
 def _box(body: Container) -> HSplit:
-    middle = VSplit([_side(), body, Window(width=1), _side()])
+    middle = VSplit([_side(), body, Window(width=_RIGHT_PADDING), _side()])
     return HSplit([_edge("╭", "╮"), middle, _edge("╰", "╯")])
 
 

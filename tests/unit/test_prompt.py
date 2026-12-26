@@ -32,9 +32,8 @@ from tests.unit.fakes import ScriptedChatModel
 COLUMNS = 80
 
 
-@pytest.fixture
-def runtime(home_dir: Path, workdir: Path) -> SessionRuntime:
-    session = SessionStore().create(cwd=workdir, workspace_extra_dirs=[], model="deepseek-chat")
+def _make_runtime(cwd: Path) -> SessionRuntime:
+    session = SessionStore().create(cwd=cwd, workspace_extra_dirs=[], model="deepseek-chat")
     fake = ScriptedChatModel(script=[])
     return SessionRuntime(
         config=Config(),
@@ -44,6 +43,11 @@ def runtime(home_dir: Path, workdir: Path) -> SessionRuntime:
         ask=non_interactive_ask,
         memory=None,
     )
+
+
+@pytest.fixture
+def runtime(home_dir: Path, workdir: Path) -> SessionRuntime:
+    return _make_runtime(workdir)
 
 
 def _completions(completer: Completer, text: str) -> list[Completion]:
@@ -79,21 +83,39 @@ def _screen_rows(screen: Screen, columns: int) -> list[str]:
     ]
 
 
-def _record_frames(
-    monkeypatch: pytest.MonkeyPatch, session: PromptSession[str], columns: int
-) -> list[list[str]]:
+def _record_screens(monkeypatch: pytest.MonkeyPatch, session: PromptSession[str]) -> list[Screen]:
     renderer = session.app.renderer
     render = renderer.render
-    frames: list[list[str]] = []
+    screens: list[Screen] = []
 
     def spy(app: Application[str], layout: Layout, **kwargs: bool) -> None:
         render(app, layout, **kwargs)
         screen = renderer.last_rendered_screen
         if screen is not None:
-            frames.append(_screen_rows(screen, columns))
+            screens.append(screen)
 
     monkeypatch.setattr(renderer, "render", spy)
-    return frames
+    return screens
+
+
+def _first_screen(
+    monkeypatch: pytest.MonkeyPatch,
+    runtime: SessionRuntime,
+    text: str,
+    columns: int,
+    history_path: Path,
+) -> Screen:
+    with create_pipe_input() as pipe_input:
+        session = create_prompt_session(
+            runtime,
+            history_path=history_path,
+            input=pipe_input,
+            output=_SizedOutput(columns),
+        )
+        screens = _record_screens(monkeypatch, session)
+        pipe_input.send_text("\r")
+        assert session.prompt(default=text) == text
+    return screens[0]
 
 
 def _first_frame(
@@ -103,17 +125,8 @@ def _first_frame(
     columns: int,
     history_path: Path,
 ) -> list[str]:
-    with create_pipe_input() as pipe_input:
-        session = create_prompt_session(
-            runtime,
-            history_path=history_path,
-            input=pipe_input,
-            output=_SizedOutput(columns),
-        )
-        frames = _record_frames(monkeypatch, session, columns)
-        pipe_input.send_text("\r")
-        assert session.prompt(default=text) == text
-    return frames[0]
+    screen = _first_screen(monkeypatch, runtime, text, columns, history_path)
+    return _screen_rows(screen, columns)
 
 
 def _boxed(text: str, columns: int) -> str:
@@ -292,3 +305,58 @@ def test_box_clips_wide_rows_in_narrow_terminal(
     assert status.startswith("│ deepseek-chat │ auto │ ask │ ") and status.endswith("│")
     assert prompt == _boxed(" ❯ hello", columns)
     assert hint.startswith("│  Enter 发送") and hint.endswith("│")
+
+
+@pytest.mark.parametrize(
+    ("columns", "hint"),
+    [
+        (36, "│  Enter 发送 · Alt+Enter 换行 · … │"),
+        (64, "│  Enter 发送 · Alt+Enter 换行 · / 命令 · Ctrl+C 清空 · Ctrl+… │"),
+        (70, "│  Enter 发送 · Alt+Enter 换行 · / 命令 · Ctrl+C 清空 · Ctrl+R 历史  │"),
+    ],
+)
+def test_box_ends_wide_hint_row_with_ellipsis(
+    runtime: SessionRuntime,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    columns: int,
+    hint: str,
+) -> None:
+    rows = _first_frame(monkeypatch, runtime, "hello", columns, tmp_path / "history")
+    *_, shown_hint, bottom = [row for row in rows if row]
+
+    assert shown_hint == hint
+    assert get_cwidth(shown_hint) == columns
+    assert bottom == _bottom_edge(columns)
+
+
+def test_box_draws_ellipsis_in_the_style_of_the_clipped_text(
+    runtime: SessionRuntime, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    columns = 64
+    screen = _first_screen(monkeypatch, runtime, "hello", columns, tmp_path / "history")
+    rows = _screen_rows(screen, columns)
+    y = next(index for index, row in enumerate(rows) if "Enter 发送" in row)
+    ellipsis = screen.data_buffer[y][columns - 3]
+    clipped = screen.data_buffer[y][columns - 4]
+
+    assert ellipsis.char == "…"
+    assert ellipsis.style == clipped.style
+    assert "box-hint" in ellipsis.style
+
+
+def test_box_ends_wide_status_row_with_ellipsis(
+    workdir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    deep = workdir / "名字非常非常长的用于状态行裁剪测试的目录" / "jackAgent-workspace-directory"
+    deep.mkdir(parents=True)
+    deep_runtime = _make_runtime(deep)
+    columns = 81
+    rows = _first_frame(monkeypatch, deep_runtime, "hello", columns, tmp_path / "history")
+    _, status, *_ = [row for row in rows if row]
+    session_id = deep_runtime.session.meta.id[:8]
+
+    assert status == (
+        f"│ deepseek-chat │ auto │ ask │ {session_id} │ …/名字非常非常长的用于状态行裁剪测试… │"
+    )
+    assert get_cwidth(status) == columns
