@@ -60,7 +60,7 @@ jackagent config init           # 生成全局 ~/.jackagent/config.toml
 jackagent config init --project # 生成当前目录 .jackagent/config.toml
 ```
 
-`config init` 不会覆盖已有文件。环境检查：
+`config init` 不会覆盖已有文件。项目级配置默认不生效，需要确认信任后才加载，见[配置](#配置)。环境检查：
 
 ```bash
 jackagent doctor
@@ -81,6 +81,7 @@ jackagent --mode auto|code|office      # 选择 Mode Skill，不改变可用工�
 jackagent --approval auto|ask|readonly # 覆盖审批策略
 jackagent --no-memory                  # 本次跳过长期记忆的 recall / retain，且不注册 memory 工具
 jackagent --no-trace                   # 本次关闭 trace 记录与上报
+jackagent --trust-project-config       # 本次信任项目级配置，不写入信任记录
 jackagent --output-format json         # stdout 输出 JSONL 事件，人类可读信息走 stderr
 
 # 检查与统计
@@ -91,8 +92,10 @@ jackagent stats --session <session_id> # 只统计指定会话
 
 # 配置
 jackagent config init [--project]      # 生成全局或项目级配置，不覆盖已有文件
-jackagent config path                  # 显示全局与项目配置路径
+jackagent config path                  # 显示全局与项目配置路径及项目配置的信任状态
 jackagent config show                  # 输出合并后的生效配置，敏感值已脱敏
+jackagent config trust                 # 信任当前项目级配置并记住，改动后需重新确认
+jackagent config untrust               # 取消信任当前项目级配置
 
 # 会话与长期记忆
 jackagent sessions list
@@ -149,7 +152,18 @@ jackagent "读一下 contract.docx，提取关键条款做成 Excel 表"
 | `ask` | 允许 | 审批 | 审批 | 审批 |
 | `readonly` | 允许 | 隐藏 | 隐藏 | 隐藏 |
 
-`ask` 策略下，交互式审批支持 `1` 允许、`2` 拒绝、`3` 允许并记住。记住只在本 Session 有效：`write` 与 `network` 按工具名匹配，`exec` 按命令首 token 匹配。命中危险命令规则的调用不可记住，例如 `rm -rf /`、`sudo`、`mkfs`、`dd of=/dev/...`。连续拒绝 3 次后本轮自动停止。
+`ask` 策略下，交互式审批支持 `1` 允许、`2` 拒绝、`3` 允许并记住。记住只在本 Session 有效，且按最小范围生效，审批提示会写明记住的范围：
+
+| 风险 | 工具 | 记住的范围 |
+| --- | --- | --- |
+| `write` | `write_file`、`edit_file` | 仅这一个文件（路径按 Workspace 归一化） |
+| `write` | `office_create` | 仅这一个输出文件 |
+| `write` | `office_edit` | 仅这一份文档，`merge` 时含模板与输出文件 |
+| `network` | `web_fetch` | 仅这一个域名 |
+| `network` | `web_search`、其他 `write` / `network` 工具 | 仅这一个工具 |
+| `exec` | `run_shell` | 按命令首 token 匹配（例如记住 `pytest -q` 后，`pytest tests` 不再询问） |
+
+路径无法在 Workspace 内解析的调用、`delete` 与 `task` 不可记住。命中危险命令规则的调用不可记住，例如 `rm -rf /`、`sudo`、`mkfs`、`dd of=/dev/...`。连续拒绝 3 次后本轮自动停止。
 
 `--approval ask` 在非交互模式下无法请求审批，遇到需要审批的调用会报错并提示改用 `readonly` 或 `auto`。
 
@@ -158,6 +172,16 @@ jackagent "读一下 contract.docx，提取关键条款做成 Excel 表"
 配置优先级为命令行参数 > 项目级 `.jackagent/config.toml` > 全局 `~/.jackagent/config.toml` > 内置默认值。列表字段（`tools.enabled`、`agent.workspace_extra_dirs`）由高优先级整体覆盖，不合并。
 
 模型 API Key 只从环境变量读取，不在配置文件中保存明文。`config show` 输出前会脱敏，未知配置键会被拒绝并返回退出码 2。
+
+### 项目级配置需要信任
+
+项目级 `.jackagent/config.toml` 跟随代码仓库分发，可以改模型地址、注册 MCP server、扩大可访问目录，因此默认不加载：
+
+- 第一次在含有项目配置的目录运行时，交互式会话会在调用模型、启动 MCP server 之前显示配置路径与相对「全局配置 + 默认值」的变化（敏感值已脱敏，高风险项在前），可选 `[1]` 不信任（默认，直接回车）、`[2]` 信任仅本次、`[3]` 信任并记住。
+- 信任记录保存在 `~/.jackagent/trusted_projects.json`，按配置文件内容的摘要匹配；配置被改动后视为「已变化」，需要重新确认。
+- 非交互模式（stdin 不是终端，或使用 `--output-format json`）不弹出确认，直接忽略项目配置，并在 stderr 给出提示。`--trust-project-config` 只在本次运行信任项目配置，不写入信任记录。
+- `jackagent config trust` / `jackagent config untrust` 管理信任记录；`jackagent config path` 显示信任状态（已信任 / 未信任 / 已变化 / 仅本次）。
+- 项目级配置只能收紧审批策略（`readonly` > `ask` > `auto`），放宽会报配置错误；需要放宽请使用命令行参数 `--approval`。
 
 `jackagent config init` 生成的配置文件包含所有配置项与注释。常用片段：
 
@@ -391,7 +415,8 @@ docker compose up -d
 | 检查项 | 说明 | 处理 |
 | --- | --- | --- |
 | Python | 版本是否 >= 3.11 | 升级 Python，或使用 uv 管理的 Python |
-| 配置 | 当前模型、全局与项目配置路径 | 解析失败时用 `jackagent config path` 找到文件并检查，未知键会被拒绝 |
+| 配置 | 当前模型、全局与项目配置路径及项目配置的信任状态 | 解析失败时用 `jackagent config path` 找到文件并检查，未知键会被拒绝 |
+| 项目配置 | 仅在发现未信任或已变化的项目级配置时出现 | 确认配置内容无误后执行 `jackagent config trust`，或在交互式会话启动时确认 |
 | 模型 API Key | `model.api_key_env` 指定的环境变量是否存在 | 执行 `export <ENV_VAR>=...` |
 | 模型连通性 | 调用模型接口确认可连接 | 检查 Key、`base_url`、网络与账户额度 |
 | 模型工具调用 | 确认模型支持工具调用 | 换用支持 tool calling 的模型 |
@@ -409,4 +434,6 @@ docker compose up -d
 - 非交互执行时报「非交互模式下 --approval ask 不能向用户请求审批」：改用 `--approval readonly` 或 `--approval auto`，或在终端中运行交互式会话。
 - 自定义 Skill 被跳过：检查目录是否包含 `SKILL.md`，frontmatter 是否有 `name` 与 `description`，以及 `name` 是否与目录名一致。
 - 配置报错：检查是否写了未知配置键或类型不匹配，可用 `jackagent config path` 定位文件，再用 `jackagent config show` 查看合并后的配置。
+- 提示「项目配置 ... 尚未信任，本次已忽略」：项目级 `.jackagent/config.toml` 默认不加载，用 `jackagent config path` 查看状态，确认无误后执行 `jackagent config trust`，或使用 `--trust-project-config` 仅本次信任。
+- 提示「项目配置不能放宽审批策略」：项目级配置里的 `agent.approval` 只能比全局配置更严格，需要放宽请使用 `--approval`。
 - `doctor` 显示 Hindsight 不可达：长期记忆会自动降级，不影响对话；需要记忆时启动服务，或关闭记忆避免告警。

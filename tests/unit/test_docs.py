@@ -17,11 +17,12 @@ ROOT_OPTIONS = (
     "--mode",
     "--no-memory",
     "--no-trace",
+    "--trust-project-config",
     "--version",
 )
 ROOT_COMMANDS = ("tools", "stats", "doctor", "config", "memory", "sessions")
 SUBCOMMANDS = {
-    "config": ("init", "path", "show"),
+    "config": ("init", "path", "show", "trust", "untrust"),
     "memory": ("status", "search"),
     "sessions": ("list", "show", "delete"),
 }

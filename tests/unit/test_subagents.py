@@ -348,12 +348,6 @@ def test_cli_json_stream_includes_nested_subagent_events(
     monkeypatch: pytest.MonkeyPatch, home_dir: Path, workdir: Path
 ) -> None:
     monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
-    config_dir = workdir / ".jackagent"
-    config_dir.mkdir(parents=True, exist_ok=True)
-    (config_dir / "config.toml").write_text(
-        '[agent]\napproval = "auto"\n[memory]\nenabled = false\n',
-        encoding="utf-8",
-    )
     (workdir / "README.md").write_text("hello world\n", encoding="utf-8")
     fake = ScriptedChatModel(
         script=[
@@ -369,7 +363,9 @@ def test_cli_json_stream_includes_nested_subagent_events(
 
     monkeypatch.setattr(cli_module, "build_chat_model", fake_build)
 
-    result = runner.invoke(app, ["找一下 README", "--output-format", "json"])
+    result = runner.invoke(
+        app, ["找一下 README", "--approval", "auto", "--no-memory", "--output-format", "json"]
+    )
 
     assert result.exit_code == 0
     assert result.stderr == ""

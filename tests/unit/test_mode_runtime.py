@@ -15,6 +15,7 @@ from jackagent.config import Config, load_config
 from jackagent.core.runner import SessionRuntime
 from jackagent.core.session import SessionStore
 from jackagent.core.skills import Mode, SkillName, load_skill_prompt
+from jackagent.security.trust import remember_project_trust
 from jackagent.tools.ask_user import non_interactive_ask
 from jackagent.ui.render import TextRenderer
 from jackagent.ui.repl import InputFn, run_repl
@@ -146,6 +147,12 @@ def _write(path: Path, text: str) -> Path:
     return path
 
 
+def _write_trusted(path: Path, text: str) -> Path:
+    written = _write(path, text)
+    remember_project_trust(written)
+    return written
+
+
 def _patch_model(monkeypatch: pytest.MonkeyPatch, fake: ScriptedChatModel) -> None:
     def fake_build(model_config: Any, api_key: str, model_name: str) -> BaseChatModel:
         return fake
@@ -157,7 +164,7 @@ def test_cli_mode_applies_for_run_without_writing_config(
     monkeypatch: pytest.MonkeyPatch, home_dir: Path, workdir: Path
 ) -> None:
     monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
-    config_path = _write(
+    config_path = _write_trusted(
         workdir / ".jackagent" / "config.toml",
         "[memory]\nenabled = false\n",
     )
@@ -177,7 +184,7 @@ def test_cli_mode_does_not_overwrite_approval(
     monkeypatch: pytest.MonkeyPatch, home_dir: Path, workdir: Path
 ) -> None:
     monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
-    _write(
+    _write_trusted(
         workdir / ".jackagent" / "config.toml",
         '[agent]\napproval = "readonly"\n\n[memory]\nenabled = false\n',
     )
@@ -197,7 +204,7 @@ def test_cli_approval_and_mode_overrides_combine(
     monkeypatch: pytest.MonkeyPatch, home_dir: Path, workdir: Path
 ) -> None:
     monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
-    _write(
+    _write_trusted(
         workdir / ".jackagent" / "config.toml",
         '[agent]\napproval = "readonly"\n\n[memory]\nenabled = false\n',
     )

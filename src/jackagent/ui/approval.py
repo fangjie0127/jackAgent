@@ -28,6 +28,8 @@ def format_approval_prompt(request: ApprovalRequest) -> str:
         lines.append(f"{ANSI_RED}{DANGEROUS_WARNING}{ANSI_RESET}")
     if request.can_remember:
         lines.append("请选择：[1] 允许  [2] 拒绝  [3] 允许并记住（本会话有效）")
+        if request.remember_scope is not None:
+            lines.append(f"记住：{request.remember_scope}")
     else:
         lines.append("请选择：[1] 允许  [2] 拒绝（本次不可记住）")
     lines.append("> ")

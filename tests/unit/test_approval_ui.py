@@ -20,6 +20,7 @@ def _request(
     summary: str = "待写入内容：用户偏好 uv",
     dangerous: bool = False,
     can_remember: bool = True,
+    remember_scope: str | None = None,
 ) -> ApprovalRequest:
     return ApprovalRequest(
         call_id="c1",
@@ -29,6 +30,7 @@ def _request(
         summary=summary,
         dangerous=dangerous,
         can_remember=can_remember,
+        remember_scope=remember_scope,
     )
 
 
@@ -55,6 +57,22 @@ def test_format_approval_prompt_shows_retain_content_and_options() -> None:
     assert "[1] 允许" in prompt
     assert "[2] 拒绝" in prompt
     assert "[3] 允许并记住（本会话有效）" in prompt
+    assert "记住：" not in prompt
+
+
+def test_format_approval_prompt_states_remember_scope() -> None:
+    prompt = format_approval_prompt(
+        _request(
+            tool="write_file",
+            summary="路径：a.txt；内容：你好",
+            remember_scope="仅此文件 /workspace/a.txt",
+        )
+    )
+    assert "[3] 允许并记住（本会话有效）\n记住：仅此文件 /workspace/a.txt" in prompt
+    without_remember = format_approval_prompt(
+        _request(remember_scope="仅此文件 /workspace/a.txt", can_remember=False)
+    )
+    assert "记住：" not in without_remember
 
 
 def test_format_approval_prompt_marks_dangerous_and_not_rememberable() -> None:

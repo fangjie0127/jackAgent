@@ -9,6 +9,16 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
+from jackagent.security.trust import (
+    ConfigChange,
+    ProjectTrust,
+    TrustStatus,
+    TrustStore,
+    TrustStoreError,
+    config_changes,
+    project_trust,
+)
+
 GLOBAL_CONFIG_DIR = ".jackagent"
 PROJECT_CONFIG_DIR = ".jackagent"
 CONFIG_FILE_NAME = "config.toml"
@@ -174,6 +184,8 @@ DEFAULT_CONFIG_TOML = """\
 # jackAgent 配置文件
 # 优先级：命令行参数 > 项目级 .jackagent/config.toml > 全局 ~/.jackagent/config.toml > 内置默认值
 # 列表字段（tools.enabled、agent.workspace_extra_dirs）由高优先级整体覆盖，不合并
+# 项目级配置默认不加载：确认信任后才生效（jackagent config trust），改动后需重新确认；
+# 项目级配置只能收紧审批策略（readonly > ask > auto），放宽需使用命令行参数 --approval
 
 [model]
 provider = "openai"                    # openai（OpenAI 兼容接口）| litellm（需安装 litellm extra）
@@ -267,34 +279,55 @@ def global_config_path() -> Path:
 
 
 def find_project_config(cwd: Path) -> Path | None:
+    global_path = global_config_path().resolve()
     for directory in (cwd, *cwd.parents):
         candidate = directory / PROJECT_CONFIG_DIR / CONFIG_FILE_NAME
-        if candidate.is_file():
+        if candidate.is_file() and candidate.resolve() != global_path:
             return candidate
     return None
+
+
+def inspect_project_trust(
+    cwd: Path | None = None,
+    *,
+    store: TrustStore | None = None,
+    trust_this_run: bool = False,
+) -> ProjectTrust | None:
+    base = Path.cwd() if cwd is None else cwd
+    project_path = find_project_config(base)
+    if project_path is None:
+        return None
+    if trust_this_run:
+        return ProjectTrust(project_path, TrustStatus.THIS_RUN)
+    raw = _read_bytes(project_path)
+    try:
+        return project_trust(project_path, raw, TrustStore() if store is None else store)
+    except TrustStoreError as exc:
+        raise ConfigError(str(exc)) from exc
 
 
 def load_config(
     cwd: Path | None = None,
     cli_overrides: Mapping[str, Any] | None = None,
+    *,
+    project_trust: ProjectTrust | None = None,
 ) -> Config:
     base = Path.cwd() if cwd is None else cwd
-    layers: list[tuple[str, Mapping[str, Any]]] = []
+    merged: dict[str, Any] = {}
 
     global_path = global_config_path()
     if global_path.is_file():
-        layers.append((str(global_path), _read_toml(global_path)))
+        merged = _deep_merge(merged, _validate_layer(_read_toml(global_path), str(global_path)))
 
-    project_path = find_project_config(base)
-    if project_path is not None:
-        layers.append((str(project_path), _read_toml(project_path)))
+    trust = inspect_project_trust(base) if project_trust is None else project_trust
+    if trust is not None and trust.loads_config:
+        source = str(trust.path)
+        project_layer = _validate_layer(_read_toml(trust.path), source)
+        _check_project_approval(merged, project_layer, source)
+        merged = _deep_merge(merged, project_layer)
 
     if cli_overrides:
-        layers.append((CLI_OVERRIDE_SOURCE, cli_overrides))
-
-    merged: dict[str, Any] = {}
-    for source, raw in layers:
-        merged = _deep_merge(merged, _validate_layer(raw, source))
+        merged = _deep_merge(merged, _validate_layer(cli_overrides, CLI_OVERRIDE_SOURCE))
 
     try:
         return Config.model_validate(merged)
@@ -310,6 +343,29 @@ def require_model_api_key(config: Config) -> str:
     return value
 
 
+def project_config_changes(cwd: Path | None = None) -> list[ConfigChange]:
+    base = Path.cwd() if cwd is None else cwd
+    project_path = find_project_config(base)
+    if project_path is None:
+        return []
+    without_project = load_config(
+        base,
+        project_trust=ProjectTrust(project_path, TrustStatus.NONE),
+    ).model_dump(mode="json")
+    with_project = load_config(
+        base,
+        project_trust=ProjectTrust(project_path, TrustStatus.THIS_RUN),
+    ).model_dump(mode="json")
+    return config_changes(without_project, with_project)
+
+
+def _read_bytes(path: Path) -> bytes:
+    try:
+        return path.read_bytes()
+    except OSError as exc:
+        raise ConfigError(f"{path}: 无法读取配置文件：{exc}") from exc
+
+
 def _read_toml(path: Path) -> dict[str, Any]:
     try:
         text = path.read_text(encoding="utf-8")
@@ -319,6 +375,34 @@ def _read_toml(path: Path) -> dict[str, Any]:
         return tomllib.loads(text)
     except tomllib.TOMLDecodeError as exc:
         raise ConfigError(f"{path}: TOML 语法错误：{exc}") from exc
+
+
+APPROVAL_STRICTNESS: dict[str, int] = {"auto": 0, "ask": 1, "readonly": 2}
+
+
+def _check_project_approval(
+    merged: Mapping[str, Any],
+    project_layer: Mapping[str, Any],
+    source: str,
+) -> None:
+    project_approval = _nested_value(project_layer, "agent", "approval")
+    if project_approval is None:
+        return
+    base_approval = _nested_value(merged, "agent", "approval") or AgentConfig().approval
+    if APPROVAL_STRICTNESS[project_approval] < APPROVAL_STRICTNESS[base_approval]:
+        raise ConfigError(
+            f'{source}: 项目配置不能放宽审批策略（agent.approval = "{project_approval}"'
+            f' 宽于全局配置或默认值的 "{base_approval}"），需要放宽请使用命令行参数 --approval'
+        )
+
+
+def _nested_value(mapping: Mapping[str, Any], *keys: str) -> Any:
+    current: Any = mapping
+    for key in keys:
+        if not isinstance(current, Mapping) or key not in current:
+            return None
+        current = current[key]
+    return current
 
 
 def _validate_layer(raw: Mapping[str, Any], source: str) -> dict[str, Any]:

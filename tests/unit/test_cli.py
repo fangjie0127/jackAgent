@@ -26,6 +26,7 @@ from jackagent.core.memory import (
 )
 from jackagent.core.model import ModelError
 from jackagent.core.session import SessionStore, save_session_output, session_tmp_dir
+from jackagent.security.trust import remember_project_trust
 from jackagent.tools import office as office_module
 from tests.unit.fakes import FakeHindsightClient, ScriptedChatModel
 
@@ -88,6 +89,12 @@ def _write(path: Path, text: str) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
     return path
+
+
+def _write_trusted(path: Path, text: str) -> Path:
+    written = _write(path, text)
+    remember_project_trust(written)
+    return written
 
 
 def _patch_model(
@@ -218,6 +225,7 @@ def test_config_path_reports_discovered_project(
     result = runner.invoke(app, ["config", "path"])
     assert result.exit_code == 0
     assert str(project) in result.stdout
+    assert "（未信任）" in result.stdout
 
 
 def test_config_init_creates_global_file(workdir: Path) -> None:
@@ -254,7 +262,7 @@ def test_config_show_precedence_and_list_replacement(home_dir: Path, workdir: Pa
         global_config_path(),
         '[model]\nname = "global-model"\ntemperature = 0.5\n[tools]\nenabled = ["fs", "shell"]\n',
     )
-    _write(
+    _write_trusted(
         workdir / ".jackagent" / "config.toml",
         '[model]\nname = "project-model"\n[tools]\nenabled = ["todo"]\n',
     )
@@ -268,7 +276,7 @@ def test_config_show_precedence_and_list_replacement(home_dir: Path, workdir: Pa
 
 
 def test_config_show_redacts_sensitive_values(workdir: Path) -> None:
-    _write(
+    _write_trusted(
         workdir / ".jackagent" / "config.toml",
         '[model]\nbase_url = "https://user:secret@proxy.example.com/v1"\n'
         'name = "sk-1234567890abcdef"\n',
@@ -284,7 +292,7 @@ def test_config_show_redacts_sensitive_values(workdir: Path) -> None:
 
 
 def test_config_show_unknown_key_exits_2(workdir: Path) -> None:
-    project = _write(workdir / ".jackagent" / "config.toml", "[model]\nbogus = 1\n")
+    project = _write_trusted(workdir / ".jackagent" / "config.toml", "[model]\nbogus = 1\n")
     result = runner.invoke(app, ["config", "show"])
     assert result.exit_code == 2
     assert str(project) in result.stderr
@@ -293,7 +301,9 @@ def test_config_show_unknown_key_exits_2(workdir: Path) -> None:
 
 
 def test_config_show_type_error_exits_2(workdir: Path) -> None:
-    project = _write(workdir / ".jackagent" / "config.toml", '[tools]\nshell_timeout_s = "abc"\n')
+    project = _write_trusted(
+        workdir / ".jackagent" / "config.toml", '[tools]\nshell_timeout_s = "abc"\n'
+    )
     result = runner.invoke(app, ["config", "show"])
     assert result.exit_code == 2
     assert str(project) in result.stderr
@@ -301,7 +311,7 @@ def test_config_show_type_error_exits_2(workdir: Path) -> None:
 
 
 def test_config_show_invalid_toml_exits_2(workdir: Path) -> None:
-    project = _write(workdir / ".jackagent" / "config.toml", "[model\nname =")
+    project = _write_trusted(workdir / ".jackagent" / "config.toml", "[model\nname =")
     result = runner.invoke(app, ["config", "show"])
     assert result.exit_code == 2
     assert str(project) in result.stderr
@@ -722,7 +732,7 @@ def test_doctor_missing_officecli_warns_without_failing(
     _patch_model(monkeypatch, ScriptedChatModel(script=[]))
     _patch_probes(monkeypatch)
     _patch_browser(monkeypatch)
-    _write(workdir / ".jackagent" / "config.toml", "[memory]\nenabled = false\n")
+    _write_trusted(workdir / ".jackagent" / "config.toml", "[memory]\nenabled = false\n")
     result = runner.invoke(app, ["doctor"])
     assert result.exit_code == 0
     expected = (
@@ -739,7 +749,7 @@ def test_doctor_old_officecli_version_warns_without_failing(
     _patch_model(monkeypatch, ScriptedChatModel(script=[]))
     _patch_probes(monkeypatch)
     _patch_browser(monkeypatch)
-    _write(workdir / ".jackagent" / "config.toml", "[memory]\nenabled = false\n")
+    _write_trusted(workdir / ".jackagent" / "config.toml", "[memory]\nenabled = false\n")
     _patch_officecli(monkeypatch, supported=False, version="1.0.100")
     result = runner.invoke(app, ["doctor"])
     assert result.exit_code == 0
@@ -758,7 +768,7 @@ def test_doctor_supported_officecli_reports_ok(
     _patch_model(monkeypatch, ScriptedChatModel(script=[]))
     _patch_probes(monkeypatch)
     _patch_browser(monkeypatch)
-    _write(workdir / ".jackagent" / "config.toml", "[memory]\nenabled = false\n")
+    _write_trusted(workdir / ".jackagent" / "config.toml", "[memory]\nenabled = false\n")
     _patch_officecli(monkeypatch, supported=True, version="1.2.3", path="/opt/bin/officecli")
     result = runner.invoke(app, ["doctor"])
     assert result.exit_code == 0
@@ -773,7 +783,7 @@ def test_doctor_missing_headless_browser_warns_without_failing(
     _patch_probes(monkeypatch)
     _patch_officecli(monkeypatch)
     _patch_browser(monkeypatch, None)
-    _write(workdir / ".jackagent" / "config.toml", "[memory]\nenabled = false\n")
+    _write_trusted(workdir / ".jackagent" / "config.toml", "[memory]\nenabled = false\n")
     result = runner.invoke(app, ["doctor"])
     assert result.exit_code == 0
     expected = (
@@ -792,7 +802,7 @@ def test_doctor_web_unconfigured_warns_without_failing(
     _patch_probes(monkeypatch)
     _patch_officecli(monkeypatch)
     _patch_browser(monkeypatch)
-    _write(workdir / ".jackagent" / "config.toml", "[memory]\nenabled = false\n")
+    _write_trusted(workdir / ".jackagent" / "config.toml", "[memory]\nenabled = false\n")
     result = runner.invoke(app, ["doctor"])
     assert result.exit_code == 0
     expected = (
@@ -811,7 +821,7 @@ def test_doctor_web_reports_ok_when_backend_configured(
     _patch_probes(monkeypatch)
     _patch_officecli(monkeypatch)
     _patch_browser(monkeypatch)
-    _write(
+    _write_trusted(
         workdir / ".jackagent" / "config.toml",
         "[memory]\nenabled = false\n"
         '[web]\nsearch_provider = "searxng"\nbase_url = "http://localhost:8080"\n',
@@ -830,7 +840,7 @@ def test_doctor_omits_web_check_when_group_disabled(
     _patch_probes(monkeypatch)
     _patch_officecli(monkeypatch)
     _patch_browser(monkeypatch)
-    _write(
+    _write_trusted(
         workdir / ".jackagent" / "config.toml",
         '[tools]\nenabled = ["fs"]\n[memory]\nenabled = false\n',
     )
@@ -850,7 +860,7 @@ def test_tools_command_marks_web_tools_disabled_without_backend(workdir: Path) -
 
 
 def test_tools_command_enables_web_tools_with_backend(workdir: Path) -> None:
-    _write(
+    _write_trusted(
         workdir / ".jackagent" / "config.toml",
         '[web]\nsearch_provider = "searxng"\nbase_url = "http://localhost:8080"\n',
     )
@@ -922,7 +932,7 @@ def test_doctor_reports_tool_calling_failure(
 
 
 def test_doctor_invalid_config_exits_2(workdir: Path) -> None:
-    _write(workdir / ".jackagent" / "config.toml", "[model]\nbogus = 1\n")
+    _write_trusted(workdir / ".jackagent" / "config.toml", "[model]\nbogus = 1\n")
     result = runner.invoke(app, ["doctor"])
     assert result.exit_code == 2
     assert "model.bogus" in result.stderr
@@ -952,7 +962,7 @@ def test_cli_continue_matches_workspace_extra_dirs(
     assert len(files) == 1
     old_session = files[0]
 
-    _write(
+    _write_trusted(
         workdir / ".jackagent" / "config.toml",
         '[agent]\nworkspace_extra_dirs = ["extra"]\n',
     )
@@ -1206,7 +1216,7 @@ def test_memory_status_reports_unreachable(monkeypatch: pytest.MonkeyPatch, work
 
 
 def test_memory_status_reports_disabled(workdir: Path) -> None:
-    _write(workdir / ".jackagent" / "config.toml", "[memory]\nenabled = false\n")
+    _write_trusted(workdir / ".jackagent" / "config.toml", "[memory]\nenabled = false\n")
     result = runner.invoke(app, ["memory", "status"])
     assert result.exit_code == 0
     assert "长期记忆：未启用（provider = hindsight）" in result.stdout
@@ -1248,7 +1258,7 @@ def test_memory_search_failure_exits_1(monkeypatch: pytest.MonkeyPatch, workdir:
 
 
 def test_memory_search_disabled_exits_1(workdir: Path) -> None:
-    _write(workdir / ".jackagent" / "config.toml", "[memory]\nenabled = false\n")
+    _write_trusted(workdir / ".jackagent" / "config.toml", "[memory]\nenabled = false\n")
     result = runner.invoke(app, ["memory", "search", "事实"])
     assert result.exit_code == 1
     assert "长期记忆未启用，无法查询。" in result.stderr
@@ -1263,7 +1273,7 @@ def test_doctor_memory_connected_with_bank(monkeypatch: pytest.MonkeyPatch, work
     _patch_memory(monkeypatch, fake_client)
     _patch_officecli(monkeypatch)
     _patch_browser(monkeypatch)
-    _write(
+    _write_trusted(
         workdir / ".jackagent" / "config.toml",
         '[web]\nsearch_provider = "searxng"\nbase_url = "http://localhost:8080"\n',
     )
@@ -1321,7 +1331,7 @@ def test_doctor_memory_disabled_reports_not_enabled(
     _patch_probes(monkeypatch)
     _patch_officecli(monkeypatch)
     _patch_browser(monkeypatch)
-    _write(
+    _write_trusted(
         workdir / ".jackagent" / "config.toml",
         "[memory]\nenabled = false\n"
         '[web]\nsearch_provider = "searxng"\nbase_url = "http://localhost:8080"\n',
@@ -1376,7 +1386,7 @@ def test_cli_trace_provider_none_creates_no_trace(
     monkeypatch: pytest.MonkeyPatch, home_dir: Path, workdir: Path
 ) -> None:
     monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
-    _write(workdir / ".jackagent" / "config.toml", '[observability]\nprovider = "none"\n')
+    _write_trusted(workdir / ".jackagent" / "config.toml", '[observability]\nprovider = "none"\n')
     fake = ScriptedChatModel(script=[AIMessage(content="回答")])
     _patch_model(monkeypatch, fake)
 
@@ -1455,7 +1465,7 @@ def test_cli_stats_shows_counts_tokens_durations_and_cost(
     assert "Token：输入 3000，输出 1500，合计 4500" in result.stdout
     assert "费用估算：0.0000（未配置单价，默认按 0 计）" in result.stdout
 
-    _write(
+    _write_trusted(
         workdir / ".jackagent" / "config.toml",
         "[observability]\ninput_cost_per_1m_tokens = 1.0\noutput_cost_per_1m_tokens = 2.0\n",
     )
@@ -1609,7 +1619,7 @@ def _patch_langfuse_client(monkeypatch: pytest.MonkeyPatch, client: Any) -> None
 
 
 def _doctor_base_config(workdir: Path) -> None:
-    _write(
+    _write_trusted(
         workdir / ".jackagent" / "config.toml",
         '[memory]\nenabled = false\n[observability]\nprovider = "langfuse"\n',
     )
@@ -1623,7 +1633,7 @@ def test_doctor_omits_langfuse_check_for_provider_local(
     _patch_probes(monkeypatch)
     _patch_officecli(monkeypatch)
     _patch_browser(monkeypatch)
-    _write(workdir / ".jackagent" / "config.toml", "[memory]\nenabled = false\n")
+    _write_trusted(workdir / ".jackagent" / "config.toml", "[memory]\nenabled = false\n")
     result = runner.invoke(app, ["doctor"])
     assert result.exit_code == 0
     assert "Langfuse" not in result.stdout
@@ -1697,7 +1707,7 @@ def test_doctor_langfuse_unreachable_warns_without_failing(
 def test_config_show_langfuse_provider_does_not_print_env_secrets(
     monkeypatch: pytest.MonkeyPatch, workdir: Path
 ) -> None:
-    _write(
+    _write_trusted(
         workdir / ".jackagent" / "config.toml",
         '[observability]\nprovider = "langfuse"\n',
     )

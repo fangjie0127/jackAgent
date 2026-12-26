@@ -5,8 +5,10 @@ import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Any
+from typing import Any, Literal
+from urllib.parse import urlsplit
 
+from jackagent.security.paths import WorkspaceBoundary, WorkspaceBoundaryError
 from jackagent.tools.registry import RiskLevel
 
 
@@ -93,29 +95,101 @@ def match_dangerous_command(command: str) -> DangerousRule | None:
     return None
 
 
-def remember_token(risk: RiskLevel, tool: str, args: Mapping[str, Any]) -> str | None:
-    if risk == RiskLevel.READONLY:
+NOT_REMEMBERABLE_TOOLS = frozenset({"delete", "task"})
+REMEMBER_PATH_ARGS: dict[str, str] = {
+    "write_file": "file_path",
+    "edit_file": "file_path",
+    "office_create": "path",
+}
+
+
+@dataclass(frozen=True)
+class RememberScope:
+    kind: Literal["path", "host", "tool", "command"]
+    value: str
+    description: str
+
+
+def remember_scope(
+    risk: RiskLevel,
+    tool: str,
+    args: Mapping[str, Any],
+    boundary: WorkspaceBoundary | None,
+) -> RememberScope | None:
+    if risk is RiskLevel.READONLY or tool in NOT_REMEMBERABLE_TOOLS:
         return None
-    if risk == RiskLevel.EXEC:
-        command = args.get("command")
-        if not isinstance(command, str):
+    if risk is RiskLevel.EXEC:
+        return _exec_scope(tool, args)
+    if tool == "web_fetch":
+        return _host_scope(args)
+    targets = _remember_targets(tool, args)
+    if targets is None:
+        return RememberScope("tool", tool, f"仅此工具 {tool}")
+    resolved = _resolve_targets(targets, boundary)
+    if resolved is None:
+        return None
+    label = "仅此文件" if len(resolved) == 1 else "仅这些文件"
+    return RememberScope("path", "|".join(resolved), f"{label} {'、'.join(resolved)}")
+
+
+def _exec_scope(tool: str, args: Mapping[str, Any]) -> RememberScope | None:
+    command = args.get("command")
+    if tool != "run_shell" or not isinstance(command, str):
+        return None
+    tokens = command.split()
+    if not tokens:
+        return None
+    return RememberScope("command", tokens[0], f"仅以 {tokens[0]} 开头的命令")
+
+
+def _host_scope(args: Mapping[str, Any]) -> RememberScope | None:
+    url = args.get("url")
+    host = urlsplit(url).hostname if isinstance(url, str) else None
+    if not host:
+        return None
+    return RememberScope("host", host.lower(), f"仅此域名 {host.lower()}")
+
+
+def _remember_targets(tool: str, args: Mapping[str, Any]) -> list[str] | None:
+    if tool == "office_edit":
+        raw = args.get("args")
+        if not isinstance(raw, list) or not all(isinstance(item, str) and item for item in raw):
+            return []
+        return raw[:2] if args.get("command") == "merge" else raw[:1]
+    arg_name = REMEMBER_PATH_ARGS.get(tool)
+    if arg_name is None:
+        return None
+    raw = args.get(arg_name)
+    return [raw] if isinstance(raw, str) and raw.strip() else []
+
+
+def _resolve_targets(targets: list[str], boundary: WorkspaceBoundary | None) -> list[str] | None:
+    if boundary is None or not targets:
+        return None
+    resolved: list[str] = []
+    for target in targets:
+        try:
+            resolved.append(boundary.resolve(target).as_posix())
+        except WorkspaceBoundaryError:
             return None
-        tokens = command.split()
-        return tokens[0] if tokens else None
-    if risk in {RiskLevel.WRITE, RiskLevel.NETWORK}:
-        return tool or None
-    return None
+    return resolved
 
 
 class RememberedApprovals:
-    def __init__(self) -> None:
+    def __init__(self, boundary: WorkspaceBoundary | None = None) -> None:
+        self._boundary = boundary
         self._keys: set[str] = set()
 
+    def scope_for(
+        self, risk: RiskLevel, tool: str, args: Mapping[str, Any]
+    ) -> RememberScope | None:
+        return remember_scope(risk, tool, args, self._boundary)
+
     def key_for(self, risk: RiskLevel, tool: str, args: Mapping[str, Any]) -> str | None:
-        token = remember_token(risk, tool, args)
-        if token is None:
+        scope = self.scope_for(risk, tool, args)
+        if scope is None:
             return None
-        return f"{risk.value}:{token}"
+        return f"{risk.value}:{tool}:{scope.value}"
 
     def remember(self, risk: RiskLevel, tool: str, args: Mapping[str, Any]) -> bool:
         if _is_dangerous_exec(risk, args):
@@ -142,9 +216,10 @@ class ApprovalPolicyEngine:
         self,
         policy: ApprovalPolicy,
         remembered: RememberedApprovals | None = None,
+        boundary: WorkspaceBoundary | None = None,
     ) -> None:
         self._policy = policy
-        self._remembered = RememberedApprovals() if remembered is None else remembered
+        self._remembered = RememberedApprovals(boundary) if remembered is None else remembered
 
     @property
     def policy(self) -> ApprovalPolicy:
@@ -188,7 +263,17 @@ class ApprovalPolicyEngine:
             return False
         if self.dangerous_reason(risk, tool, args) is not None:
             return False
-        return remember_token(risk, tool, args) is not None
+        return self._remembered.scope_for(risk, tool, args) is not None
+
+    def remember_scope(
+        self,
+        risk: RiskLevel,
+        tool: str,
+        args: Mapping[str, Any],
+    ) -> RememberScope | None:
+        if not self.can_remember(risk, tool, args):
+            return None
+        return self._remembered.scope_for(risk, tool, args)
 
     def remember(self, risk: RiskLevel, tool: str, args: Mapping[str, Any]) -> bool:
         if not self.can_remember(risk, tool, args):
@@ -206,6 +291,7 @@ class ApprovalRequest:
     dangerous: bool
     can_remember: bool
     agent: str | None = None
+    remember_scope: str | None = None
 
 
 class ApprovalError(Exception):

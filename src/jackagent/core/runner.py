@@ -240,9 +240,11 @@ class SessionRuntime:
         self._memory = memory
         self._approve = non_interactive_approval if approve is None else approve
         self._warn = _stderr_warn if warn is None else warn
+        self._custom_skills: CustomSkills = discover_custom_skills()
+        self._boundary = self._build_boundary()
         self._policy_engine = ApprovalPolicyEngine(
             ApprovalPolicy(config.agent.approval),
-            RememberedApprovals(),
+            RememberedApprovals(self._boundary),
         )
         self._mcp: McpToolsProvider = McpManager(config, self.workspace) if mcp is None else mcp
         self._mcp_tools: list[McpToolSpec] = self._mcp.load_tools()
@@ -260,7 +262,6 @@ class SessionRuntime:
         self._events = EventFactory(session.meta.id)
         self._history = history_from_records(session.records)
         self._context = load_project_context(self.workspace)
-        self._custom_skills: CustomSkills = discover_custom_skills()
         for warning in self._custom_skills.warnings:
             self._warn(warning)
         self._model: BaseChatModel
@@ -270,6 +271,16 @@ class SessionRuntime:
     def close(self) -> None:
         self._langfuse.close()
         self._mcp.close()
+
+    def _build_boundary(self) -> WorkspaceBoundary:
+        readonly_dirs: list[Path] = [session_tmp_dir(self._session.meta.id)]
+        if self._custom_skills.source is not None:
+            readonly_dirs.append(self._custom_skills.source)
+        return WorkspaceBoundary.from_paths(
+            self.workspace,
+            self._session.meta.workspace_extra_dirs,
+            readonly_dirs=readonly_dirs,
+        )
 
     def _resolve_registry(self) -> ToolRegistry:
         return ToolRegistry.resolve(
@@ -605,6 +616,7 @@ class SessionRuntime:
                 continue
             dangerous_reason = self._policy_engine.dangerous_reason(risk, name, args)
             can_remember = self._policy_engine.can_remember(risk, name, args)
+            scope = self._policy_engine.remember_scope(risk, name, args)
             summary = describe_tool_call(name, args)
             request = ApprovalRequest(
                 call_id=call_id,
@@ -615,6 +627,7 @@ class SessionRuntime:
                 dangerous=dangerous_reason is not None,
                 can_remember=can_remember,
                 agent=agent,
+                remember_scope=None if scope is None else scope.description,
             )
             yield self._events.approval_required(
                 call_id=call_id,
@@ -795,14 +808,7 @@ class SessionRuntime:
             memory_tools = [
                 tool for tool in raw_memory_tools if self._registry.is_enabled(tool.name)
             ]
-        readonly_dirs: list[Path] = [session_tmp_dir(self._session.meta.id)]
-        if self._custom_skills.source is not None:
-            readonly_dirs.append(self._custom_skills.source)
-        boundary = WorkspaceBoundary.from_paths(
-            self.workspace,
-            self._session.meta.workspace_extra_dirs,
-            readonly_dirs=readonly_dirs,
-        )
+        boundary = self._boundary
         raw_shell_tools = [
             create_run_shell_tool(
                 ShellSettings(

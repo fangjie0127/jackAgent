@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
+from jackagent.security.paths import WorkspaceBoundary
 from jackagent.security.policy import (
     MAX_CONSECUTIVE_REJECTIONS,
     POLICY_MATRIX,
@@ -18,9 +20,11 @@ from jackagent.security.policy import (
     match_dangerous_command,
     non_interactive_approval,
     rejection_message,
-    remember_token,
+    remember_scope,
 )
 from jackagent.tools.registry import RiskLevel
+
+BOUNDARY = WorkspaceBoundary.from_paths(Path("/workspace"))
 
 
 def test_policy_matrix_covers_all_policies_and_risks() -> None:
@@ -78,25 +82,105 @@ def test_match_dangerous_command_allows_benign_commands(command: str) -> None:
     assert match_dangerous_command(command) is None
 
 
-def test_remember_token_uses_first_exec_token_and_tool_name_for_write() -> None:
-    assert remember_token(RiskLevel.EXEC, "run_shell", {"command": "pytest -q"}) == "pytest"
-    assert remember_token(RiskLevel.EXEC, "run_shell", {"command": "  git status"}) == "git"
-    assert remember_token(RiskLevel.EXEC, "run_shell", {"command": "  "}) is None
-    assert remember_token(RiskLevel.WRITE, "hindsight_retain", {}) == "hindsight_retain"
-    assert remember_token(RiskLevel.NETWORK, "web_fetch", {}) == "web_fetch"
-    assert remember_token(RiskLevel.READONLY, "read_file", {}) is None
+def test_remember_scope_uses_tool_for_exec_token_host_and_path() -> None:
+    assert remember_scope(RiskLevel.READONLY, "read_file", {}, BOUNDARY) is None
+    tool_scope = remember_scope(RiskLevel.WRITE, "hindsight_retain", {}, BOUNDARY)
+    assert tool_scope is not None
+    assert tool_scope.value == "hindsight_retain"
+    assert tool_scope.description == "仅此工具 hindsight_retain"
+    exec_scope = remember_scope(RiskLevel.EXEC, "run_shell", {"command": "pytest -q"}, BOUNDARY)
+    assert exec_scope is not None and exec_scope.value == "pytest"
+    assert exec_scope.description == "仅以 pytest 开头的命令"
+    assert remember_scope(RiskLevel.EXEC, "run_shell", {"command": "  "}, BOUNDARY) is None
+    host_scope = remember_scope(
+        RiskLevel.NETWORK, "web_fetch", {"url": "https://Example.com/a?b=1"}, BOUNDARY
+    )
+    assert host_scope is not None and host_scope.value == "example.com"
+    assert host_scope.description == "仅此域名 example.com"
+    assert remember_scope(RiskLevel.NETWORK, "web_fetch", {"url": "not a url"}, BOUNDARY) is None
+    search_scope = remember_scope(RiskLevel.NETWORK, "web_search", {"query": "x"}, BOUNDARY)
+    assert search_scope is not None and search_scope.value == "web_search"
+
+
+def test_remember_scope_normalizes_paths_through_boundary() -> None:
+    scope = remember_scope(RiskLevel.WRITE, "write_file", {"file_path": "docs/../a.txt"}, BOUNDARY)
+    assert scope is not None
+    assert scope.kind == "path"
+    assert scope.value == "/workspace/a.txt"
+    assert scope.description == "仅此文件 /workspace/a.txt"
+    edit_scope = remember_scope(
+        RiskLevel.WRITE, "edit_file", {"file_path": "sub/a.txt", "old_string": "a"}, BOUNDARY
+    )
+    assert edit_scope is not None and edit_scope.value == "/workspace/sub/a.txt"
+    create_scope = remember_scope(
+        RiskLevel.WRITE, "office_create", {"path": "out/a.pptx"}, BOUNDARY
+    )
+    assert create_scope is not None and create_scope.value == "/workspace/out/a.pptx"
+
+
+def test_remember_scope_not_rememberable_when_path_unresolvable_or_tool_excluded() -> None:
+    assert (
+        remember_scope(RiskLevel.WRITE, "write_file", {"file_path": "../outside.txt"}, BOUNDARY)
+        is None
+    )
+    assert remember_scope(RiskLevel.WRITE, "write_file", {"file_path": " "}, BOUNDARY) is None
+    assert remember_scope(RiskLevel.WRITE, "write_file", {"file_path": "a.txt"}, None) is None
+    assert remember_scope(RiskLevel.WRITE, "delete", {"file_path": "a.txt"}, BOUNDARY) is None
+    assert remember_scope(RiskLevel.EXEC, "task", {}, BOUNDARY) is None
+    assert remember_scope(RiskLevel.EXEC, "mcp__srv__run", {"command": "ls"}, BOUNDARY) is None
+
+
+def test_remember_scope_office_edit_covers_document_and_merge_output() -> None:
+    scope = remember_scope(
+        RiskLevel.WRITE, "office_edit", {"command": "set", "args": ["report.docx", "x"]}, BOUNDARY
+    )
+    assert scope is not None and scope.value == "/workspace/report.docx"
+    merge = remember_scope(
+        RiskLevel.WRITE,
+        "office_edit",
+        {"command": "merge", "args": ["template.docx", "out.docx"]},
+        BOUNDARY,
+    )
+    assert merge is not None
+    assert merge.value == "/workspace/template.docx|/workspace/out.docx"
+    assert merge.description == "仅这些文件 /workspace/template.docx、/workspace/out.docx"
+    assert (
+        remember_scope(RiskLevel.WRITE, "office_edit", {"command": "set", "args": []}, BOUNDARY)
+        is None
+    )
 
 
 def test_remembered_approvals_stores_keys_and_refuses_dangerous_or_missing_tokens() -> None:
-    remembered = RememberedApprovals()
+    remembered = RememberedApprovals(BOUNDARY)
     assert remembered.remember(RiskLevel.WRITE, "hindsight_retain", {}) is True
     assert remembered.remember(RiskLevel.EXEC, "run_shell", {"command": "pytest -q"}) is True
+    assert (
+        remembered.remember(RiskLevel.WRITE, "write_file", {"file_path": "a.txt", "content": "x"})
+        is True
+    )
     assert remembered.remember(RiskLevel.EXEC, "run_shell", {"command": "sudo rm -rf /"}) is False
     assert remembered.remember(RiskLevel.EXEC, "run_shell", {"command": " "}) is False
     assert remembered.remember(RiskLevel.READONLY, "read_file", {}) is False
-    assert remembered.snapshot() == {"write:hindsight_retain", "exec:pytest"}
+    assert remembered.remember(RiskLevel.WRITE, "delete", {"file_path": "a.txt"}) is False
+    assert remembered.snapshot() == {
+        "write:hindsight_retain:hindsight_retain",
+        "exec:run_shell:pytest",
+        "write:write_file:/workspace/a.txt",
+    }
     assert remembered.is_remembered(RiskLevel.WRITE, "hindsight_retain", {}) is True
     assert remembered.is_remembered(RiskLevel.WRITE, "hindsight_recall", {}) is False
+    assert (
+        remembered.is_remembered(
+            RiskLevel.WRITE, "write_file", {"file_path": "a.txt", "content": "other"}
+        )
+        is True
+    )
+    assert (
+        remembered.is_remembered(
+            RiskLevel.WRITE, "write_file", {"file_path": "b.txt", "content": "x"}
+        )
+        is False
+    )
     remembered.clear()
     assert remembered.snapshot() == frozenset()
 
@@ -119,7 +203,7 @@ def test_engine_auto_allows_normal_and_denies_dangerous_exec() -> None:
 
 
 def test_engine_ask_interrupts_write_and_dangerous_exec_and_honors_remembered() -> None:
-    remembered = RememberedApprovals()
+    remembered = RememberedApprovals(BOUNDARY)
     engine = ApprovalPolicyEngine(ApprovalPolicy.ASK, remembered)
     assert engine.action_for(RiskLevel.READONLY, "read_file", {}) == ApprovalAction.ALLOW
     assert engine.action_for(RiskLevel.WRITE, "hindsight_retain", {}) == ApprovalAction.ASK
@@ -137,7 +221,7 @@ def test_engine_ask_interrupts_write_and_dangerous_exec_and_honors_remembered() 
 
 
 def test_engine_ask_remember_exec_by_first_token() -> None:
-    engine = ApprovalPolicyEngine(ApprovalPolicy.ASK)
+    engine = ApprovalPolicyEngine(ApprovalPolicy.ASK, boundary=BOUNDARY)
     assert engine.remember(RiskLevel.EXEC, "run_shell", {"command": "pytest -q"}) is True
     assert engine.action_for(RiskLevel.EXEC, "run_shell", {"command": "pytest tests"}) == (
         ApprovalAction.ALLOW
@@ -145,6 +229,43 @@ def test_engine_ask_remember_exec_by_first_token() -> None:
     assert engine.action_for(RiskLevel.EXEC, "run_shell", {"command": "git status"}) == (
         ApprovalAction.ASK
     )
+
+
+def test_engine_ask_remember_write_is_limited_to_one_file() -> None:
+    engine = ApprovalPolicyEngine(ApprovalPolicy.ASK, boundary=BOUNDARY)
+    args = {"file_path": "a.txt", "content": "x"}
+    scope = engine.remember_scope(RiskLevel.WRITE, "write_file", args)
+
+    assert scope is not None and scope.description == "仅此文件 /workspace/a.txt"
+    assert engine.remember(RiskLevel.WRITE, "write_file", args) is True
+    assert engine.action_for(RiskLevel.WRITE, "write_file", {"file_path": "a.txt"}) == (
+        ApprovalAction.ALLOW
+    )
+    assert engine.action_for(RiskLevel.WRITE, "write_file", {"file_path": "b.txt"}) == (
+        ApprovalAction.ASK
+    )
+    assert engine.action_for(RiskLevel.WRITE, "edit_file", {"file_path": "a.txt"}) == (
+        ApprovalAction.ASK
+    )
+
+
+def test_engine_ask_remember_network_by_host_and_tool() -> None:
+    engine = ApprovalPolicyEngine(ApprovalPolicy.ASK, boundary=BOUNDARY)
+    assert engine.remember(RiskLevel.NETWORK, "web_fetch", {"url": "https://a.com/1"}) is True
+    assert engine.action_for(RiskLevel.NETWORK, "web_fetch", {"url": "https://a.com/2"}) == (
+        ApprovalAction.ALLOW
+    )
+    assert engine.action_for(RiskLevel.NETWORK, "web_fetch", {"url": "https://b.com/1"}) == (
+        ApprovalAction.ASK
+    )
+    assert engine.remember_scope(RiskLevel.EXEC, "task", {}) is None
+    assert engine.can_remember(RiskLevel.EXEC, "task", {}) is False
+
+
+def test_engine_without_boundary_cannot_remember_path_scoped_tools() -> None:
+    engine = ApprovalPolicyEngine(ApprovalPolicy.ASK)
+    assert engine.can_remember(RiskLevel.WRITE, "write_file", {"file_path": "a.txt"}) is False
+    assert engine.can_remember(RiskLevel.WRITE, "hindsight_retain", {}) is True
 
 
 def test_engine_readonly_denies_non_readonly_risks() -> None:
@@ -209,7 +330,7 @@ def test_describe_tool_call_shows_web_tools() -> None:
 
 def test_network_risk_asks_under_ask_policy_and_allows_under_auto() -> None:
     args = {"url": "https://example.com/a"}
-    ask_engine = ApprovalPolicyEngine(ApprovalPolicy.ASK)
+    ask_engine = ApprovalPolicyEngine(ApprovalPolicy.ASK, boundary=BOUNDARY)
     assert ask_engine.action_for(RiskLevel.NETWORK, "web_fetch", args) == ApprovalAction.ASK
     assert ask_engine.requires_interrupt(RiskLevel.NETWORK, "web_fetch", args) is True
     assert ask_engine.can_remember(RiskLevel.NETWORK, "web_fetch", args) is True

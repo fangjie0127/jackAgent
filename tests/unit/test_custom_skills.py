@@ -352,12 +352,6 @@ def test_cli_invalid_custom_skill_warns_and_keeps_json_output(
     broken = home_dir / ".jackagent" / "skills" / "broken"
     broken.mkdir(parents=True)
     (broken / "SKILL.md").write_text("no frontmatter", encoding="utf-8")
-    config_dir = workdir / ".jackagent"
-    config_dir.mkdir(parents=True, exist_ok=True)
-    (config_dir / "config.toml").write_text(
-        '[agent]\napproval = "auto"\n\n[memory]\nenabled = false\n',
-        encoding="utf-8",
-    )
     fake = ScriptedChatModel(script=[AIMessage(content="正常回答")])
 
     def fake_build(model_config: Any, api_key: str, model_name: str) -> BaseChatModel:
@@ -365,7 +359,9 @@ def test_cli_invalid_custom_skill_warns_and_keeps_json_output(
 
     monkeypatch.setattr(cli_module, "build_chat_model", fake_build)
 
-    result = runner.invoke(app, ["你好", "--output-format", "json"])
+    result = runner.invoke(
+        app, ["你好", "--approval", "auto", "--no-memory", "--output-format", "json"]
+    )
 
     assert result.exit_code == 0
     assert "broken" in result.stderr

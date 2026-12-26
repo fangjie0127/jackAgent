@@ -14,6 +14,7 @@ from jackagent.cli import app
 from jackagent.config import MemoryConfig, ModelConfig
 from jackagent.core.memory import MemoryService
 from jackagent.security.policy import ApprovalChoice, ApprovalRequest
+from jackagent.security.trust import remember_project_trust
 from tests.unit.fakes import FakeHindsightClient, ScriptedChatModel
 
 runner = CliRunner()
@@ -23,6 +24,12 @@ def _write(path: Path, text: str) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
     return path
+
+
+def _write_trusted(path: Path, text: str) -> Path:
+    written = _write(path, text)
+    remember_project_trust(written)
+    return written
 
 
 def _retain_call(call_id: str, content: str = "用户偏好 uv") -> AIMessage:
@@ -88,7 +95,7 @@ def _session_lines(path: Path) -> list[dict[str, Any]]:
 
 
 def _disable_memory_auto(workdir: Path) -> None:
-    _write(
+    _write_trusted(
         workdir / ".jackagent" / "config.toml",
         "[memory]\nauto_recall = false\nauto_retain = false\n",
     )
@@ -147,7 +154,7 @@ def test_tools_command_lists_groups_tools_risk_and_enabled_state(
 
 
 def test_tools_command_reflects_disabled_memory_group(workdir: Path) -> None:
-    _write(workdir / ".jackagent" / "config.toml", "[memory]\nenabled = false\n")
+    _write_trusted(workdir / ".jackagent" / "config.toml", "[memory]\nenabled = false\n")
     result = runner.invoke(app, ["tools"])
     assert result.exit_code == 0
     for name in ("hindsight_recall", "hindsight_reflect", "hindsight_retain"):
@@ -160,7 +167,7 @@ def test_tools_command_reflects_readonly_policy(
     monkeypatch: pytest.MonkeyPatch, workdir: Path
 ) -> None:
     _patch_memory(monkeypatch, FakeHindsightClient())
-    _write(workdir / ".jackagent" / "config.toml", '[agent]\napproval = "readonly"\n')
+    _write_trusted(workdir / ".jackagent" / "config.toml", '[agent]\napproval = "readonly"\n')
     result = runner.invoke(app, ["tools"])
     assert result.exit_code == 0
     retain_line = _line_for(result.stdout, "hindsight_retain")
