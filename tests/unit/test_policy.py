@@ -82,18 +82,14 @@ def test_match_dangerous_command_allows_benign_commands(command: str) -> None:
     assert match_dangerous_command(command) is None
 
 
-def test_remember_scope_uses_tool_for_exec_command_host_and_path() -> None:
+def test_remember_scope_uses_exec_command_host_and_path() -> None:
     assert remember_scope(RiskLevel.READONLY, "read_file", {}, BOUNDARY) is None
-    tool_scope = remember_scope(RiskLevel.WRITE, "hindsight_retain", {}, BOUNDARY)
-    assert tool_scope is not None
-    assert tool_scope.value == "hindsight_retain"
-    assert tool_scope.description == "仅此工具 hindsight_retain"
     exec_scope = remember_scope(
         RiskLevel.EXEC, "run_shell", {"command": "git status --short"}, BOUNDARY
     )
-    assert exec_scope is not None and exec_scope.value == "git status --short"
+    assert exec_scope is not None and exec_scope.value == "/workspace\ngit status --short"
     assert exec_scope.kind == "command"
-    assert exec_scope.description == "记住这条命令（完全一致才免审）"
+    assert exec_scope.description == "记住这条命令（命令与 cwd 完全一致才免审）"
     assert remember_scope(RiskLevel.EXEC, "run_shell", {"command": "  "}, BOUNDARY) is None
     host_scope = remember_scope(
         RiskLevel.NETWORK, "web_fetch", {"url": "https://Example.com/a?b=1"}, BOUNDARY
@@ -103,6 +99,60 @@ def test_remember_scope_uses_tool_for_exec_command_host_and_path() -> None:
     assert remember_scope(RiskLevel.NETWORK, "web_fetch", {"url": "not a url"}, BOUNDARY) is None
     search_scope = remember_scope(RiskLevel.NETWORK, "web_search", {"query": "x"}, BOUNDARY)
     assert search_scope is not None and search_scope.value == "web_search"
+
+
+def test_write_tool_without_target_path_is_not_rememberable() -> None:
+    engine = ApprovalPolicyEngine(ApprovalPolicy.ASK, boundary=BOUNDARY)
+    args = {"content": "用户偏好 uv"}
+
+    assert remember_scope(RiskLevel.WRITE, "hindsight_retain", args, BOUNDARY) is None
+    assert engine.can_remember(RiskLevel.WRITE, "hindsight_retain", args) is False
+    assert engine.remember_scope(RiskLevel.WRITE, "hindsight_retain", args) is None
+    assert engine.remember(RiskLevel.WRITE, "hindsight_retain", args) is False
+    assert engine.action_for(RiskLevel.WRITE, "hindsight_retain", args) == ApprovalAction.ASK
+    assert engine.remembered.snapshot() == frozenset()
+
+
+def test_exec_scope_key_includes_cwd() -> None:
+    engine = ApprovalPolicyEngine(ApprovalPolicy.ASK, boundary=BOUNDARY)
+    args = {"command": "rm -rf build", "cwd": "sub"}
+
+    assert engine.remember(RiskLevel.EXEC, "run_shell", args) is True
+    assert engine.remembered.snapshot() == {"exec:run_shell:/workspace/sub\nrm -rf build"}
+    assert engine.action_for(RiskLevel.EXEC, "run_shell", args) == ApprovalAction.ALLOW
+    assert (
+        engine.action_for(RiskLevel.EXEC, "run_shell", {"command": "rm -rf build"})
+        == ApprovalAction.ASK
+    )
+    assert (
+        engine.action_for(RiskLevel.EXEC, "run_shell", {"command": "rm -rf build", "cwd": "other"})
+        == ApprovalAction.ASK
+    )
+
+    assert engine.remember(RiskLevel.EXEC, "run_shell", {"command": "ls"}) is True
+    assert "exec:run_shell:/workspace\nls" in engine.remembered.snapshot()
+
+
+@pytest.mark.parametrize("cwd", ["../outside", "/elsewhere", 3])
+def test_exec_scope_not_rememberable_when_cwd_unresolvable(cwd: object) -> None:
+    engine = ApprovalPolicyEngine(ApprovalPolicy.ASK, boundary=BOUNDARY)
+    args = {"command": "ls", "cwd": cwd}
+
+    assert engine.can_remember(RiskLevel.EXEC, "run_shell", args) is False
+    assert engine.remember_scope(RiskLevel.EXEC, "run_shell", args) is None
+    assert engine.remember(RiskLevel.EXEC, "run_shell", args) is False
+    assert engine.remembered.snapshot() == frozenset()
+
+
+def test_describe_tool_call_shows_cwd_for_run_shell() -> None:
+    summary = describe_tool_call("run_shell", {"command": "ls", "cwd": "sub"}, boundary=BOUNDARY)
+
+    assert summary == "命令：ls；cwd：/workspace/sub"
+    assert "cwd：/workspace" in describe_tool_call(
+        "run_shell", {"command": "ls"}, boundary=BOUNDARY
+    )
+    assert describe_tool_call("run_shell", {"command": "ls"}) == "命令：ls"
+    assert describe_tool_call("task", {"command": "ls"}, boundary=BOUNDARY) == "命令：ls"
 
 
 def test_remember_scope_normalizes_paths_through_boundary() -> None:
@@ -155,25 +205,22 @@ def test_remember_scope_office_edit_covers_document_and_merge_output() -> None:
 
 def test_remembered_approvals_stores_keys_and_refuses_dangerous_or_missing_tokens() -> None:
     remembered = RememberedApprovals(BOUNDARY)
-    assert remembered.remember(RiskLevel.WRITE, "hindsight_retain", {}) is True
+    write = {"file_path": "a.txt", "content": "x"}
+    assert remembered.remember(RiskLevel.WRITE, "write_file", write) is True
     assert (
         remembered.remember(RiskLevel.EXEC, "run_shell", {"command": "git status --short"}) is True
-    )
-    assert (
-        remembered.remember(RiskLevel.WRITE, "write_file", {"file_path": "a.txt", "content": "x"})
-        is True
     )
     assert remembered.remember(RiskLevel.EXEC, "run_shell", {"command": "sudo rm -rf /"}) is False
     assert remembered.remember(RiskLevel.EXEC, "run_shell", {"command": " "}) is False
     assert remembered.remember(RiskLevel.READONLY, "read_file", {}) is False
     assert remembered.remember(RiskLevel.WRITE, "delete", {"file_path": "a.txt"}) is False
+    assert remembered.remember(RiskLevel.WRITE, "hindsight_retain", {"content": "x"}) is False
     assert remembered.snapshot() == {
-        "write:hindsight_retain:hindsight_retain",
-        "exec:run_shell:git status --short",
+        "exec:run_shell:/workspace\ngit status --short",
         "write:write_file:/workspace/a.txt",
     }
-    assert remembered.is_remembered(RiskLevel.WRITE, "hindsight_retain", {}) is True
-    assert remembered.is_remembered(RiskLevel.WRITE, "hindsight_recall", {}) is False
+    assert remembered.is_remembered(RiskLevel.WRITE, "write_file", write) is True
+    assert remembered.is_remembered(RiskLevel.WRITE, "hindsight_retain", {"content": "x"}) is False
     assert (
         remembered.is_remembered(
             RiskLevel.WRITE, "write_file", {"file_path": "a.txt", "content": "other"}
@@ -213,16 +260,22 @@ def test_engine_ask_interrupts_write_and_dangerous_exec_and_honors_remembered() 
     assert engine.action_for(RiskLevel.READONLY, "read_file", {}) == ApprovalAction.ALLOW
     assert engine.action_for(RiskLevel.WRITE, "hindsight_retain", {}) == ApprovalAction.ASK
     assert engine.requires_interrupt(RiskLevel.WRITE, "hindsight_retain", {}) is True
-    assert engine.can_remember(RiskLevel.WRITE, "hindsight_retain", {}) is True
+    assert engine.can_remember(RiskLevel.WRITE, "hindsight_retain", {}) is False
     assert engine.can_remember(RiskLevel.EXEC, "run_shell", {"command": "sudo ls"}) is False
     assert (
         engine.action_for(RiskLevel.EXEC, "run_shell", {"command": "sudo ls"}) == ApprovalAction.ASK
     )
     assert engine.remember(RiskLevel.EXEC, "run_shell", {"command": "sudo ls"}) is False
-    assert engine.remember(RiskLevel.WRITE, "hindsight_retain", {}) is True
-    assert engine.action_for(RiskLevel.WRITE, "hindsight_retain", {}) == ApprovalAction.ALLOW
-    assert engine.requires_interrupt(RiskLevel.WRITE, "hindsight_retain", {}) is False
-    assert engine.action_for(RiskLevel.WRITE, "hindsight_recall", {}) == ApprovalAction.ASK
+    assert engine.remember(RiskLevel.WRITE, "hindsight_retain", {}) is False
+    assert engine.action_for(RiskLevel.WRITE, "hindsight_retain", {}) == ApprovalAction.ASK
+    write = {"file_path": "a.txt", "content": "x"}
+    assert engine.remember(RiskLevel.WRITE, "write_file", write) is True
+    assert engine.action_for(RiskLevel.WRITE, "write_file", write) == ApprovalAction.ALLOW
+    assert engine.requires_interrupt(RiskLevel.WRITE, "write_file", write) is False
+    assert (
+        engine.action_for(RiskLevel.WRITE, "write_file", {"file_path": "b.txt", "content": "x"})
+        == ApprovalAction.ASK
+    )
 
 
 def test_engine_ask_remember_exec_by_exact_command() -> None:
@@ -313,7 +366,27 @@ def test_engine_ask_remember_network_by_host_and_tool() -> None:
 def test_engine_without_boundary_cannot_remember_path_scoped_tools() -> None:
     engine = ApprovalPolicyEngine(ApprovalPolicy.ASK)
     assert engine.can_remember(RiskLevel.WRITE, "write_file", {"file_path": "a.txt"}) is False
-    assert engine.can_remember(RiskLevel.WRITE, "hindsight_retain", {}) is True
+    assert engine.can_remember(RiskLevel.EXEC, "run_shell", {"command": "ls"}) is False
+    assert engine.can_remember(RiskLevel.WRITE, "hindsight_retain", {}) is False
+
+
+def test_engine_rebind_uses_new_boundary_and_drops_remembered_approvals() -> None:
+    first = WorkspaceBoundary.from_paths(Path("/first"))
+    second = WorkspaceBoundary.from_paths(Path("/second"))
+    engine = ApprovalPolicyEngine(ApprovalPolicy.ASK, boundary=first)
+    write = {"file_path": "a.txt", "content": "x"}
+    assert engine.remember(RiskLevel.WRITE, "write_file", write) is True
+    assert engine.action_for(RiskLevel.WRITE, "write_file", write) == ApprovalAction.ALLOW
+
+    engine.rebind(second)
+
+    assert engine.boundary is second
+    assert engine.remembered.snapshot() == frozenset()
+    assert engine.action_for(RiskLevel.WRITE, "write_file", write) == ApprovalAction.ASK
+    scope = engine.remember_scope(RiskLevel.WRITE, "write_file", write)
+    assert scope is not None and scope.value == "/second/a.txt"
+    assert engine.remember(RiskLevel.EXEC, "run_shell", {"command": "ls"}) is True
+    assert "exec:run_shell:/second\nls" in engine.remembered.snapshot()
 
 
 def test_engine_readonly_denies_non_readonly_risks() -> None:

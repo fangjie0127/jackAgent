@@ -17,9 +17,64 @@ REDIRECT_OPERATORS = frozenset({"<", ">", ">>", ">&", "<&", "<>", ">|", "<<", "<
 PROCESS_SUBSTITUTION_OPERATORS = frozenset({"<(", ">("})
 # 这些前缀只修饰执行方式，被修饰的命令仍按原样判断。
 COMMAND_WRAPPERS = frozenset(
-    {"command", "builtin", "exec", "nohup", "time", "!", "then", "else", "do"}
+    {
+        "command",
+        "builtin",
+        "exec",
+        "nohup",
+        "time",
+        "!",
+        "then",
+        "else",
+        "do",
+        # shell 保留字，真正的命令写在后面。
+        "if",
+        "elif",
+        "while",
+        "until",
+        "for",
+        "case",
+        "select",
+    }
 )
-ENV_ARG_OPTIONS = frozenset({"-u", "-C", "-S", "--unset", "--chdir", "--split-string"})
+# 包装命令的选项表：不带参数的选项、带一个参数的选项；表外的选项说明前缀剥不干净。
+WRAPPER_OPTIONS: dict[str, tuple[frozenset[str], frozenset[str]]] = {
+    "command": (frozenset({"-p", "-v", "-V"}), frozenset()),
+    "exec": (frozenset({"-c", "-l"}), frozenset({"-a"})),
+    "nohup": (frozenset({"--help", "--version"}), frozenset()),
+    "time": (
+        frozenset(
+            {
+                "-a",
+                "-v",
+                "-q",
+                "-p",
+                "--append",
+                "--verbose",
+                "--quiet",
+                "--portability",
+                "--help",
+                "--version",
+            }
+        ),
+        frozenset({"-f", "-o", "--format", "--output"}),
+    ),
+}
+ENV_FLAG_OPTIONS = frozenset({"-i", "-0", "-v", "--debug", "--help", "--version"})
+ENV_ARG_OPTIONS = frozenset({"-u", "-C", "-S", "-P", "--unset", "--chdir", "--split-string"})
+# 可以写成 --name=value 的 env 选项。
+ENV_VALUE_OPTIONS = frozenset(
+    {
+        "--unset",
+        "--chdir",
+        "--split-string",
+        "--debug",
+        "--ignore-signal",
+        "--block-signal",
+        "--default-signal",
+    }
+)
+_NO_OPTIONS: tuple[frozenset[str], frozenset[str]] = (frozenset(), frozenset())
 # eval 的参数是代码，无法静态判断。
 OPAQUE_COMMANDS = frozenset({"eval"})
 CWD_CHANGING_COMMANDS = frozenset({"cd", "pushd", "popd"})
@@ -122,6 +177,8 @@ def shell_tokens(command: str) -> list[str] | None:
     try:
         lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
         lexer.whitespace_split = True
+        # Why: `#` 只在词首才是注释，交由 shlex 处理会把 `a#b; rm` 的后半截整段吞掉。
+        lexer.commenters = ""
         return list(lexer)
     except ValueError:
         return None
@@ -150,44 +207,91 @@ def program_name(word: str) -> str:
 
 
 def rememberable_command(command: str, tokens: Sequence[str]) -> bool:
-    if not tokens or "\n" in command or _SUBSTITUTION_PATTERN.search(command) is not None:
+    if not tokens or "\n" in command or "$" in command or "`" in command:
         return False
     if any(is_operator(token) or token in GROUPING_WORDS for token in tokens):
         return False
-    words = strip_command_wrappers(tokens)
+    stripped = strip_command_wrappers(tokens)
+    words = stripped.words
     return (
-        bool(words) and not _is_variable_program(tokens[0]) and not _is_variable_program(words[0])
+        stripped.clean
+        and bool(words)
+        and not _is_unpinned_program(tokens[0])
+        and not _is_unpinned_program(words[0])
     )
 
 
-def _is_variable_program(word: str) -> bool:
-    return "$" in word or is_interpreter(word)
+def _is_unpinned_program(word: str) -> bool:
+    # 程序名里带变量或路径分隔符时，实际执行什么取决于运行环境，不能按字面记住。
+    return "$" in word or "/" in word or os.sep in word or is_interpreter(word)
 
 
-def strip_command_wrappers(tokens: Sequence[str]) -> Sequence[str]:
+@dataclass(frozen=True)
+class StrippedCommand:
+    words: Sequence[str]
+    clean: bool
+
+
+def strip_command_wrappers(tokens: Sequence[str]) -> StrippedCommand:
+    """去掉 env、赋值与包装命令前缀；出现表外选项时 clean 为 False。"""
     words = list(tokens)
+    clean = True
     while words:
         name = program_name(words[0])
         if name == "env":
-            words = _strip_env_options(words[1:])
+            words, ok = _strip_env_options(words[1:])
         elif name in COMMAND_WRAPPERS:
-            words = words[1:]
-            while words and words[0].startswith("-"):
-                words = words[1:]
+            flags, args = WRAPPER_OPTIONS.get(name, _NO_OPTIONS)
+            words, ok = _strip_options(words[1:], flags, args)
         elif _ASSIGNMENT_PATTERN.fullmatch(words[0]):
-            words = words[1:]
+            words, ok = words[1:], True
         else:
             break
-    return words
+        clean = clean and ok
+    return StrippedCommand(words, clean)
 
 
-def _strip_env_options(words: list[str]) -> list[str]:
-    while words and (words[0].startswith("-") or _ASSIGNMENT_PATTERN.fullmatch(words[0])):
-        takes_argument = words[0] in ENV_ARG_OPTIONS
-        words = words[1:]
-        if takes_argument:
-            words = words[1:]
-    return words
+def _strip_env_options(words: list[str]) -> tuple[list[str], bool]:
+    clean = True
+    index = 0
+    while index < len(words):
+        word = words[index]
+        if _ASSIGNMENT_PATTERN.fullmatch(word):
+            index += 1
+        elif word.startswith("-") and word != "-":
+            rest, ok = _strip_options(
+                list(words[index:]), ENV_FLAG_OPTIONS, ENV_ARG_OPTIONS, ENV_VALUE_OPTIONS
+            )
+            index = len(words) - len(rest)
+            clean = clean and ok
+        else:
+            break
+    return words[index:], clean
+
+
+def _strip_options(
+    words: list[str],
+    flags: frozenset[str],
+    args: frozenset[str],
+    value_options: frozenset[str] = frozenset(),
+) -> tuple[list[str], bool]:
+    clean = True
+    index = 0
+    while index < len(words):
+        word = words[index]
+        if word == "--":
+            index += 1
+            break
+        if not word.startswith("-") or word == "-":
+            break
+        if word in args:
+            index += 2
+        elif word in flags or (word.startswith("--") and word.partition("=")[0] in value_options):
+            index += 1
+        else:
+            clean = False
+            index += 1
+    return words[index:], clean
 
 
 def outside_write_targets(
@@ -286,7 +390,7 @@ def _line_targets(
     for segment in _split_segments(tokens):
         if not segment:
             continue
-        words = strip_command_wrappers(segment)
+        words = strip_command_wrappers(segment).words
         if words and program_name(words[0]) in OPAQUE_COMMANDS | CWD_CHANGING_COMMANDS:
             return None
         targets.extend(_segment_targets(words, cwd=cwd, boundary=boundary))

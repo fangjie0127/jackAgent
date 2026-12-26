@@ -46,6 +46,20 @@ def _retain_call(call_id: str, content: str = "用户偏好 uv") -> AIMessage:
     )
 
 
+def _write_call(call_id: str, content: str = "用户偏好 uv") -> AIMessage:
+    return AIMessage(
+        content="",
+        tool_calls=[
+            {
+                "name": "write_file",
+                "args": {"file_path": "notes.md", "content": content},
+                "id": call_id,
+                "type": "tool_call",
+            }
+        ],
+    )
+
+
 def _patch_memory(monkeypatch: pytest.MonkeyPatch, fake_client: FakeHindsightClient) -> None:
     def factory(
         config: MemoryConfig,
@@ -401,20 +415,20 @@ def test_cli_approval_remember_suppresses_second_prompt_in_same_turn(
     _patch_memory(monkeypatch, fake_client)
     fake = ScriptedChatModel(
         script=[
-            _retain_call("c1", "a"),
-            _retain_call("c2", "b"),
-            AIMessage(content="都记住了"),
+            _write_call("c1", "a"),
+            _write_call("c2", "b"),
+            AIMessage(content="都写好了"),
         ]
     )
     _patch_model(monkeypatch, fake)
     asked = _patch_approval(monkeypatch, [ApprovalChoice.REMEMBER])
 
-    result = runner.invoke(app, ["记住两个偏好"])
+    result = runner.invoke(app, ["写两次同一个文件"])
 
     assert result.exit_code == 0
-    assert "都记住了" in result.stdout
+    assert "都写好了" in result.stdout
     assert len(asked) == 1
-    assert fake_client.stored == ["a", "b"]
+    assert (workdir / "notes.md").read_text(encoding="utf-8") == "b"
 
 
 def test_cli_repl_runs_turn_with_approved_write(

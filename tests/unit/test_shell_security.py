@@ -65,6 +65,16 @@ OUTSIDE_CASES: tuple[tuple[str, str], ...] = (
     ("cmd >(cat > {out}/f)", "{out}/f"),
     ("mv --target-directory={out} a", "{out}"),
     ("mv -t{out} a", "{out}"),
+    ("echo foo#bar; rm -rf {out}/x", "{out}/x"),
+    ("echo a#b && rm -rf {out}/x", "{out}/x"),
+    ("echo done # > {out}/f", "{out}/f"),
+    ("time -f %e rm -rf {out}/x", "{out}/x"),
+    ("time --format=%e rm -rf {out}/x", "{out}/x"),
+    ("time -o timing.txt rm -rf {out}/x", "{out}/x"),
+    ("command -p rm -rf {out}/x", "{out}/x"),
+    ("command -- rm -rf {out}/x", "{out}/x"),
+    ("env --chdir=/tmp rm -rf {out}/x", "{out}/x"),
+    ("env --debug rm -rf {out}/x", "{out}/x"),
 )
 
 UNJUDGED_COMMANDS: tuple[str, ...] = (
@@ -126,6 +136,7 @@ def test_shell_tokens_splits_operators_and_reports_unparseable_commands() -> Non
     assert shell_tokens("rm -rf 'a b'") == ["rm", "-rf", "a b"]
     assert shell_tokens("cat <<-'EOF'") == ["cat", "<<", "-EOF"]
     assert shell_tokens("echo 'unbalanced") is None
+    assert shell_tokens("echo foo#bar; rm -rf x") == ["echo", "foo#bar", ";", "rm", "-rf", "x"]
     assert is_operator(">>") is True
     assert is_operator(">") is True
     assert is_operator("a>b") is False
@@ -317,9 +328,11 @@ def test_code_running_tools_are_not_rememberable(command: str) -> None:
         "echo 'a;b'",
         "echo 'it'\"s\"",
         "TZ=UTC date",
-        "echo $HOME",
         "LANG=C ls",
         "time -p ls",
+        "time -f %e ls",
+        "command -v rm",
+        "echo a#b",
     ],
 )
 def test_simple_commands_are_rememberable_by_exact_string(command: str) -> None:
@@ -375,6 +388,85 @@ def test_compound_substituted_redirected_or_interpreter_commands_are_not_remembe
     tokens = shell_tokens(command)
 
     assert tokens is None or rememberable_command(command, tokens) is False
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "./run.sh",
+        "../tools/run.sh",
+        "/usr/local/bin/tool --version",
+        "time ./run.sh",
+        "FOO=1 ./run.sh",
+        "./python3 x.py",
+    ],
+)
+def test_path_separated_programs_are_not_rememberable(command: str) -> None:
+    tokens = shell_tokens(command)
+
+    assert tokens is not None
+    assert rememberable_command(command, tokens) is False
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "time -f %e python x.py",
+        "time -x ls",
+        "nohup -k ls",
+        "command -z ls",
+        "env -Z rm -rf build",
+        "env -iv rm -rf build",
+    ],
+)
+def test_wrapper_with_unknown_option_is_not_rememberable(command: str) -> None:
+    tokens = shell_tokens(command)
+
+    assert tokens is not None
+    assert rememberable_command(command, tokens) is False
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["echo $HOME", "rm -rf $HOME/x", "rm -rf $X", 'echo "$HOME"', "echo ${X:-y}", "echo `date`"],
+)
+def test_commands_with_variables_or_substitution_are_not_rememberable(command: str) -> None:
+    tokens = shell_tokens(command)
+
+    assert tokens is None or rememberable_command(command, tokens) is False
+
+
+def test_hash_is_not_treated_as_a_comment(
+    workdir: Path, boundary: WorkspaceBoundary, outside: Path
+) -> None:
+    tokens = shell_tokens(f"echo foo#bar; rm -rf {outside}/x")
+
+    assert tokens == ["echo", "foo#bar", ";", "rm", "-rf", f"{outside}/x"]
+    assert _targets(workdir, boundary, f"echo foo#bar; rm -rf {outside}/x") == (
+        (outside / "x").resolve(),
+    )
+    command = "echo a#b && python x.py"
+    assert rememberable_command(command, shell_tokens(command) or []) is False
+
+
+RESERVED_WORD_TEMPLATES = {
+    "if": "if rm -rf {out}/x; then ls; fi",
+    "elif": "if false; then ls; elif rm -rf {out}/x; then ls; fi",
+    "while": "while rm -rf {out}/x; do ls; done",
+    "until": "until rm -rf {out}/x; do ls; done",
+    "for": "for f in a b; do rm -rf {out}/x; done",
+    "case": "case x in a) rm -rf {out}/x;; esac",
+    "select": "select f in a; do rm -rf {out}/x; done",
+}
+
+
+@pytest.mark.parametrize("keyword", sorted(RESERVED_WORD_TEMPLATES))
+def test_shell_reserved_words_do_not_hide_delete_targets(
+    workdir: Path, boundary: WorkspaceBoundary, outside: Path, keyword: str
+) -> None:
+    command = RESERVED_WORD_TEMPLATES[keyword].format(out=outside)
+
+    assert _targets(workdir, boundary, command) == ((outside / "x").resolve(),)
 
 
 def test_auto_engine_asks_for_outside_targets_and_never_remembers_them(

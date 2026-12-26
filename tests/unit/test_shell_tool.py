@@ -349,6 +349,7 @@ def test_shell_nonzero_exit_returns_structured_failure(workdir: Path) -> None:
 def test_ask_remembered_shell_command_skips_second_approval_only_for_exact_command(
     workdir: Path,
 ) -> None:
+    (workdir / "sub").mkdir()
     runtime, _fake, asked = _runtime(
         workdir,
         [
@@ -358,15 +359,18 @@ def test_ask_remembered_shell_command_skips_second_approval_only_for_exact_comma
             AIMessage(content="第二轮"),
             _call("echo once", call_id="c3"),
             AIMessage(content="第三轮"),
+            _call("echo done", call_id="c4", cwd="sub"),
+            AIMessage(content="第四轮"),
         ],
         approval="ask",
-        choices=[ApprovalChoice.REMEMBER, ApprovalChoice.ALLOW],
+        choices=[ApprovalChoice.REMEMBER, ApprovalChoice.ALLOW, ApprovalChoice.ALLOW],
     )
 
     list(runtime.run_turn("执行第一条命令"))
     assert len(asked) == 1
     assert asked[0].can_remember is True
-    assert asked[0].remember_scope == "记住这条命令（完全一致才免审）"
+    assert asked[0].remember_scope == "记住这条命令（命令与 cwd 完全一致才免审）"
+    assert asked[0].summary == f"命令：echo done；cwd：{workdir.resolve()}"
     assert "[3]" in format_approval_prompt(asked[0])
 
     events = list(runtime.run_turn("执行同一条命令"))
@@ -382,6 +386,12 @@ def test_ask_remembered_shell_command_skips_second_approval_only_for_exact_comma
     end = _tool_ends(events)[0]
     assert end.ok is True
     assert "once" in json.loads(end.text or "")["output"]
+
+    events = list(runtime.run_turn("换目录执行同一条命令"))
+    assert len(asked) == 3
+    assert asked[2].summary == f"命令：echo done；cwd：{(workdir / 'sub').resolve()}"
+    end = _tool_ends(events)[0]
+    assert end.ok is True
 
 
 @pytest.mark.parametrize(
@@ -630,3 +640,99 @@ def test_shell_env_passthrough_restores_named_variables(
     events = list(runtime.run_turn("检查环境变量"))
 
     assert json.loads(_tool_ends(events)[0].text or "")["output"].strip() == "[sk-kept] []"
+
+
+def test_switch_session_to_another_workspace_rebinds_path_gate(
+    tmp_path: Path, workdir: Path
+) -> None:
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "x").write_text("x", encoding="utf-8")
+    old_target = str(workdir.resolve() / "notes.md")
+    runtime, _fake, asked = _runtime(
+        workdir,
+        [
+            _call(f"rm -rf {old_target}", call_id="c1"),
+            AIMessage(content="旧工作区"),
+            _call("rm -rf x", call_id="c2"),
+            AIMessage(content="新工作区"),
+        ],
+        choices=[ApprovalChoice.DENY, ApprovalChoice.ALLOW],
+    )
+    other_session = SessionStore().create(cwd=other, workspace_extra_dirs=[], model="m")
+    runtime.switch_session(other_session)
+
+    events = list(runtime.run_turn("删除旧工作区里的文件"))
+
+    assert len(asked) == 1
+    assert asked[0].outside_targets == (old_target,)
+    assert _tool_ends(events)[0].ok is False
+
+    events = list(runtime.run_turn("删除新工作区里的文件"))
+
+    assert len(asked) == 1
+    assert _tool_ends(events)[0].ok is True
+    assert not (other / "x").exists()
+
+
+def test_switch_session_follows_workspace_extra_dirs_of_new_session(
+    tmp_path: Path, workdir: Path
+) -> None:
+    other = tmp_path / "other"
+    extra = tmp_path / "extra"
+    other.mkdir()
+    extra.mkdir()
+    (extra / "x").write_text("x", encoding="utf-8")
+    runtime, _fake, asked = _runtime(
+        workdir,
+        [_call("rm -rf x", cwd=str(extra), call_id="c1"), AIMessage(content="新会话")],
+        choices=[ApprovalChoice.DENY],
+    )
+    runtime.switch_session(
+        SessionStore().create(cwd=other, workspace_extra_dirs=[str(extra)], model="m")
+    )
+
+    events = list(runtime.run_turn("删除额外目录里的文件"))
+
+    assert asked == []
+    assert _tool_ends(events)[0].ok is True
+    assert not (extra / "x").exists()
+
+
+def test_clear_session_rebinds_boundary_to_new_session(workdir: Path) -> None:
+    runtime, fake, asked = _runtime(
+        workdir,
+        [
+            _call("echo done", call_id="c1"),
+            AIMessage(content="第一轮"),
+            _call("echo done", call_id="c2"),
+            AIMessage(content="第二轮"),
+        ],
+        approval="ask",
+        choices=[ApprovalChoice.REMEMBER, ApprovalChoice.ALLOW],
+    )
+    old_session = runtime.session
+    list(runtime.run_turn("执行第一条命令"))
+    assert len(asked) == 1
+
+    new_session = runtime.clear_session()
+    new_tmp = session_tmp_dir(new_session.meta.id).resolve()
+    new_tmp.mkdir(parents=True, exist_ok=True)
+    (new_tmp / "note.txt").write_text("new", encoding="utf-8")
+
+    assert runtime.boundary.workspace == workdir.resolve()
+    assert runtime.boundary.readonly_roots == (new_tmp,)
+    assert old_session.meta.id != new_session.meta.id
+    fake.script.extend([_read_call(str(new_tmp / "note.txt")), AIMessage(content="已读取")])
+
+    events = list(runtime.run_turn("执行同一条命令"))
+
+    assert len(asked) == 2
+    assert _tool_ends(events)[0].ok is True
+
+    events = list(runtime.run_turn("读取新会话的临时文件"))
+
+    end = _tool_ends(events)[0]
+    assert end.ok is True
+    assert "new" in (end.text or "")
+    assert fake.script_index == 6

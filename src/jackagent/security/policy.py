@@ -103,7 +103,7 @@ REMEMBER_PATH_ARGS: dict[str, str] = {
     "edit_file": "file_path",
     "office_create": "path",
 }
-SHELL_REMEMBER_DESCRIPTION = "记住这条命令（完全一致才免审）"
+SHELL_REMEMBER_DESCRIPTION = "记住这条命令（命令与 cwd 完全一致才免审）"
 
 
 @dataclass(frozen=True)
@@ -122,11 +122,14 @@ def remember_scope(
     if risk is RiskLevel.READONLY or tool in NOT_REMEMBERABLE_TOOLS:
         return None
     if risk is RiskLevel.EXEC:
-        return _exec_scope(tool, args)
+        return _exec_scope(tool, args, boundary)
     if tool == "web_fetch":
         return _host_scope(args)
     targets = _remember_targets(tool, args)
     if targets is None:
+        # Why: 没有目标路径的 WRITE 按工具名记住，等于放行之后所有内容，一律不可记住。
+        if risk is not RiskLevel.NETWORK:
+            return None
         return RememberScope("tool", tool, f"仅此工具 {tool}")
     resolved = _resolve_targets(targets, boundary)
     if resolved is None:
@@ -135,8 +138,10 @@ def remember_scope(
     return RememberScope("path", "|".join(resolved), f"{label} {'、'.join(resolved)}")
 
 
-def _exec_scope(tool: str, args: Mapping[str, Any]) -> RememberScope | None:
-    if tool != "run_shell":
+def _exec_scope(
+    tool: str, args: Mapping[str, Any], boundary: WorkspaceBoundary | None
+) -> RememberScope | None:
+    if tool != "run_shell" or boundary is None:
         return None
     command = args.get("command")
     if not isinstance(command, str):
@@ -144,7 +149,12 @@ def _exec_scope(tool: str, args: Mapping[str, Any]) -> RememberScope | None:
     tokens = shell_tokens(command)
     if tokens is None or not rememberable_command(command, tokens):
         return None
-    return RememberScope("command", command, SHELL_REMEMBER_DESCRIPTION)
+    try:
+        cwd = boundary.resolve_cwd(args.get("cwd"))
+    except WorkspaceBoundaryError:
+        return None
+    # Why: 同一条命令换个目录执行，删掉的可能是另一个文件，cwd 必须进入记住的范围。
+    return RememberScope("command", f"{cwd.as_posix()}\n{command}", SHELL_REMEMBER_DESCRIPTION)
 
 
 def _host_scope(args: Mapping[str, Any]) -> RememberScope | None:
@@ -212,6 +222,11 @@ class RememberedApprovals:
     def clear(self) -> None:
         self._keys.clear()
 
+    def rebind(self, boundary: WorkspaceBoundary | None) -> None:
+        # 记住的范围是按旧 boundary 解析的，换了 boundary 就不再有效。
+        self._boundary = boundary
+        self._keys.clear()
+
     def snapshot(self) -> frozenset[str]:
         return frozenset(self._keys)
 
@@ -234,6 +249,15 @@ class ApprovalPolicyEngine:
     @property
     def remembered(self) -> RememberedApprovals:
         return self._remembered
+
+    @property
+    def boundary(self) -> WorkspaceBoundary | None:
+        return self._boundary
+
+    def rebind(self, boundary: WorkspaceBoundary) -> None:
+        """切换会话后改用新的 WorkspaceBoundary；换范围后已记住的审批不再有效。"""
+        self._boundary = boundary
+        self._remembered.rebind(boundary)
 
     def dangerous_reason(self, risk: RiskLevel, tool: str, args: Mapping[str, Any]) -> str | None:
         if risk != RiskLevel.EXEC:
@@ -365,7 +389,9 @@ def rejection_message(tool: str) -> str:
     )
 
 
-def describe_tool_call(tool: str, args: Mapping[str, Any]) -> str:
+def describe_tool_call(
+    tool: str, args: Mapping[str, Any], *, boundary: WorkspaceBoundary | None = None
+) -> str:
     if tool == "hindsight_retain":
         return _describe_retain(args)
     if tool == "office_create":
@@ -377,7 +403,10 @@ def describe_tool_call(tool: str, args: Mapping[str, Any]) -> str:
     if tool == "web_fetch":
         return f"抓取：{_short(args.get('url'))}"
     if "command" in args:
-        return f"命令：{_short(args.get('command'))}"
+        parts = [f"命令：{_short(args.get('command'))}"]
+        if tool == "run_shell" and boundary is not None:
+            parts.append(f"cwd：{_shell_cwd(args, boundary)}")
+        return "；".join(parts)
     path = args.get("file_path") or args.get("path")
     if isinstance(path, str) and any(
         key in args for key in ("content", "old_string", "new_string", "old", "new")
@@ -394,6 +423,13 @@ def describe_tool_call(tool: str, args: Mapping[str, Any]) -> str:
                 parts.append(f"{label}：{_short(args[key])}")
         return "；".join(parts)
     return json.dumps(dict(args), ensure_ascii=False, sort_keys=True)
+
+
+def _shell_cwd(args: Mapping[str, Any], boundary: WorkspaceBoundary) -> str:
+    try:
+        return boundary.resolve_cwd(args.get("cwd")).as_posix()
+    except WorkspaceBoundaryError:
+        return _short(args.get("cwd"))
 
 
 def _describe_retain(args: Mapping[str, Any]) -> str:

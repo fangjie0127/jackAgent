@@ -47,6 +47,20 @@ def _retain_call(call_id: str, content: str = "用户偏好 uv") -> AIMessage:
     )
 
 
+def _write_call(call_id: str, content: str = "用户偏好 uv", file: str = "notes.md") -> AIMessage:
+    return AIMessage(
+        content="",
+        tool_calls=[
+            {
+                "name": "write_file",
+                "args": {"file_path": file, "content": content},
+                "id": call_id,
+                "type": "tool_call",
+            }
+        ],
+    )
+
+
 def _config(approval: Literal["auto", "ask", "readonly"] = "ask") -> Config:
     return Config(agent=AgentConfig(approval=approval), memory=MEMORY_OFF)
 
@@ -113,7 +127,8 @@ def test_ask_allow_runs_write_tool_and_records_approval(workdir: Path) -> None:
     assert asked[0].tool == "hindsight_retain"
     assert asked[0].risk.value == "write"
     assert "待写入内容：用户偏好 uv" in asked[0].summary
-    assert asked[0].can_remember is True
+    assert asked[0].can_remember is False
+    assert asked[0].remember_scope is None
     assert asked[0].dangerous is False
     assert client.stored == ["用户偏好 uv"]
     assert "hindsight_retain" in fake.bound_tool_names[-1]
@@ -187,17 +202,39 @@ def test_ask_deny_returns_structured_error_and_model_continues(workdir: Path) ->
     assert "用户拒绝了该工具调用" in tool_result.content
 
 
-def test_ask_remember_suppresses_second_interrupt_in_same_turn(workdir: Path) -> None:
+def test_write_tool_without_target_path_cannot_be_remembered(workdir: Path) -> None:
     runtime, session, _fake, client, asked = _runtime(
         workdir,
         [_retain_call("c1", "a"), _retain_call("c2", "b"), AIMessage(content="完成")],
-        [ApprovalChoice.REMEMBER],
+        [ApprovalChoice.REMEMBER, ApprovalChoice.REMEMBER],
     )
 
     events = list(runtime.run_turn("记住两个偏好"))
 
-    assert len(asked) == 1
+    assert len(asked) == 2
     assert client.stored == ["a", "b"]
+    assert [event.type for event in events].count("approval_required") == 2
+    approvals = [record for record in session.records if isinstance(record, ApprovalRecord)]
+    assert [(record.call_id, record.decision) for record in approvals] == [
+        ("c1", "allow"),
+        ("c2", "allow"),
+    ]
+
+
+def test_ask_remember_suppresses_second_interrupt_in_same_turn(workdir: Path) -> None:
+    runtime, session, _fake, _client, asked = _runtime(
+        workdir,
+        [_write_call("c1", "a"), _write_call("c2", "b"), AIMessage(content="完成")],
+        [ApprovalChoice.REMEMBER],
+    )
+
+    events = list(runtime.run_turn("写两次同一个文件"))
+
+    assert len(asked) == 1
+    assert asked[0].tool == "write_file"
+    assert asked[0].can_remember is True
+    assert asked[0].remember_scope == f"仅此文件 {(workdir / 'notes.md').resolve()}"
+    assert (workdir / "notes.md").read_text(encoding="utf-8") == "b"
     assert [event.type for event in events].count("approval_required") == 1
     assert [event.type for event in events].count("tool_call_start") == 2
     assert [event.type for event in events].count("tool_call_end") == 2
@@ -206,24 +243,25 @@ def test_ask_remember_suppresses_second_interrupt_in_same_turn(workdir: Path) ->
 
 
 def test_remembered_approval_persists_across_turns_in_same_session(workdir: Path) -> None:
-    runtime, session, fake, client, asked = _runtime(
+    runtime, session, fake, _client, asked = _runtime(
         workdir,
         [
-            _retain_call("c1", "a"),
+            _write_call("c1", "a"),
             AIMessage(content="第一轮"),
-            _retain_call("c2", "b"),
+            _write_call("c2", "b"),
             AIMessage(content="第二轮"),
         ],
         [ApprovalChoice.REMEMBER],
     )
 
-    list(runtime.run_turn("记住 a"))
+    list(runtime.run_turn("写入 a"))
     assert len(asked) == 1
+    assert (workdir / "notes.md").read_text(encoding="utf-8") == "a"
 
-    events = list(runtime.run_turn("记住 b"))
+    events = list(runtime.run_turn("写入 b"))
 
     assert len(asked) == 1
-    assert client.stored == ["a", "b"]
+    assert (workdir / "notes.md").read_text(encoding="utf-8") == "b"
     assert all(event.type != "approval_required" for event in events)
     approvals = [record for record in session.records if isinstance(record, ApprovalRecord)]
     assert [record.decision for record in approvals] == ["remember"]
@@ -372,24 +410,59 @@ def test_auto_policy_runs_write_tool_without_approval(workdir: Path) -> None:
 
 
 def test_switch_session_clears_remembered_approvals(workdir: Path) -> None:
-    runtime, first_session, _fake, client, asked = _runtime(
+    runtime, first_session, _fake, _client, asked = _runtime(
         workdir,
         [
-            _retain_call("c1", "a"),
+            _write_call("c1", "a"),
             AIMessage(content="第一轮"),
-            _retain_call("c2", "b"),
+            _write_call("c2", "b"),
             AIMessage(content="第二轮"),
         ],
         [ApprovalChoice.REMEMBER, ApprovalChoice.ALLOW],
     )
-    list(runtime.run_turn("记住 a"))
+    list(runtime.run_turn("写入 a"))
     assert len(asked) == 1
+    assert (workdir / "notes.md").read_text(encoding="utf-8") == "a"
 
     second_session = SessionStore().create(cwd=workdir, workspace_extra_dirs=[], model="m")
     runtime.switch_session(second_session)
-    events = list(runtime.run_turn("记住 b"))
+    events = list(runtime.run_turn("写入 b"))
 
     assert len(asked) == 2
-    assert client.stored == ["a", "b"]
+    assert (workdir / "notes.md").read_text(encoding="utf-8") == "b"
     assert [event.type for event in events].count("approval_required") == 1
     assert first_session.meta.id != second_session.meta.id
+
+
+def test_switch_session_to_another_workspace_scopes_remembered_approvals_to_it(
+    workdir: Path, tmp_path: Path
+) -> None:
+    other = tmp_path / "other"
+    other.mkdir()
+    runtime, _session, _fake, _client, asked = _runtime(
+        workdir,
+        [
+            _write_call("c1", "a"),
+            AIMessage(content="第一轮"),
+            _write_call("c2", "b"),
+            AIMessage(content="第二轮"),
+            _write_call("c3", "c"),
+            AIMessage(content="第三轮"),
+        ],
+        [ApprovalChoice.REMEMBER, ApprovalChoice.REMEMBER, ApprovalChoice.ALLOW],
+    )
+    list(runtime.run_turn("写入 a"))
+    assert asked[0].remember_scope == f"仅此文件 {(workdir / 'notes.md').resolve()}"
+
+    runtime.switch_session(SessionStore().create(cwd=other, workspace_extra_dirs=[], model="m"))
+    events = list(runtime.run_turn("写入 b"))
+
+    assert len(asked) == 2
+    assert asked[1].remember_scope == f"仅此文件 {(other / 'notes.md').resolve()}"
+    assert (other / "notes.md").read_text(encoding="utf-8") == "b"
+
+    events = list(runtime.run_turn("写入 c"))
+
+    assert len(asked) == 2
+    assert all(event.type != "approval_required" for event in events)
+    assert (other / "notes.md").read_text(encoding="utf-8") == "c"

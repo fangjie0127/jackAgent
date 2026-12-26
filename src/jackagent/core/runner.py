@@ -343,6 +343,10 @@ class SessionRuntime:
     def approval_policy(self) -> ApprovalPolicy:
         return self._policy_engine.policy
 
+    @property
+    def boundary(self) -> WorkspaceBoundary:
+        return self._boundary
+
     def set_model(self, model_name: str) -> None:
         self._model_name = model_name
         self._agent = self._build_agent()
@@ -368,7 +372,10 @@ class SessionRuntime:
         self._model_name = session.meta.model
         self._events = EventFactory(session.meta.id)
         self._history = history_from_records(session.records)
-        self._policy_engine.remembered.clear()
+        # Why: boundary 取决于会话的工作区、额外目录与临时目录，换会话后必须重算并同步给审批引擎，
+        # 否则路径判定、记住的范围与子 Agent 中间件仍指向旧会话。
+        self._boundary = self._build_boundary()
+        self._policy_engine.rebind(self._boundary)
         if self._memory is not None:
             self._memory.rebind(self.workspace)
         if self.workspace.resolve() != previous_workspace:
@@ -625,7 +632,7 @@ class SessionRuntime:
             can_remember = self._policy_engine.can_remember(risk, name, args)
             scope = self._policy_engine.remember_scope(risk, name, args)
             outside = self._policy_engine.outside_targets(name, args)
-            summary = describe_tool_call(name, args)
+            summary = describe_tool_call(name, args, boundary=self._boundary)
             request = ApprovalRequest(
                 call_id=call_id,
                 tool=name,
