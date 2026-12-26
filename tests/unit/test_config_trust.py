@@ -218,6 +218,19 @@ def test_project_approval_check_runs_only_when_cli_has_no_approval(workdir: Path
         assert config.agent.approval == approval
 
 
+def test_project_config_changes_follow_the_cli_approval_flag(workdir: Path) -> None:
+    project = _project_config(workdir, '[agent]\napproval = "auto"\n[model]\nname = "p"\n')
+    raw = project.read_bytes()
+
+    with pytest.raises(ConfigError, match="请删掉项目配置里的这一行"):
+        project_config_changes(raw=raw)
+
+    changes = project_config_changes(raw=raw, cli_overrides={"agent": {"approval": "auto"}})
+
+    # 命令行的审批策略覆盖了项目配置里的这一行，它不再是这次运行的改动。
+    assert [change.key for change in changes] == ["model.name"]
+
+
 def test_upward_search_never_returns_global_config(home_dir: Path, workdir: Path) -> None:
     global_config = _write(global_config_path(), '[model]\nname = "global-model"\n')
     nested = home_dir / "projects" / "app"

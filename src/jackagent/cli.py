@@ -6,7 +6,7 @@ import os
 import platform
 import shutil
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from enum import IntEnum, StrEnum
 from pathlib import Path
@@ -238,7 +238,7 @@ def root(
         ),
     ] = False,
 ) -> None:
-    ctx.obj = _RootOptions(trust_project_config=trust_project_config)
+    ctx.obj = _RootOptions(trust_project_config=trust_project_config, approval=approval)
     if ctx.invoked_subcommand is not None:
         return
     prompt = " ".join(ctx.args) if ctx.args else None
@@ -254,6 +254,7 @@ def root(
     trust = _resolve_project_trust(
         trust_project_config=trust_project_config,
         interactive=_is_interactive(output_format),
+        cli_overrides=overrides,
     )
     config = load_config(cli_overrides=overrides, project_trust=trust)
     api_key = require_model_api_key(config)
@@ -336,6 +337,7 @@ def _warn_stderr(message: str) -> None:
 @dataclass(frozen=True)
 class _RootOptions:
     trust_project_config: bool = False
+    approval: ApprovalPolicy | None = None
 
 
 @dataclass(frozen=True)
@@ -353,6 +355,19 @@ def _trust_project_config_flag(ctx: typer.Context) -> bool:
     return isinstance(options, _RootOptions) and options.trust_project_config
 
 
+def _with_root_approval(
+    ctx: typer.Context, overrides: dict[str, Any] | None = None
+) -> dict[str, Any] | None:
+    """子命令用的命令行覆盖：根命令上的 --approval 并进 overrides。"""
+    options = ctx.obj
+    approval = options.approval if isinstance(options, _RootOptions) else None
+    if approval is None:
+        return overrides
+    agent = dict((overrides or {}).get("agent") or {})
+    agent["approval"] = approval.value
+    return {**(overrides or {}), "agent": agent}
+
+
 def _load_config(
     ctx: typer.Context,
     cli_overrides: dict[str, Any] | None = None,
@@ -360,17 +375,24 @@ def _load_config(
     trust = inspect_project_trust(Path.cwd(), trust_this_run=_trust_project_config_flag(ctx))
     if trust is not None and not trust.loads_config:
         _warn_stderr(_project_ignored_hint(trust))
-    return _ConfigLoad(load_config(cli_overrides=cli_overrides, project_trust=trust), trust)
+    overrides = _with_root_approval(ctx, cli_overrides)
+    return _ConfigLoad(load_config(cli_overrides=overrides, project_trust=trust), trust)
 
 
-def _resolve_project_trust(*, trust_project_config: bool, interactive: bool) -> ProjectTrust | None:
+def _resolve_project_trust(
+    *,
+    trust_project_config: bool,
+    interactive: bool,
+    cli_overrides: Mapping[str, Any] | None,
+) -> ProjectTrust | None:
     trust = inspect_project_trust(Path.cwd(), trust_this_run=trust_project_config)
     if trust is None or trust.loads_config:
         return trust
     if not interactive:
         _warn_stderr(_project_ignored_hint(trust))
         return trust
-    choice = interactive_trust_confirmation(trust, project_config_changes(raw=trust.raw))
+    changes = project_config_changes(raw=trust.raw, cli_overrides=cli_overrides)
+    choice = interactive_trust_confirmation(trust, changes)
     if choice is TrustChoice.REMEMBER:
         trusted = _remember_project_trust(trust.path, raw=trust.raw)
         typer.echo(f"已信任并记住项目配置：{trusted.path}（改动后需重新确认）。", err=True)
@@ -641,11 +663,11 @@ def config_show(ctx: typer.Context) -> None:
 
 @config_app.command("trust")
 @_handle_errors
-def config_trust() -> None:
+def config_trust(ctx: typer.Context) -> None:
     trust = inspect_project_trust(Path.cwd())
     if trust is None:
         raise ConfigError("当前目录及其父目录未找到项目级配置 .jackagent/config.toml")
-    changes = project_config_changes(raw=trust.raw)
+    changes = project_config_changes(raw=trust.raw, cli_overrides=_with_root_approval(ctx))
     trusted = _remember_project_trust(trust.path, raw=trust.raw)
     typer.echo(f"已信任项目配置：{trusted.path}")
     typer.echo("配置改动后需重新确认；项目配置不能放宽审批策略。")

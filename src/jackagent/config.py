@@ -378,19 +378,26 @@ def require_model_api_key(config: Config) -> str:
 
 
 def project_config_changes(
-    cwd: Path | None = None, *, raw: bytes | None = None
+    cwd: Path | None = None,
+    *,
+    raw: bytes | None = None,
+    cli_overrides: Mapping[str, Any] | None = None,
 ) -> list[ConfigChange]:
     base = Path.cwd() if cwd is None else cwd
     project_path = find_project_config(base)
     if project_path is None:
         return []
     content = _read_bytes(project_path) if raw is None else raw
+    # Why: 命令行给了审批策略时项目配置里的 agent.approval 不起作用，两次加载都带上它，
+    # 放宽检查跳过，改动表里也只列这次运行真正生效的改动。
     without_project = load_config(
         base,
+        cli_overrides,
         project_trust=ProjectTrust(project_path, TrustStatus.NONE),
     ).model_dump(mode="json")
     with_project = load_config(
         base,
+        cli_overrides,
         project_trust=ProjectTrust(project_path, TrustStatus.THIS_RUN, raw=content),
     ).model_dump(mode="json")
     return config_changes(without_project, with_project)

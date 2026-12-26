@@ -26,6 +26,7 @@ from jackagent.core.memory import (
     MemoryRecall,
     resolve_bank,
 )
+from jackagent.core.session import SessionStore
 from jackagent.security.trust import (
     ConfigChange,
     ProjectTrust,
@@ -362,6 +363,147 @@ def test_cli_approval_flag_skips_the_project_approval_rule(
 
     assert result.exit_code == 0, result.output
     assert "项目配置不能放宽审批策略" not in result.stderr
+
+
+# 第 18 条表格：命令行显式给了 --approval 时，每个入口都跳过「项目层只能收紧」的检查。
+LOOSENING_APPROVAL_CONFIG = '[agent]\napproval = "auto"\n'
+LOOSENING_MESSAGE = (
+    '项目配置不能放宽审批策略（agent.approval = "auto" 宽于全局配置或默认值的 "ask"），'
+    "请删掉项目配置里的这一行；确需放宽时使用命令行参数 --approval"
+)
+# 走 _load_config(ctx) 的 7 个子命令：参数、加载配置之后的退出码与输出。
+SUBCOMMANDS: tuple[tuple[tuple[str, ...], int, str], ...] = (
+    (("tools",), 0, "工具列表"),
+    (("sessions", "delete"), 0, "已删除会话："),
+    (("stats",), 0, "暂无 trace 记录。"),
+    (("config", "show"), 0, '"approval": "auto"'),
+    (("doctor",), 0, "[OK] 配置："),
+    (("memory", "status"), 0, "长期记忆：未启用"),
+    (("memory", "search", "关键词"), 1, "长期记忆未启用，无法查询。"),
+)
+
+
+def _run_subcommand(args: Sequence[str], *options: str) -> Any:
+    if args == ("sessions", "delete"):
+        session = SessionStore().create(cwd=Path.cwd(), workspace_extra_dirs=[], model="m")
+        args = (*args, session.meta.id)
+    return runner.invoke(app, [*options, *args])
+
+
+def test_table_interactive_cli_approval_reaches_the_trust_prompt(
+    monkeypatch: pytest.MonkeyPatch, workdir: Path
+) -> None:
+    _project_config(workdir, LOOSENING_APPROVAL_CONFIG + PROJECT_MODEL_CONFIG)
+    _interactive(monkeypatch)
+
+    result, recorded = _run_one_shot(monkeypatch, "--approval", "auto", input="2\n")
+
+    assert result.exit_code == 0, result.output
+    assert "[项目配置] 发现项目级配置，加载前需要确认：" in result.stderr
+    assert "请选择：[1] 不信任（默认，回车）  [2] 信任仅本次  [3] 信任并记住" in result.stderr
+    assert "model.name: deepseek-chat → project-model" in result.stderr
+    # 命令行的审批策略两边一样，项目配置里的 agent.approval 这次不起作用，不列为改动。
+    assert "agent.approval" not in result.stderr
+    assert LOOSENING_MESSAGE not in result.stderr
+    assert recorded == ["project-model"]
+
+
+def test_table_cli_approval_reaches_config_show_with_trust_project_config(workdir: Path) -> None:
+    project = _project_config(workdir, LOOSENING_APPROVAL_CONFIG)
+
+    result = runner.invoke(app, ["--approval", "auto", "--trust-project-config", "config", "show"])
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["agent"]["approval"] == "auto"
+    assert f"项目配置：{project}（仅本次）" in result.stderr
+    assert LOOSENING_MESSAGE not in result.stderr
+
+
+def test_table_cli_approval_reaches_trusted_config_show(workdir: Path) -> None:
+    project = _project_config(workdir, LOOSENING_APPROVAL_CONFIG)
+    remember_project_trust(project)
+
+    result = runner.invoke(app, ["--approval", "auto", "config", "show"])
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["agent"]["approval"] == "auto"
+    assert f"项目配置：{project}（已信任）" in result.stderr
+
+
+def test_table_project_approval_rule_unchanged_without_cli_approval(
+    monkeypatch: pytest.MonkeyPatch, workdir: Path
+) -> None:
+    project = _project_config(workdir, LOOSENING_APPROVAL_CONFIG)
+    message = f"配置错误：{project}: {LOOSENING_MESSAGE}"
+
+    flagged = runner.invoke(app, ["--trust-project-config", "config", "show"])
+    assert flagged.exit_code == 2
+    assert message in flagged.stderr
+
+    _interactive(monkeypatch)
+    prompt, _recorded = _run_one_shot(monkeypatch, input="3\n")
+    assert prompt.exit_code == 2
+    assert message in prompt.stderr
+    assert "[项目配置]" not in prompt.stderr
+
+    remember_project_trust(project)
+    trusted = runner.invoke(app, ["tools"])
+    assert trusted.exit_code == 2
+    assert message in trusted.stderr
+
+
+@pytest.mark.parametrize(("args", "exit_code", "marker"), SUBCOMMANDS)
+def test_cli_approval_reaches_every_subcommand_with_trust_project_config(
+    monkeypatch: pytest.MonkeyPatch,
+    workdir: Path,
+    args: tuple[str, ...],
+    exit_code: int,
+    marker: str,
+) -> None:
+    _patch_probes(monkeypatch)
+    _patch_browser(monkeypatch)
+    _project_config(workdir, LOOSENING_APPROVAL_CONFIG + MEMORY_OFF_CONFIG)
+
+    result = _run_subcommand(args, "--approval", "auto", "--trust-project-config")
+
+    assert result.exit_code == exit_code, result.output
+    assert marker in result.output
+    assert LOOSENING_MESSAGE not in result.output
+
+
+@pytest.mark.parametrize(("args", "exit_code", "marker"), SUBCOMMANDS)
+def test_cli_approval_reaches_every_subcommand_of_a_trusted_project(
+    monkeypatch: pytest.MonkeyPatch,
+    workdir: Path,
+    args: tuple[str, ...],
+    exit_code: int,
+    marker: str,
+) -> None:
+    _patch_probes(monkeypatch)
+    _patch_browser(monkeypatch)
+    remember_project_trust(_project_config(workdir, LOOSENING_APPROVAL_CONFIG + MEMORY_OFF_CONFIG))
+
+    result = _run_subcommand(args, "--approval", "auto")
+
+    assert result.exit_code == exit_code, result.output
+    assert marker in result.output
+    assert LOOSENING_MESSAGE not in result.output
+
+
+def test_config_trust_honors_the_cli_approval_flag(workdir: Path) -> None:
+    project = _project_config(workdir, LOOSENING_APPROVAL_CONFIG + PROJECT_MODEL_CONFIG)
+
+    result = runner.invoke(app, ["--approval", "auto", "config", "trust"])
+
+    assert result.exit_code == 0, result.output
+    assert f"已信任项目配置：{project}" in result.stdout
+    assert "model.name: deepseek-chat → project-model" in result.stdout
+    assert "agent.approval" not in result.stdout
+    assert TrustStore().get(project) is not None
+    # 记住信任不等于放宽：之后不带 --approval 照旧拒绝。
+    later = runner.invoke(app, ["config", "show"])
+    assert later.exit_code == 2
+    assert LOOSENING_MESSAGE in later.stderr
 
 
 def test_trust_project_config_flag_rejects_shell_env_passthrough_with_explanation(
