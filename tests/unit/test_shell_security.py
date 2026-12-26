@@ -1209,6 +1209,123 @@ def test_opaque_command_own_line_writes_follow_the_outer_directory(
     assert shell_threat("source x.sh < /etc/hosts", cwd=workdir, boundary=boundary) == ShellThreat()
 
 
+# 第 23 条表格：`$(…)` 与反引号替换跨行还没闭合时，后面各行里的删除与写入按目录判断不了处理；
+# 每一行期望结果一个用例。
+
+
+def test_table_substitution_across_lines_cd_home_then_rm_needs_approval(
+    workdir: Path, boundary: WorkspaceBoundary
+) -> None:
+    assert _undetermined(workdir, boundary, "echo $(cd ~\nrm -rf .ssh)") == (
+        "rm -rf .ssh（跨行的命令替换，当前目录无法判断）",
+    )
+
+
+def test_table_substitution_closed_on_own_line_then_rm_in_workspace_is_allowed(
+    workdir: Path, boundary: WorkspaceBoundary
+) -> None:
+    command = "files=$(grep -l x *\n)\nrm -rf build"
+
+    assert shell_threat(command, cwd=workdir, boundary=boundary) == ShellThreat()
+
+
+def test_backtick_substitution_across_lines_needs_approval(
+    workdir: Path, boundary: WorkspaceBoundary
+) -> None:
+    reason = "rm -rf .ssh（跨行的命令替换，当前目录无法判断）"
+    # 闭合的反引号单独占一行时，之前这一行被当作外层命令、按工作区放行。
+    assert _undetermined(workdir, boundary, "echo `cd ~\nrm -rf .ssh\n`") == (reason,)
+    assert _undetermined(workdir, boundary, "echo `cd ~\nrm -rf .ssh`") == (reason,)
+    assert _undetermined(workdir, boundary, "echo $(cd ~\nrm -rf .ssh\n)") == (reason,)
+
+
+def test_writes_inside_a_continued_substitution_need_approval(
+    workdir: Path, boundary: WorkspaceBoundary
+) -> None:
+    outside = (Path("/etc/hosts").resolve(),)
+    # 绝对路径按路径本身判断。
+    assert _targets(workdir, boundary, "echo $(cd ~\necho x > /etc/hosts)") == outside
+    assert _targets(workdir, boundary, "echo `cd ~\necho x > /etc/hosts`") == outside
+    assert _targets(workdir, boundary, "echo $(ls\nrm -rf /etc/hosts)") == outside
+    assert _targets(workdir, boundary, "echo $(ls\ntee /etc/hosts)") == outside
+    # 相对路径在工作区之内也按判断不了处理：替换里的命令可能已经在别的目录里执行。
+    assert _undetermined(workdir, boundary, "echo $(ls\nrm -rf build)") == (
+        "rm -rf build（跨行的命令替换，当前目录无法判断）",
+    )
+    # 引入行的注释先截掉，不影响下一行的判断。
+    assert _undetermined(workdir, boundary, "echo $(ls # list\nrm -rf build)") == (
+        "rm -rf build（跨行的命令替换，当前目录无法判断）",
+    )
+
+
+def test_commands_after_a_continued_substitution_closes_are_judged_normally(
+    workdir: Path, boundary: WorkspaceBoundary
+) -> None:
+    allowed = "echo $(cd ~\ntrue) && rm -rf build\necho `cd ~\ntrue` ; rm -rf build"
+    assert shell_threat(allowed, cwd=workdir, boundary=boundary) == ShellThreat()
+    # 闭合之后同一行里外面的命令照常判断。
+    after = "echo $(cd ~\ntrue) && rm -rf /etc/hosts"
+    assert _targets(workdir, boundary, after) == (Path("/etc/hosts").resolve(),)
+    ticked = "echo `cd ~\ntrue` && rm -rf /etc/hosts"
+    assert _targets(workdir, boundary, ticked) == (Path("/etc/hosts").resolve(),)
+    # 只报替换里的那一条。
+    both = "echo `cd ~\nrm -rf .ssh` && rm -rf build"
+    assert _undetermined(workdir, boundary, both) == (
+        "rm -rf .ssh（跨行的命令替换，当前目录无法判断）",
+    )
+
+
+def test_continued_substitution_without_a_close_keeps_asking(
+    workdir: Path, boundary: WorkspaceBoundary
+) -> None:
+    reason = "rm -rf build（跨行的命令替换，当前目录无法判断）"
+
+    assert _undetermined(workdir, boundary, "echo $(cd ~\nrm -rf build") == (reason,)
+    assert _undetermined(workdir, boundary, "echo `cd ~\nrm -rf build") == (reason,)
+    assert _undetermined(workdir, boundary, "echo `cd ~\nls\nrm -rf build") == (reason,)
+
+
+def test_harmless_continued_substitutions_are_allowed(
+    workdir: Path, boundary: WorkspaceBoundary
+) -> None:
+    for command in (
+        'echo $(ls\necho "a > b")',
+        'echo `ls\necho "a > b"`',
+        "echo $(ls\ntee /dev/null)",
+        "echo `tee /dev/null`",
+        "echo $(ls\n) && rm -rf build\necho done",
+        'echo "$(ls\n)"; rm -rf build',
+        "echo $(ls # list\necho done)",
+    ):
+        threat = shell_threat(command, cwd=workdir, boundary=boundary)
+        assert threat == ShellThreat(), command
+
+
+def test_quoted_substitutions_across_lines_name_the_home_target(
+    workdir: Path, boundary: WorkspaceBoundary, home_dir: Path
+) -> None:
+    # 双引号里的换行不分段，整段按同一行的替换判断，能给出确切的目标。
+    target = ((home_dir / ".ssh").resolve(),)
+    assert _targets(workdir, boundary, 'echo "$(cd ~\nrm -rf .ssh)"') == target
+    assert _targets(workdir, boundary, 'echo "`cd ~\nrm -rf .ssh`"') == target
+
+
+def test_logical_lines_mark_lines_inside_a_backtick_substitution() -> None:
+    command = "echo `cd ~\nrm -rf .ssh`\nrm x\n"
+
+    assert [(line.text, line.in_backticks) for line in logical_lines(command)] == [
+        ("echo `cd ~", False),
+        ("rm -rf .ssh`", True),
+        ("rm x", False),
+        ("", False),
+    ]
+    # 反斜杠转义的反引号不开始替换，单引号里的也不。
+    plain = "echo \\` x\nrm x"
+    assert [line.in_backticks for line in logical_lines(plain)] == [False, False]
+    quoted = "echo '`'\nrm x"
+    assert [line.in_backticks for line in logical_lines(quoted)] == [False, False]
+
+
 @pytest.mark.parametrize("program", sorted(INTERPRETER_PROGRAMS))
 def test_interpreter_programs_are_not_rememberable(program: str) -> None:
     command = f"{program} --version"

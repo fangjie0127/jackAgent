@@ -195,6 +195,8 @@ class LogicalLine:
     text: str
     # 词首 `#` 注释的开始位置；-1 表示没有注释。
     comment_at: int = -1
+    # 这一段开头时还在上一段没闭合的反引号替换里。
+    in_backticks: bool = False
 
     def without_comment(self) -> str:
         return self.text if self.comment_at < 0 else self.text[: self.comment_at]
@@ -382,6 +384,7 @@ _MAX_SUBSTITUTION_DEPTH = 3
 _MAX_SUMMARY = 120
 _FUNCTION_BODY_REASON = "函数体要到调用时才执行，目录无法事先判断"
 _UNDETERMINED_REASON = "当前目录无法判断"
+_CONTINUED_REASON = "跨行的命令替换，当前目录无法判断"
 
 
 def shell_threat(command: str, *, cwd: Path, boundary: WorkspaceBoundary) -> ShellThreat:
@@ -393,6 +396,7 @@ def shell_threat(command: str, *, cwd: Path, boundary: WorkspaceBoundary) -> She
     eval 的参数文本、sh / bash / zsh / dash / ksh 带 -c 的代码串当作一段命令，
     从外层跟踪到的当前目录起再判断一遍。
     词首的 `#` 注释到行尾为止，判断之前截掉；heredoc 正文里的 `#` 不是注释。
+    `$(` 或反引号替换跨行还没闭合时，后面各行里的删除与写入按目录判断不了处理。
     """
     return _analyse(command, (cwd,), boundary, 0).threat()
 
@@ -407,7 +411,15 @@ def _analyse(command: str, start: _Dirs, boundary: WorkspaceBoundary, depth: int
             if _ends_heredoc(line.text, pending[0]):
                 pending.pop(0)
             continue
+        tracker.continue_substitution()
         text = line.without_comment()
+        if line.in_backticks:
+            # 这一行开头还在上一行没闭合的反引号里：到闭合的反引号为止是替换的正文，之后照常判断。
+            end = _closing_backtick(text)
+            inside, text = (text, "") if end < 0 else (text[:end], text[end + 1 :])
+            tracker.flag_continued(inside)
+            if not text:
+                continue
         tokens = shell_tokens(text)
         if tokens is None or any(
             is_operator(token) and not is_supported_operator(token) for token in tokens
@@ -476,6 +488,8 @@ class _Tracker:
         self._last_changes_dir = False
         self._judge_undetermined = False
         self._expect_function = False
+        # 这一段开头时还没闭合的命令替换所在的层；None 表示不在跨行的替换里。
+        self._continued: _Frame | None = None
         self._functions: set[str] = set()
         self._reason = ""
         self._pre: tuple[_Dirs, _Dirs, str | None] = (start, (), None)
@@ -531,6 +545,20 @@ class _Tracker:
         self._pipeline = None
         self._reason = "上一条命令无法解析"
 
+    def continue_substitution(self) -> None:
+        """这一段开头还在上一段没闭合的 `$(…)` 里：最外层的那一层闭合之前都算跨行的替换。"""
+        self._continued = next((frame for frame in self._frames if frame.substitution), None)
+
+    def flag_continued(self, text: str) -> None:
+        """跨行的反引号里的文字：带删除或写入时按目录判断不了处理。"""
+        tokens = shell_tokens(text)
+        if tokens is None or any(
+            is_operator(token) and not is_supported_operator(token) for token in tokens
+        ):
+            self._flag_text(text, "跨行的命令替换")
+            return
+        self._judge_ops(tokens, _UNDETERMINED, _CONTINUED_REASON)
+
     def line_dirs(self) -> _Dirs:
         return _union(self._list_start, self._ok, self._failed, *self._line_entries)
 
@@ -559,6 +587,9 @@ class _Tracker:
     def _judge(self, words: list[str], entry: _Dirs, judge_entry: _Dirs) -> _Effect:
         unchanged = _Effect(entry, entry)
         if self._in_substitution():
+            if self._continued is not None:
+                # 跨行的命令替换：替换里的命令可能已经在别的目录里执行。
+                self._judge_ops(words, _UNDETERMINED, _CONTINUED_REASON)
             return unchanged
         if words[0] == "function" and len(words) == 2 and not is_operator(words[1]):
             self._functions.add(words[1])
@@ -668,6 +699,8 @@ class _Tracker:
         self._close_pipeline()
         inner = _union(self._ok, self._failed)
         frame = self._frames.pop()
+        if frame is self._continued:
+            self._continued = None
         self._list_start, self._ok, self._failed = frame.list_start, frame.ok, frame.failed
         self._connector, self._pipeline = frame.connector, frame.pipeline
         self._reason = frame.reason
@@ -787,7 +820,8 @@ class _CommentTracker:
     def __init__(self) -> None:
         # 没有闭合的引号；引号里的换行不是命令分隔符。
         self.quote = ""
-        self._backtick = False
+        # 引号之外没闭合的反引号；反引号里的换行照常分段，正文按跨行的命令替换处理。
+        self.backtick_open = False
         self._braces = 0
         # 每层括号是不是独立的操作符。
         self._parens: list[bool] = []
@@ -806,13 +840,13 @@ class _CommentTracker:
 
     def feed(self, char: str, before: str) -> bool:
         """记下一个引号之外、没有转义的字符，返回它是否开始了一段注释。"""
-        comment = char == "#" and not (self._started or self._braces or self._backtick)
+        comment = char == "#" and not (self._started or self._braces or self.backtick_open)
         self._started = char not in _BLANKS and char not in _WORD_ENDING_OPERATORS
         if char in "'\"":
             self.quote = char
         elif char == "`":
-            self._backtick = not self._backtick
-        elif not self._backtick:
+            self.backtick_open = not self.backtick_open
+        elif not self.backtick_open:
             self._braces += char == "{" and before == "$"
             self._braces -= char == "}" and self._braces > 0
             if char == "(":
@@ -829,6 +863,7 @@ def logical_lines(command: str) -> list[LogicalLine]:
 
     引号内与反斜杠后的换行保持原样；注释里的反斜杠不续行，换行之后的下一行照常判断。
     heredoc 的正文按原文逐行数到结束符那一行为止，不跟踪引号；找不到结束符时后面全部是正文。
+    每一段标出它开头时是否还在上一段没闭合的反引号替换里。
     """
     lines: list[LogicalLine] = []
     pending: list[Heredoc] = []
@@ -836,11 +871,14 @@ def logical_lines(command: str) -> list[LogicalLine]:
     comment_at = -1
     tracker = _CommentTracker()
     index = 0
+    in_backticks = False
 
     def close_line() -> None:
-        line = LogicalLine("".join(current), comment_at)
+        nonlocal in_backticks
+        line = LogicalLine("".join(current), comment_at, in_backticks)
         lines.append(line)
         pending.extend(_heredocs_after(line))
+        in_backticks = tracker.backtick_open
 
     while index < len(command):
         if pending:
@@ -1091,6 +1129,14 @@ def _close_substitution(text: str, start: int) -> int:
             if depth == 0:
                 return index
     return len(text)
+
+
+def _closing_backtick(text: str) -> int:
+    """跨行的反引号替换在这一段里闭合的位置；反斜杠转义的不算，没有闭合时返回 -1。"""
+    index = text.find("`")
+    while index > 0 and text[index - 1] == "\\":
+        index = text.find("`", index + 1)
+    return index
 
 
 def _union(*groups: _Dirs) -> _Dirs:
