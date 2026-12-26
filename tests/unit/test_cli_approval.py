@@ -190,7 +190,7 @@ def test_tools_command_marks_memory_disabled_when_hindsight_unreachable(
 def test_cli_ask_non_tty_with_write_call_fails_with_alternatives(
     monkeypatch: pytest.MonkeyPatch, home_dir: Path, workdir: Path
 ) -> None:
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
     _disable_memory_auto(workdir)
     fake_client = FakeHindsightClient()
     _patch_memory(monkeypatch, fake_client)
@@ -221,7 +221,7 @@ def test_cli_ask_non_tty_with_write_call_fails_with_alternatives(
 def test_cli_json_ask_non_tty_emits_approval_unavailable_error(
     monkeypatch: pytest.MonkeyPatch, home_dir: Path, workdir: Path
 ) -> None:
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
     _disable_memory_auto(workdir)
     fake_client = FakeHindsightClient()
     _patch_memory(monkeypatch, fake_client)
@@ -242,7 +242,7 @@ def test_cli_json_ask_non_tty_emits_approval_unavailable_error(
 def test_cli_approval_auto_runs_write_tool_without_prompt(
     monkeypatch: pytest.MonkeyPatch, home_dir: Path, workdir: Path
 ) -> None:
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
     _disable_memory_auto(workdir)
     fake_client = FakeHindsightClient()
     _patch_memory(monkeypatch, fake_client)
@@ -269,7 +269,7 @@ def test_cli_approval_auto_runs_write_tool_without_prompt(
 def test_cli_approval_readonly_hides_write_tool(
     monkeypatch: pytest.MonkeyPatch, workdir: Path
 ) -> None:
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
     _disable_memory_auto(workdir)
     fake_client = FakeHindsightClient()
     _patch_memory(monkeypatch, fake_client)
@@ -286,7 +286,7 @@ def test_cli_approval_readonly_hides_write_tool(
 def test_cli_approval_allow_via_callback(
     monkeypatch: pytest.MonkeyPatch, home_dir: Path, workdir: Path
 ) -> None:
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
     _disable_memory_auto(workdir)
     fake_client = FakeHindsightClient()
     _patch_memory(monkeypatch, fake_client)
@@ -317,7 +317,7 @@ def test_cli_approval_allow_via_callback(
 def test_cli_approval_deny_returns_structured_error_and_continues(
     monkeypatch: pytest.MonkeyPatch, home_dir: Path, workdir: Path
 ) -> None:
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
     _disable_memory_auto(workdir)
     fake_client = FakeHindsightClient()
     _patch_memory(monkeypatch, fake_client)
@@ -342,7 +342,7 @@ def test_cli_approval_deny_returns_structured_error_and_continues(
 def test_cli_approval_remember_suppresses_second_prompt_in_same_turn(
     monkeypatch: pytest.MonkeyPatch, workdir: Path
 ) -> None:
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
     _disable_memory_auto(workdir)
     fake_client = FakeHindsightClient()
     _patch_memory(monkeypatch, fake_client)
@@ -367,7 +367,7 @@ def test_cli_approval_remember_suppresses_second_prompt_in_same_turn(
 def test_cli_repl_runs_turn_with_approved_write(
     monkeypatch: pytest.MonkeyPatch, workdir: Path
 ) -> None:
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
     _disable_memory_auto(workdir)
     fake_client = FakeHindsightClient()
     _patch_memory(monkeypatch, fake_client)
@@ -384,7 +384,7 @@ def test_cli_repl_runs_turn_with_approved_write(
 
 
 def test_cli_invalid_approval_value_exits_2(monkeypatch: pytest.MonkeyPatch, workdir: Path) -> None:
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
     result = runner.invoke(app, ["你好", "--approval", "bogus"])
     assert result.exit_code == 2
     assert result.stdout == ""

@@ -54,7 +54,7 @@ def _stdio_server_toml(name: str = "echo") -> str:
 
 @pytest.fixture
 def doctor_env(monkeypatch: pytest.MonkeyPatch, workdir: Path) -> Path:
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
     monkeypatch.setattr(
         cli_module,
         "build_chat_model",

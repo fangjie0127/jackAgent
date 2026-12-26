@@ -241,10 +241,10 @@ def test_run_turn_model_error_yields_error_event_and_keeps_user_message(
             events.append(event)
 
     assert exc_info.value.code == "auth"
-    assert "DEEPSEEK_API_KEY" in exc_info.value.message
+    assert "JACKAGENT_API_KEY" in exc_info.value.message
     assert events[-1].type == "error"
     assert events[-1].code == "auth"
-    assert "DEEPSEEK_API_KEY" in (events[-1].message or "")
+    assert "JACKAGENT_API_KEY" in (events[-1].message or "")
     records = session.records
     assert len(records) == 1
     user_record = records[0]

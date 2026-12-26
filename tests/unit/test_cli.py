@@ -264,7 +264,7 @@ def test_config_show_precedence_and_list_replacement(home_dir: Path, workdir: Pa
     assert data["model"]["name"] == "project-model"
     assert data["model"]["temperature"] == 0.5
     assert data["tools"]["enabled"] == ["todo"]
-    assert data["model"]["api_key_env"] == "DEEPSEEK_API_KEY"
+    assert data["model"]["api_key_env"] == "JACKAGENT_API_KEY"
 
 
 def test_config_show_redacts_sensitive_values(workdir: Path) -> None:
@@ -280,7 +280,7 @@ def test_config_show_redacts_sensitive_values(workdir: Path) -> None:
     data = json.loads(result.stdout)
     assert data["model"]["base_url"] == "https://***@proxy.example.com/v1"
     assert data["model"]["name"] == "***"
-    assert data["model"]["api_key_env"] == "DEEPSEEK_API_KEY"
+    assert data["model"]["api_key_env"] == "JACKAGENT_API_KEY"
 
 
 def test_config_show_unknown_key_exits_2(workdir: Path) -> None:
@@ -310,13 +310,13 @@ def test_config_show_invalid_toml_exits_2(workdir: Path) -> None:
 def test_root_without_api_key_exits_2(workdir: Path) -> None:
     result = runner.invoke(app, [])
     assert result.exit_code == 2
-    assert "export DEEPSEEK_API_KEY=" in result.stderr
+    assert "export JACKAGENT_API_KEY=" in result.stderr
     assert "REPL" not in result.stdout
     assert "已就绪" not in result.stdout
 
 
 def test_root_repl_help_then_exit(monkeypatch: pytest.MonkeyPatch, workdir: Path) -> None:
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
     _patch_model(monkeypatch, ScriptedChatModel(script=[]))
     result = runner.invoke(app, [], input="/help\n/exit\n")
     assert result.exit_code == 0
@@ -328,7 +328,7 @@ def test_root_repl_help_then_exit(monkeypatch: pytest.MonkeyPatch, workdir: Path
 def test_root_repl_json_mode_keeps_stdout_clean(
     monkeypatch: pytest.MonkeyPatch, workdir: Path
 ) -> None:
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
     _patch_model(monkeypatch, ScriptedChatModel(script=[]))
     result = runner.invoke(app, ["--output-format", "json"], input="/help\n/exit\n")
     assert result.exit_code == 0
@@ -338,7 +338,7 @@ def test_root_repl_json_mode_keeps_stdout_clean(
 
 
 def test_cli_one_shot_streams_answer(monkeypatch: pytest.MonkeyPatch, workdir: Path) -> None:
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
     fake = ScriptedChatModel(script=[AIMessage(content="你好，我是 jackAgent")])
     _patch_model(monkeypatch, fake)
     result = runner.invoke(app, ["打个招呼"])
@@ -357,7 +357,7 @@ def test_cli_one_shot_streams_answer(monkeypatch: pytest.MonkeyPatch, workdir: P
 def test_cli_one_shot_calls_read_only_file_tools(
     monkeypatch: pytest.MonkeyPatch, workdir: Path
 ) -> None:
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
     (workdir / "README.md").write_text("hello world\n", encoding="utf-8")
     fake = ScriptedChatModel(script=[_read_file_call(), AIMessage(content="总结：hello world")])
     _patch_model(monkeypatch, fake)
@@ -400,7 +400,7 @@ def test_cli_one_shot_calls_read_only_file_tools(
 def test_cli_json_output_is_pure_jsonl_on_stdout(
     monkeypatch: pytest.MonkeyPatch, workdir: Path
 ) -> None:
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
     (workdir / "README.md").write_text("hello world\n", encoding="utf-8")
     fake = ScriptedChatModel(script=[_read_file_call(), AIMessage(content="总结：hello world")])
     _patch_model(monkeypatch, fake)
@@ -436,13 +436,13 @@ def test_cli_json_output_is_pure_jsonl_on_stdout(
 def test_cli_text_model_error_prints_once_and_exits_1(
     monkeypatch: pytest.MonkeyPatch, workdir: Path
 ) -> None:
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
     _patch_model(monkeypatch, ScriptedChatModel(script=[], fail_with="auth"))
     result = runner.invoke(app, ["你好"])
     assert result.exit_code == 1
     assert result.stdout == ""
     assert result.stderr.count("模型鉴权失败") == 1
-    assert "DEEPSEEK_API_KEY" in result.stderr
+    assert "JACKAGENT_API_KEY" in result.stderr
     files = _session_files(Path.home())
     assert len(files) == 1
     assert [record["type"] for record in _session_lines(files[0])] == [
@@ -454,7 +454,7 @@ def test_cli_text_model_error_prints_once_and_exits_1(
 def test_cli_json_model_error_event_on_stdout_and_message_on_stderr(
     monkeypatch: pytest.MonkeyPatch, workdir: Path
 ) -> None:
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
     _patch_model(monkeypatch, ScriptedChatModel(script=[], fail_with="auth"))
     result = runner.invoke(app, ["你好", "--output-format", "json"])
     assert result.exit_code == 1
@@ -462,7 +462,7 @@ def test_cli_json_model_error_event_on_stdout_and_message_on_stderr(
     assert len(events) == 1
     assert events[0]["type"] == "error"
     assert events[0]["code"] == "auth"
-    assert "DEEPSEEK_API_KEY" in events[0]["message"]
+    assert "JACKAGENT_API_KEY" in events[0]["message"]
     assert "模型鉴权失败" in result.stderr
     assert result.stderr.count("模型鉴权失败") == 1
 
@@ -470,7 +470,7 @@ def test_cli_json_model_error_event_on_stdout_and_message_on_stderr(
 def test_cli_resume_appends_same_session_and_restores_history(
     monkeypatch: pytest.MonkeyPatch, workdir: Path
 ) -> None:
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
     fake = ScriptedChatModel(
         script=[AIMessage(content="第一轮回答"), AIMessage(content="第二轮回答")]
     )
@@ -510,7 +510,7 @@ def test_cli_resume_appends_same_session_and_restores_history(
 def test_cli_resume_uses_session_workspace_and_notices_cwd_difference(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, workdir: Path
 ) -> None:
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
     (workdir / "README.md").write_text("work1 content\n", encoding="utf-8")
     fake = ScriptedChatModel(script=[_read_file_call(), AIMessage(content="第一轮完成")])
     _patch_model(monkeypatch, fake)
@@ -544,7 +544,7 @@ def test_cli_resume_uses_session_workspace_and_notices_cwd_difference(
 def test_cli_resume_missing_or_invalid_session_exits_2(
     monkeypatch: pytest.MonkeyPatch, workdir: Path
 ) -> None:
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
     _patch_model(monkeypatch, ScriptedChatModel(script=[]))
 
     missing = runner.invoke(app, ["--resume", "20260101-000000-abcdef", "问题"])
@@ -561,7 +561,7 @@ def test_cli_resume_missing_or_invalid_session_exits_2(
 def test_cli_resume_and_continue_are_mutually_exclusive(
     monkeypatch: pytest.MonkeyPatch, workdir: Path
 ) -> None:
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
     _patch_model(monkeypatch, ScriptedChatModel(script=[]))
     result = runner.invoke(
         app,
@@ -576,7 +576,7 @@ def test_cli_resume_and_continue_are_mutually_exclusive(
 def test_cli_continue_matches_only_current_workspace(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, workdir: Path
 ) -> None:
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
     fake = ScriptedChatModel(
         script=[
             AIMessage(content="回答1"),
@@ -631,7 +631,7 @@ def test_cli_continue_matches_only_current_workspace(
 
 
 def test_cli_model_override_is_temporary(monkeypatch: pytest.MonkeyPatch, workdir: Path) -> None:
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
     recorded: list[str] = []
     fake = ScriptedChatModel(script=[AIMessage(content="回答1"), AIMessage(content="回答2")])
     _patch_model(monkeypatch, fake, recorded)
@@ -655,7 +655,7 @@ def test_cli_model_override_is_temporary(monkeypatch: pytest.MonkeyPatch, workdi
 
 
 def test_cli_provider_override_is_temporary(monkeypatch: pytest.MonkeyPatch, workdir: Path) -> None:
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "dummy")
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
     captured: list[tuple[str, str, str]] = []
     fake = ScriptedChatModel(script=[AIMessage(content="回答")])
 
@@ -696,7 +696,7 @@ def test_doctor_provider_without_api_key_passes(
 def test_cli_resume_uses_session_model_unless_overridden(
     monkeypatch: pytest.MonkeyPatch, workdir: Path
 ) -> None:
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
     recorded: list[str] = []
     fake = ScriptedChatModel(
         script=[AIMessage(content="回答1"), AIMessage(content="回答2"), AIMessage(content="回答3")]
@@ -717,14 +717,14 @@ def test_cli_resume_uses_session_model_unless_overridden(
 
 
 def test_cli_invalid_output_format_exits_2(monkeypatch: pytest.MonkeyPatch, workdir: Path) -> None:
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
     result = runner.invoke(app, ["问题", "--output-format", "xml"])
     assert result.exit_code == 2
     assert result.stdout == ""
 
 
 def test_doctor_all_checks_pass(monkeypatch: pytest.MonkeyPatch, workdir: Path) -> None:
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
     _patch_model(monkeypatch, ScriptedChatModel(script=[]))
     calls: list[str] = []
 
@@ -757,7 +757,7 @@ def test_doctor_all_checks_pass(monkeypatch: pytest.MonkeyPatch, workdir: Path) 
 def test_doctor_missing_officecli_warns_without_failing(
     monkeypatch: pytest.MonkeyPatch, workdir: Path
 ) -> None:
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
     _patch_model(monkeypatch, ScriptedChatModel(script=[]))
     _patch_probes(monkeypatch)
     _patch_browser(monkeypatch)
@@ -774,7 +774,7 @@ def test_doctor_missing_officecli_warns_without_failing(
 def test_doctor_old_officecli_version_warns_without_failing(
     monkeypatch: pytest.MonkeyPatch, workdir: Path
 ) -> None:
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
     _patch_model(monkeypatch, ScriptedChatModel(script=[]))
     _patch_probes(monkeypatch)
     _patch_browser(monkeypatch)
@@ -793,7 +793,7 @@ def test_doctor_old_officecli_version_warns_without_failing(
 def test_doctor_supported_officecli_reports_ok(
     monkeypatch: pytest.MonkeyPatch, workdir: Path
 ) -> None:
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
     _patch_model(monkeypatch, ScriptedChatModel(script=[]))
     _patch_probes(monkeypatch)
     _patch_browser(monkeypatch)
@@ -807,7 +807,7 @@ def test_doctor_supported_officecli_reports_ok(
 def test_doctor_missing_headless_browser_warns_without_failing(
     monkeypatch: pytest.MonkeyPatch, workdir: Path
 ) -> None:
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
     _patch_model(monkeypatch, ScriptedChatModel(script=[]))
     _patch_probes(monkeypatch)
     _patch_officecli(monkeypatch)
@@ -826,7 +826,7 @@ def test_doctor_missing_headless_browser_warns_without_failing(
 def test_doctor_web_unconfigured_warns_without_failing(
     monkeypatch: pytest.MonkeyPatch, workdir: Path
 ) -> None:
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
     _patch_model(monkeypatch, ScriptedChatModel(script=[]))
     _patch_probes(monkeypatch)
     _patch_officecli(monkeypatch)
@@ -845,7 +845,7 @@ def test_doctor_web_unconfigured_warns_without_failing(
 def test_doctor_web_reports_ok_when_backend_configured(
     monkeypatch: pytest.MonkeyPatch, workdir: Path
 ) -> None:
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
     _patch_model(monkeypatch, ScriptedChatModel(script=[]))
     _patch_probes(monkeypatch)
     _patch_officecli(monkeypatch)
@@ -864,7 +864,7 @@ def test_doctor_web_reports_ok_when_backend_configured(
 def test_doctor_omits_web_check_when_group_disabled(
     monkeypatch: pytest.MonkeyPatch, workdir: Path
 ) -> None:
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
     _patch_model(monkeypatch, ScriptedChatModel(script=[]))
     _patch_probes(monkeypatch)
     _patch_officecli(monkeypatch)
@@ -906,13 +906,13 @@ def test_doctor_missing_api_key_fails(workdir: Path) -> None:
     result = runner.invoke(app, ["doctor"])
     assert result.exit_code == 1
     assert "[FAIL] 模型 API Key" in result.stdout
-    assert "export DEEPSEEK_API_KEY=" in result.stdout
+    assert "export JACKAGENT_API_KEY=" in result.stdout
     assert "[FAIL] 模型连通性" in result.stdout
     assert "[FAIL] 模型工具调用" in result.stdout
 
 
 def test_doctor_missing_git_fails(monkeypatch: pytest.MonkeyPatch, workdir: Path) -> None:
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
     _patch_model(monkeypatch, ScriptedChatModel(script=[]))
     _patch_probes(monkeypatch)
     _patch_browser(monkeypatch)
@@ -927,12 +927,12 @@ def test_doctor_missing_git_fails(monkeypatch: pytest.MonkeyPatch, workdir: Path
 def test_doctor_reports_model_connectivity_failure(
     monkeypatch: pytest.MonkeyPatch, workdir: Path
 ) -> None:
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
     _patch_model(monkeypatch, ScriptedChatModel(script=[]))
     _patch_browser(monkeypatch)
 
     def fail_connectivity(model: BaseChatModel, env_var: str) -> None:
-        raise ModelError("auth", "模型鉴权失败：请检查环境变量 DEEPSEEK_API_KEY。")
+        raise ModelError("auth", "模型鉴权失败：请检查环境变量 JACKAGENT_API_KEY。")
 
     _patch_probes(monkeypatch, connectivity=fail_connectivity)
     result = runner.invoke(app, ["doctor"])
@@ -945,7 +945,7 @@ def test_doctor_reports_model_connectivity_failure(
 def test_doctor_reports_tool_calling_failure(
     monkeypatch: pytest.MonkeyPatch, workdir: Path
 ) -> None:
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
     _patch_model(monkeypatch, ScriptedChatModel(script=[]))
     _patch_browser(monkeypatch)
 
@@ -975,7 +975,7 @@ def test_unknown_option_exits_2(workdir: Path) -> None:
 def test_cli_continue_matches_workspace_extra_dirs(
     monkeypatch: pytest.MonkeyPatch, workdir: Path
 ) -> None:
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
     fake = ScriptedChatModel(
         script=[
             AIMessage(content="回答1"),
@@ -1019,7 +1019,7 @@ def test_cli_continue_matches_workspace_extra_dirs(
 def test_root_repl_json_mode_emits_events_to_stdout(
     monkeypatch: pytest.MonkeyPatch, workdir: Path
 ) -> None:
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
     _patch_model(monkeypatch, ScriptedChatModel(script=[AIMessage(content="你好")]))
     result = runner.invoke(app, ["--output-format", "json"], input="打个招呼\n/exit\n")
     assert result.exit_code == 0
@@ -1037,7 +1037,7 @@ def test_root_repl_json_mode_emits_events_to_stdout(
 def test_cli_options_before_prompt_and_unquoted_prompt(
     monkeypatch: pytest.MonkeyPatch, workdir: Path
 ) -> None:
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
     recorded: list[str] = []
     fake = ScriptedChatModel(script=[AIMessage(content="回答")])
     _patch_model(monkeypatch, fake, recorded)
@@ -1060,7 +1060,7 @@ def test_cli_options_before_prompt_and_unquoted_prompt(
 def test_cli_binds_office_tools_when_officecli_available(
     monkeypatch: pytest.MonkeyPatch, workdir: Path
 ) -> None:
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
     fake = ScriptedChatModel(script=[AIMessage(content="回答")])
     _patch_model(monkeypatch, fake)
     _patch_officecli(monkeypatch)
@@ -1083,7 +1083,7 @@ def test_cli_binds_office_tools_when_officecli_available(
 def test_cli_omits_office_tools_when_officecli_missing(
     monkeypatch: pytest.MonkeyPatch, workdir: Path
 ) -> None:
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
     fake = ScriptedChatModel(script=[AIMessage(content="回答")])
     _patch_model(monkeypatch, fake)
     monkeypatch.setattr(office_module, "detect_officecli", lambda: None)
@@ -1099,7 +1099,7 @@ def test_cli_omits_office_tools_when_officecli_missing(
 def test_cli_no_memory_skips_memory_build_and_tools(
     monkeypatch: pytest.MonkeyPatch, workdir: Path
 ) -> None:
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
     fake = ScriptedChatModel(script=[AIMessage(content="回答")])
     _patch_model(monkeypatch, fake)
     calls: list[str] = []
@@ -1126,7 +1126,7 @@ def test_cli_no_memory_skips_memory_build_and_tools(
 def test_cli_memory_audits_in_session_and_keeps_stdout_jsonl_clean(
     monkeypatch: pytest.MonkeyPatch, workdir: Path
 ) -> None:
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
     fake_client = FakeHindsightClient()
     fake_client.results = ["用户偏好 Python"]
     _patch_memory(monkeypatch, fake_client)
@@ -1159,7 +1159,7 @@ def test_cli_memory_audits_in_session_and_keeps_stdout_jsonl_clean(
 def test_cli_new_session_recalls_fact_from_previous_session(
     monkeypatch: pytest.MonkeyPatch, workdir: Path
 ) -> None:
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
     fake_client = FakeHindsightClient()
     _patch_memory(monkeypatch, fake_client)
     first_fake = ScriptedChatModel(script=[AIMessage(content="记住了")])
@@ -1183,7 +1183,7 @@ def test_cli_new_session_recalls_fact_from_previous_session(
 def test_cli_unreachable_hindsight_warns_and_conversation_succeeds(
     monkeypatch: pytest.MonkeyPatch, workdir: Path
 ) -> None:
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
     fake_client = FakeHindsightClient()
     fake_client.fail_version = RuntimeError("connection refused")
     _patch_memory(monkeypatch, fake_client)
@@ -1294,7 +1294,7 @@ def test_memory_search_disabled_exits_1(workdir: Path) -> None:
 
 
 def test_doctor_memory_connected_with_bank(monkeypatch: pytest.MonkeyPatch, workdir: Path) -> None:
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
     _patch_model(monkeypatch, ScriptedChatModel(script=[]))
     _patch_probes(monkeypatch)
     fake_client = FakeHindsightClient()
@@ -1318,7 +1318,7 @@ def test_doctor_memory_connected_with_bank(monkeypatch: pytest.MonkeyPatch, work
 def test_doctor_memory_connected_bank_missing(
     monkeypatch: pytest.MonkeyPatch, workdir: Path
 ) -> None:
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
     _patch_model(monkeypatch, ScriptedChatModel(script=[]))
     _patch_probes(monkeypatch)
     fake_client = FakeHindsightClient()
@@ -1335,7 +1335,7 @@ def test_doctor_memory_connected_bank_missing(
 def test_doctor_memory_unreachable_warns_without_failing(
     monkeypatch: pytest.MonkeyPatch, workdir: Path
 ) -> None:
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
     _patch_model(monkeypatch, ScriptedChatModel(script=[]))
     _patch_probes(monkeypatch)
     fake_client = FakeHindsightClient()
@@ -1355,7 +1355,7 @@ def test_doctor_memory_unreachable_warns_without_failing(
 def test_doctor_memory_disabled_reports_not_enabled(
     monkeypatch: pytest.MonkeyPatch, workdir: Path
 ) -> None:
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
     _patch_model(monkeypatch, ScriptedChatModel(script=[]))
     _patch_probes(monkeypatch)
     _patch_officecli(monkeypatch)
@@ -1394,7 +1394,7 @@ def test_sessions_delete_removes_session_and_tmp_outputs(home_dir: Path, workdir
 def test_cli_no_trace_disables_trace_for_one_run(
     monkeypatch: pytest.MonkeyPatch, home_dir: Path, workdir: Path
 ) -> None:
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
     fake = ScriptedChatModel(script=[AIMessage(content="回答"), AIMessage(content="回答2")])
     _patch_model(monkeypatch, fake)
 
@@ -1414,7 +1414,7 @@ def test_cli_no_trace_disables_trace_for_one_run(
 def test_cli_trace_provider_none_creates_no_trace(
     monkeypatch: pytest.MonkeyPatch, home_dir: Path, workdir: Path
 ) -> None:
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
     _write(workdir / ".jackagent" / "config.toml", '[observability]\nprovider = "none"\n')
     fake = ScriptedChatModel(script=[AIMessage(content="回答")])
     _patch_model(monkeypatch, fake)
@@ -1428,7 +1428,7 @@ def test_cli_trace_provider_none_creates_no_trace(
 def test_cli_default_one_shot_writes_trace_file(
     monkeypatch: pytest.MonkeyPatch, home_dir: Path, workdir: Path
 ) -> None:
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
     fake = ScriptedChatModel(
         script=[
             AIMessage(
@@ -1459,7 +1459,7 @@ def test_cli_default_one_shot_writes_trace_file(
 def test_cli_stats_shows_counts_tokens_durations_and_cost(
     monkeypatch: pytest.MonkeyPatch, home_dir: Path, workdir: Path
 ) -> None:
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
     first_fake = ScriptedChatModel(
         script=[
             AIMessage(
@@ -1657,7 +1657,7 @@ def _doctor_base_config(workdir: Path) -> None:
 def test_doctor_omits_langfuse_check_for_provider_local(
     monkeypatch: pytest.MonkeyPatch, workdir: Path
 ) -> None:
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
     _patch_model(monkeypatch, ScriptedChatModel(script=[]))
     _patch_probes(monkeypatch)
     _patch_officecli(monkeypatch)
@@ -1671,7 +1671,7 @@ def test_doctor_omits_langfuse_check_for_provider_local(
 def test_doctor_langfuse_reports_ok_when_connected(
     monkeypatch: pytest.MonkeyPatch, workdir: Path
 ) -> None:
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
     _patch_model(monkeypatch, ScriptedChatModel(script=[]))
     _patch_probes(monkeypatch)
     _patch_officecli(monkeypatch)
@@ -1692,7 +1692,7 @@ def test_doctor_langfuse_reports_ok_when_connected(
 def test_doctor_langfuse_missing_env_warns_without_failing(
     monkeypatch: pytest.MonkeyPatch, workdir: Path
 ) -> None:
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
     _patch_model(monkeypatch, ScriptedChatModel(script=[]))
     _patch_probes(monkeypatch)
     _patch_officecli(monkeypatch)
@@ -1712,7 +1712,7 @@ def test_doctor_langfuse_missing_env_warns_without_failing(
 def test_doctor_langfuse_unreachable_warns_without_failing(
     monkeypatch: pytest.MonkeyPatch, workdir: Path
 ) -> None:
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
     _patch_model(monkeypatch, ScriptedChatModel(script=[]))
     _patch_probes(monkeypatch)
     _patch_officecli(monkeypatch)

@@ -43,6 +43,7 @@ WebSearchProvider = Literal["none", "tavily", "searxng"]
 ModelAdapter = Literal["openai", "anthropic", "gemini", "litellm"]
 MCP_SERVER_NAME_PATTERN = re.compile(r"[A-Za-z0-9_-]+")
 MODEL_PROFILE_NAME_PATTERN = MCP_SERVER_NAME_PATTERN
+DEFAULT_MODEL_API_KEY_ENV = "JACKAGENT_API_KEY"
 
 
 @dataclass(frozen=True)
@@ -61,7 +62,7 @@ BUILTIN_MODEL_PRESETS: dict[str, ModelPreset] = {
         adapter="openai",
         name="deepseek-chat",
         base_url="https://api.deepseek.com",
-        api_key_env="DEEPSEEK_API_KEY",
+        api_key_env=DEFAULT_MODEL_API_KEY_ENV,
         context_window=131072,
         supports_vision=False,
     ),
@@ -69,7 +70,7 @@ BUILTIN_MODEL_PRESETS: dict[str, ModelPreset] = {
         adapter="openai",
         name="gpt-4o-mini",
         base_url="https://api.openai.com/v1",
-        api_key_env="OPENAI_API_KEY",
+        api_key_env=DEFAULT_MODEL_API_KEY_ENV,
         context_window=128000,
         supports_vision=True,
     ),
@@ -77,7 +78,7 @@ BUILTIN_MODEL_PRESETS: dict[str, ModelPreset] = {
         adapter="anthropic",
         name="claude-sonnet-4-5",
         base_url="",
-        api_key_env="ANTHROPIC_API_KEY",
+        api_key_env=DEFAULT_MODEL_API_KEY_ENV,
         context_window=200000,
         supports_vision=True,
     ),
@@ -85,7 +86,7 @@ BUILTIN_MODEL_PRESETS: dict[str, ModelPreset] = {
         adapter="gemini",
         name="gemini-2.5-flash",
         base_url="",
-        api_key_env="GEMINI_API_KEY",
+        api_key_env=DEFAULT_MODEL_API_KEY_ENV,
         context_window=1048576,
         supports_vision=True,
     ),
@@ -93,7 +94,7 @@ BUILTIN_MODEL_PRESETS: dict[str, ModelPreset] = {
         adapter="openai",
         name="qwen-plus",
         base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
-        api_key_env="DASHSCOPE_API_KEY",
+        api_key_env=DEFAULT_MODEL_API_KEY_ENV,
         context_window=131072,
         supports_vision=False,
     ),
@@ -101,7 +102,7 @@ BUILTIN_MODEL_PRESETS: dict[str, ModelPreset] = {
         adapter="openai",
         name="deepseek/deepseek-chat",
         base_url="https://openrouter.ai/api/v1",
-        api_key_env="OPENROUTER_API_KEY",
+        api_key_env=DEFAULT_MODEL_API_KEY_ENV,
         context_window=131072,
         supports_vision=False,
     ),
@@ -160,7 +161,7 @@ class ModelConfig(BaseModel):
     provider: str = "deepseek"
     name: str = "deepseek-chat"
     base_url: str = "https://api.deepseek.com"
-    api_key_env: str = "DEEPSEEK_API_KEY"
+    api_key_env: str = DEFAULT_MODEL_API_KEY_ENV
     context_window: int = Field(default=131072, gt=0)
     supports_vision: bool = False
     temperature: float = Field(default=0.2, ge=0, le=2)
@@ -362,7 +363,7 @@ provider = "deepseek"                  # deepseek | openai | anthropic | gemini 
                                        # ollama | openai_compatible | litellm | profile 名
 name = "deepseek-chat"                 # 模型名称；各 provider 有默认值，显式配置优先
 base_url = "https://api.deepseek.com"  # 接口地址；原生 SDK 可留空使用默认地址
-api_key_env = "DEEPSEEK_API_KEY"       # 只存环境变量名，不存明文 key；留空表示无需 API Key
+api_key_env = "JACKAGENT_API_KEY"      # 通用模型 Key 环境变量，内置 provider 共用；留空表示无需 Key
 context_window = 131072                # 上下文窗口大小，用于压缩阈值
 supports_vision = false                # 是否支持视觉输入
 temperature = 0.2                      # 采样温度（0..2）

@@ -348,7 +348,7 @@ def test_custom_skill_directory_is_readonly(workdir: Path, home_dir: Path) -> No
 def test_cli_invalid_custom_skill_warns_and_keeps_json_output(
     monkeypatch: pytest.MonkeyPatch, home_dir: Path, workdir: Path
 ) -> None:
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
     broken = home_dir / ".jackagent" / "skills" / "broken"
     broken.mkdir(parents=True)
     (broken / "SKILL.md").write_text("no frontmatter", encoding="utf-8")

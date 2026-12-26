@@ -85,9 +85,9 @@ class FakeChatLiteLLM:
 
 
 def test_classify_auth_errors_mentions_env_var() -> None:
-    auth = classify_model_error(make_openai_error("auth"), "DEEPSEEK_API_KEY")
+    auth = classify_model_error(make_openai_error("auth"), "JACKAGENT_API_KEY")
     assert auth.code == "auth"
-    assert "DEEPSEEK_API_KEY" in auth.message
+    assert "JACKAGENT_API_KEY" in auth.message
     permission = classify_model_error(make_openai_error("permission"), "MY_KEY")
     assert permission.code == "auth"
     assert "MY_KEY" in permission.message
@@ -296,7 +296,7 @@ def test_built_litellm_model_retries_rate_limit_when_invoking_bound_tools(
 
 def test_probe_connectivity_passes_with_scripted_model() -> None:
     model = ScriptedChatModel(script=[AIMessage(content="OK")])
-    probe_connectivity(model, "DEEPSEEK_API_KEY")
+    probe_connectivity(model, "JACKAGENT_API_KEY")
     assert len(model.seen_messages) == 1
     assert isinstance(model.seen_messages[0][0], HumanMessage)
 
@@ -304,9 +304,9 @@ def test_probe_connectivity_passes_with_scripted_model() -> None:
 def test_probe_connectivity_maps_auth_error() -> None:
     model = ScriptedChatModel(script=[], fail_with="auth")
     with pytest.raises(ModelError) as exc_info:
-        probe_connectivity(model, "DEEPSEEK_API_KEY")
+        probe_connectivity(model, "JACKAGENT_API_KEY")
     assert exc_info.value.code == "auth"
-    assert "DEEPSEEK_API_KEY" in exc_info.value.message
+    assert "JACKAGENT_API_KEY" in exc_info.value.message
 
 
 def test_probe_tool_calling_passes_when_model_returns_tool_call() -> None:
@@ -325,14 +325,14 @@ def test_probe_tool_calling_passes_when_model_returns_tool_call() -> None:
             )
         ]
     )
-    probe_tool_calling(model, "DEEPSEEK_API_KEY")
+    probe_tool_calling(model, "JACKAGENT_API_KEY")
     assert model.bound_tool_names == [["probe_ping"]]
 
 
 def test_probe_tool_calling_fails_without_tool_call() -> None:
     model = ScriptedChatModel(script=[AIMessage(content="不支持工具调用")])
     with pytest.raises(ModelError) as exc_info:
-        probe_tool_calling(model, "DEEPSEEK_API_KEY")
+        probe_tool_calling(model, "JACKAGENT_API_KEY")
     assert exc_info.value.code == "tool_calling"
     assert "工具调用" in exc_info.value.message
 

@@ -347,7 +347,7 @@ def test_readonly_policy_hides_task_and_never_delegates(workdir: Path) -> None:
 def test_cli_json_stream_includes_nested_subagent_events(
     monkeypatch: pytest.MonkeyPatch, home_dir: Path, workdir: Path
 ) -> None:
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
     config_dir = workdir / ".jackagent"
     config_dir.mkdir(parents=True, exist_ok=True)
     (config_dir / "config.toml").write_text(

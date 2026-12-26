@@ -64,7 +64,7 @@
 
 **默认运行环境结论**：
 
-- 默认 provider/模型：DeepSeek（`provider = "deepseek"`，预设解析为 `base_url = "https://api.deepseek.com"`、`name = "deepseek-chat"`、`api_key_env = "DEEPSEEK_API_KEY"`）。
+- 默认 provider/模型：DeepSeek（`provider = "deepseek"`，预设解析为 `base_url = "https://api.deepseek.com"`、`name = "deepseek-chat"`、`api_key_env = "JACKAGENT_API_KEY"`）。模型 API Key 使用通用环境变量 `JACKAGENT_API_KEY`，所有内置 provider 共用，不绑定厂商前缀。
 - 交互语言：界面文案、审批提示、系统提示词默认全中文；工具名、斜杠命令、配置键保持英文；不做多语言切换。
 - 平台：MVP 只保证 macOS / Linux；代码保持跨平台写法（pathlib 等），不为 Windows 做适配和测试。
 - LangSmith：`langsmith` 是 deepagents 的传递依赖，但默认不启用上报（不设 `LANGCHAIN_TRACING_V2` / `LANGSMITH_API_KEY`）。
@@ -295,7 +295,7 @@ jackAgent/
 provider = "deepseek"                  # 内置预设：deepseek/openai/anthropic/gemini/qwen/openrouter/ollama/openai_compatible/litellm；或 model.profiles.<name>
 name = "deepseek-chat"                 # 模型名称；显式配置优先于预设默认值
 base_url = "https://api.deepseek.com"  # 接口地址；原生 SDK 可留空使用官方默认
-api_key_env = "DEEPSEEK_API_KEY"       # 只存环境变量名；留空表示无需 API Key
+api_key_env = "JACKAGENT_API_KEY"      # 只存环境变量名；所有内置 provider 共用，留空表示无需 API Key
 context_window = 131072                # 用于上下文压缩阈值
 supports_vision = false                # 为 false 时不注册 view_image
 temperature = 0.2

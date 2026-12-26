@@ -160,7 +160,7 @@ def test_repl_model_error_is_reported_and_repl_continues(
 
     captured = capsys.readouterr()
     assert "模型鉴权失败" in captured.err
-    assert "DEEPSEEK_API_KEY" in captured.err
+    assert "JACKAGENT_API_KEY" in captured.err
     loaded = SessionStore().load(session.meta.id)
     assert [type(record).__name__ for record in loaded.records] == ["UserMessageRecord"]
 

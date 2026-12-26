@@ -156,7 +156,7 @@ def _patch_model(monkeypatch: pytest.MonkeyPatch, fake: ScriptedChatModel) -> No
 def test_cli_mode_applies_for_run_without_writing_config(
     monkeypatch: pytest.MonkeyPatch, home_dir: Path, workdir: Path
 ) -> None:
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
     config_path = _write(
         workdir / ".jackagent" / "config.toml",
         "[memory]\nenabled = false\n",
@@ -176,7 +176,7 @@ def test_cli_mode_applies_for_run_without_writing_config(
 def test_cli_mode_does_not_overwrite_approval(
     monkeypatch: pytest.MonkeyPatch, home_dir: Path, workdir: Path
 ) -> None:
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
     _write(
         workdir / ".jackagent" / "config.toml",
         '[agent]\napproval = "readonly"\n\n[memory]\nenabled = false\n',
@@ -196,7 +196,7 @@ def test_cli_mode_does_not_overwrite_approval(
 def test_cli_approval_and_mode_overrides_combine(
     monkeypatch: pytest.MonkeyPatch, home_dir: Path, workdir: Path
 ) -> None:
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
     _write(
         workdir / ".jackagent" / "config.toml",
         '[agent]\napproval = "readonly"\n\n[memory]\nenabled = false\n',
@@ -214,7 +214,7 @@ def test_cli_approval_and_mode_overrides_combine(
 
 
 def test_cli_invalid_mode_value_exits_2(monkeypatch: pytest.MonkeyPatch, workdir: Path) -> None:
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
 
     result = runner.invoke(app, ["你好", "--mode", "bogus"])
 

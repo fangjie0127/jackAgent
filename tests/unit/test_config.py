@@ -144,11 +144,11 @@ def test_invalid_cli_override_reports_source(home_dir: Path, workdir: Path) -> N
 def test_missing_api_key_raises_with_export_hint() -> None:
     with pytest.raises(MissingApiKeyError) as excinfo:
         require_model_api_key(Config())
-    assert "export DEEPSEEK_API_KEY=" in str(excinfo.value)
+    assert "export JACKAGENT_API_KEY=" in str(excinfo.value)
 
 
 def test_present_api_key_returned(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
     assert require_model_api_key(Config()) == "dummy"
 
 
@@ -159,7 +159,7 @@ def test_custom_api_key_env_honored(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_empty_api_key_env_means_no_key_required(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.delenv("JACKAGENT_API_KEY", raising=False)
     config = Config.model_validate({"model": {"api_key_env": ""}})
     assert require_model_api_key(config) == ""
 
@@ -169,7 +169,7 @@ def test_provider_preset_applies_defaults(home_dir: Path, workdir: Path) -> None
     config = load_config()
     assert config.model.name == "claude-sonnet-4-5"
     assert config.model.base_url == ""
-    assert config.model.api_key_env == "ANTHROPIC_API_KEY"
+    assert config.model.api_key_env == "JACKAGENT_API_KEY"
     assert config.model.context_window == 200000
     assert config.model.supports_vision is True
     assert config.model.adapter == "anthropic"
@@ -184,7 +184,7 @@ def test_provider_preset_explicit_fields_override_defaults(home_dir: Path, workd
     assert config.model.name == "gpt-custom"
     assert config.model.context_window == 32000
     assert config.model.base_url == "https://api.openai.com/v1"
-    assert config.model.api_key_env == "OPENAI_API_KEY"
+    assert config.model.api_key_env == "JACKAGENT_API_KEY"
 
 
 def test_provider_preset_defaults_merge_across_layers(home_dir: Path, workdir: Path) -> None:
@@ -194,7 +194,7 @@ def test_provider_preset_defaults_merge_across_layers(home_dir: Path, workdir: P
     assert config.model.provider == "openai"
     assert config.model.name == "project-model"
     assert config.model.base_url == "https://api.openai.com/v1"
-    assert config.model.api_key_env == "OPENAI_API_KEY"
+    assert config.model.api_key_env == "JACKAGENT_API_KEY"
 
 
 def test_custom_model_profile_resolves_defaults(home_dir: Path, workdir: Path) -> None:

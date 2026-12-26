@@ -73,7 +73,7 @@ def test_nested_mapping_and_list_redacted() -> None:
     data = {
         "model": {
             "api_key": "secret",
-            "api_key_env": "DEEPSEEK_API_KEY",
+            "api_key_env": "JACKAGENT_API_KEY",
             "base_url": "https://u:p@host",
         },
         "tokens": ["sk-1234567890abcdef", "plain"],
@@ -81,7 +81,7 @@ def test_nested_mapping_and_list_redacted() -> None:
     result = redact_mapping(data)
     assert result["model"] == {
         "api_key": REDACTED,
-        "api_key_env": "DEEPSEEK_API_KEY",
+        "api_key_env": "JACKAGENT_API_KEY",
         "base_url": "https://***@host",
     }
     assert result["tokens"] == [REDACTED, "plain"]

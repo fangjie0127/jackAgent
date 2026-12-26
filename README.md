@@ -6,7 +6,7 @@
 
 - Python >= 3.11（推荐 3.12）
 - [uv](https://docs.astral.sh/uv/)
-- 模型 API Key。默认使用 DeepSeek，读取 `DEEPSEEK_API_KEY`
+- 模型 API Key。默认读取通用环境变量 `JACKAGENT_API_KEY`，所有内置 provider 共用
 - git
 
 可选组件：
@@ -42,7 +42,7 @@ uv run jackagent --help
 1. 设置模型 API Key：
 
 ```bash
-export DEEPSEEK_API_KEY=...
+export JACKAGENT_API_KEY=...
 ```
 
 2. 开始第一次对话：
@@ -167,7 +167,7 @@ jackagent "读一下 contract.docx，提取关键条款做成 Excel 表"
 provider = "deepseek"                  # 内置预设、自定义 profile 名称或 openai_compatible
 name = "deepseek-chat"                 # 模型名称；显式配置优先于预设默认值
 base_url = "https://api.deepseek.com"  # 接口地址；原生 SDK 可留空使用默认地址
-api_key_env = "DEEPSEEK_API_KEY"       # 只存环境变量名；留空表示无需 API Key
+api_key_env = "JACKAGENT_API_KEY"      # 只存环境变量名；所有内置 provider 共用，留空表示无需 API Key
 context_window = 131072
 supports_vision = false                # true 时注册 view_image
 temperature = 0.2
@@ -192,12 +192,12 @@ office_view_max_rows = 500
 
 | provider | adapter | 默认模型 | 默认 base_url | 默认 api_key_env |
 | --- | --- | --- | --- | --- |
-| `deepseek`（默认） | openai | `deepseek-chat` | `https://api.deepseek.com` | `DEEPSEEK_API_KEY` |
-| `openai` | openai | `gpt-4o-mini` | `https://api.openai.com/v1` | `OPENAI_API_KEY` |
-| `anthropic` | anthropic | `claude-sonnet-4-5` | 空（SDK 默认） | `ANTHROPIC_API_KEY` |
-| `gemini` | gemini | `gemini-2.5-flash` | 空（SDK 默认） | `GEMINI_API_KEY` |
-| `qwen` | openai | `qwen-plus` | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `DASHSCOPE_API_KEY` |
-| `openrouter` | openai | `deepseek/deepseek-chat` | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` |
+| `deepseek`（默认） | openai | `deepseek-chat` | `https://api.deepseek.com` | `JACKAGENT_API_KEY` |
+| `openai` | openai | `gpt-4o-mini` | `https://api.openai.com/v1` | `JACKAGENT_API_KEY` |
+| `anthropic` | anthropic | `claude-sonnet-4-5` | 空（SDK 默认） | `JACKAGENT_API_KEY` |
+| `gemini` | gemini | `gemini-2.5-flash` | 空（SDK 默认） | `JACKAGENT_API_KEY` |
+| `qwen` | openai | `qwen-plus` | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `JACKAGENT_API_KEY` |
+| `openrouter` | openai | `deepseek/deepseek-chat` | `https://openrouter.ai/api/v1` | `JACKAGENT_API_KEY` |
 | `ollama` | openai | `llama3.1` | `http://localhost:11434/v1` | 空（无需 Key） |
 | `openai_compatible` | openai | 必须显式配置 | 必须显式配置 | 空（无需 Key） |
 | `litellm` | litellm | `deepseek/deepseek-chat` | 空 | 空（由 LiteLLM 读取厂商环境变量） |
