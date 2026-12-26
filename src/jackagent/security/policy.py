@@ -165,13 +165,14 @@ def _host_scope(args: Mapping[str, Any]) -> RememberScope | None:
     url = args.get("url")
     if not isinstance(url, str):
         return None
-    parts = urlsplit(url)
-    host = parts.hostname
-    if not host:
-        return None
     try:
+        parts = urlsplit(url)
+        host = parts.hostname
         port = parts.port
     except ValueError:
+        # Why: 畸形地址（括号不配对的 IPv6、端口里有空格）解析时报错；记不住它，审批照常提示。
+        return None
+    if not host:
         return None
     if port is None:
         return RememberScope("host", host.lower(), f"仅此域名 {host.lower()}")

@@ -140,6 +140,33 @@ def test_web_fetch_remember_scope_includes_the_port() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    "url", ["http://[::1/", "http://[::1", "http://example.com:8 0/", "notaurl", ""]
+)
+def test_malformed_url_is_not_rememberable_and_still_asks(url: str) -> None:
+    engine = ApprovalPolicyEngine(ApprovalPolicy.ASK, boundary=BOUNDARY)
+    call = {"url": url}
+
+    assert remember_scope(RiskLevel.NETWORK, "web_fetch", call, BOUNDARY) is None
+    assert engine.remember_scope(RiskLevel.NETWORK, "web_fetch", call) is None
+    assert engine.can_remember(RiskLevel.NETWORK, "web_fetch", call) is False
+    assert engine.remember(RiskLevel.NETWORK, "web_fetch", call) is False
+    assert engine.action_for(RiskLevel.NETWORK, "web_fetch", call) == ApprovalAction.ASK
+    assert engine.remembered.snapshot() == frozenset()
+
+
+def test_url_with_a_space_in_the_host_still_asks() -> None:
+    call = {"url": "http://exa mple.com/"}
+
+    assert remember_scope(RiskLevel.NETWORK, "web_fetch", call, BOUNDARY) is not None
+    assert (
+        ApprovalPolicyEngine(ApprovalPolicy.ASK, boundary=BOUNDARY).action_for(
+            RiskLevel.NETWORK, "web_fetch", call
+        )
+        == ApprovalAction.ASK
+    )
+
+
 def test_write_tool_without_target_path_is_not_rememberable() -> None:
     engine = ApprovalPolicyEngine(ApprovalPolicy.ASK, boundary=BOUNDARY)
     args = {"content": "用户偏好 uv"}
