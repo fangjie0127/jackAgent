@@ -110,13 +110,23 @@ REPL 斜杠命令：
 | 命令 | 作用 |
 | --- | --- |
 | `/help` | 显示帮助 |
-| `/model [name]` | 查看或临时切换当前会话模型 |
+| `/model [编号\|名称]` | 列出内置预设与自定义 profile，选择后临时切换当前会话模型（不写回配置） |
 | `/mode [auto\|code\|office]` | 查看或切换 Mode |
 | `/tools` | 列出工具分组、风险等级与启用状态 |
 | `/sessions [id]` | 列出当前 Workspace 的会话，或切换到指定会话 |
 | `/clear` | 结束当前会话并开始新会话，旧会话保留 |
 | `/compact` | 压缩早期对话并生成摘要 |
 | `/exit` | 退出，`/quit` 等价 |
+
+交互式输入：
+
+- 启动时显示字符 logo 与当前模型、模式、审批策略、会话和工作区
+- 顶部有一条分隔线，`❯` 提示符按当前 Mode 着色；底部状态栏显示模型、模式、审批策略、会话与目录
+- 输入 `/` 弹出斜杠命令补全，`/mode ` 补全可选模式，`/model ` 补全 provider 与模型名；`Tab` 触发或切换补全，`Enter` 确认补全
+- `/model` 不带参数时列出内置预设与自定义 profile 并显示当前模型，可直接输入编号或名称切换（跨 provider 生效，仅当前会话）
+- 多行输入：`Alt+Enter` 或 `Ctrl+J` 换行，行尾输入 `\` 后回车也可续行；支持直接粘贴多行文本
+- 历史记录保存在 `~/.jackagent/history`，`Ctrl+R` 反向搜索，上下方向键浏览
+- `Ctrl+C` 清空当前输入，输入为空时退出；`Ctrl+D` 退出
 
 ## 使用示例
 
@@ -222,7 +232,7 @@ max_output_tokens = 8192
 
 profile 名称只能包含字母、数字、下划线和连字符，且不能与内置 provider 重名。profile 可以定义在全局配置中，再在项目配置里通过 `provider` 选择。
 
-`--provider` 与 `--model` 一样只对当前进程生效，不写回配置。
+`--provider` 与 `--model` 一样只对当前进程生效，不写回配置。REPL 中 `/model` 会列出内置预设与自定义 profile，选择后按对应 provider 重建模型并仅对当前会话生效；`/model <名称>` 也可直接指定当前 provider 下的自定义模型名。
 
 `provider = "litellm"` 需要安装 `litellm` extra：
 

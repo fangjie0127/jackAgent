@@ -41,6 +41,12 @@ DEFAULT_ENABLED_TOOLS: tuple[ToolName, ...] = (
 McpRisk = Literal["readonly", "write", "exec", "network"]
 WebSearchProvider = Literal["none", "tavily", "searxng"]
 ModelAdapter = Literal["openai", "anthropic", "gemini", "litellm"]
+ModelOptionSource = Literal["preset", "profile", "current"]
+MODEL_OPTION_SOURCE_LABELS: dict[ModelOptionSource, str] = {
+    "preset": "内置预设",
+    "profile": "自定义 profile",
+    "current": "当前配置",
+}
 MCP_SERVER_NAME_PATTERN = re.compile(r"[A-Za-z0-9_-]+")
 MODEL_PROFILE_NAME_PATTERN = MCP_SERVER_NAME_PATTERN
 DEFAULT_MODEL_API_KEY_ENV = "JACKAGENT_API_KEY"
@@ -233,6 +239,72 @@ def _provider_defaults(model: ModelConfig) -> dict[str, Any] | None:
             8192 if profile.max_output_tokens is None else profile.max_output_tokens
         ),
     }
+
+
+@dataclass(frozen=True)
+class ModelOption:
+    key: str
+    model_config: ModelConfig
+    source: ModelOptionSource
+
+    @property
+    def source_label(self) -> str:
+        return MODEL_OPTION_SOURCE_LABELS[self.source]
+
+
+def model_config_with_name(model_config: ModelConfig, name: str) -> ModelConfig:
+    if name == model_config.name:
+        return model_config
+    return model_config.model_copy(update={"name": name})
+
+
+def model_config_for_provider(
+    base: ModelConfig,
+    provider: str,
+    *,
+    name: str | None = None,
+) -> ModelConfig:
+    if provider == base.provider:
+        return base if name is None else model_config_with_name(base, name)
+    data: dict[str, Any] = {
+        "provider": provider,
+        "temperature": base.temperature,
+        "profiles": base.profiles,
+    }
+    if "max_output_tokens" in base.model_fields_set:
+        data["max_output_tokens"] = base.max_output_tokens
+    if name is not None:
+        data["name"] = name
+    try:
+        return ModelConfig(**data)
+    except ValidationError as exc:
+        raise ConfigError(_format_validation_error(f"模型 provider {provider}", exc)) from exc
+
+
+def list_model_options(base: ModelConfig, current: ModelConfig) -> list[ModelOption]:
+    options: list[ModelOption] = []
+    for key in BUILTIN_MODEL_PRESETS:
+        if key == "openai_compatible":
+            continue
+        config = current if key == current.provider else _option_config(base, key)
+        if config is None:
+            continue
+        options.append(ModelOption(key=key, model_config=config, source="preset"))
+    for key in base.profiles:
+        config = current if key == current.provider else _option_config(base, key)
+        if config is None:
+            continue
+        options.append(ModelOption(key=key, model_config=config, source="profile"))
+    if not any(option.key == current.provider for option in options):
+        options.append(ModelOption(key=current.provider, model_config=current, source="current"))
+    return options
+
+
+def _option_config(base: ModelConfig, provider: str) -> ModelConfig | None:
+    try:
+        return model_config_for_provider(base, provider)
+    except ConfigError:
+        return None
 
 
 def _is_layer_validation(info: ValidationInfo) -> bool:
@@ -497,7 +569,11 @@ def load_config(
 
 
 def require_model_api_key(config: Config) -> str:
-    env_var = config.model.api_key_env
+    return require_api_key_for_model(config.model)
+
+
+def require_api_key_for_model(model: ModelConfig) -> str:
+    env_var = model.api_key_env
     if not env_var:
         return ""
     value = os.environ.get(env_var, "")

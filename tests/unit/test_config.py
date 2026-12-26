@@ -11,9 +11,13 @@ from jackagent.config import (
     Config,
     ConfigError,
     MissingApiKeyError,
+    ModelConfig,
+    ModelProfile,
     find_project_config,
     global_config_path,
+    list_model_options,
     load_config,
+    model_config_for_provider,
     require_model_api_key,
 )
 
@@ -265,6 +269,78 @@ def test_profile_name_cannot_shadow_builtin_provider(home_dir: Path, workdir: Pa
     )
     with pytest.raises(ConfigError, match="与内置 provider 冲突"):
         load_config()
+
+
+def test_model_config_for_provider_uses_preset_defaults_and_keeps_overrides() -> None:
+    base = ModelConfig(
+        provider="deepseek",
+        temperature=0.7,
+        max_output_tokens=2048,
+        base_url="https://proxy.example.com",
+    )
+
+    openai = model_config_for_provider(base, "openai")
+    assert openai.provider == "openai"
+    assert openai.name == "gpt-4o-mini"
+    assert openai.base_url == "https://api.openai.com/v1"
+    assert openai.api_key_env == "JACKAGENT_API_KEY"
+    assert openai.context_window == 128000
+    assert openai.temperature == 0.7
+    assert openai.max_output_tokens == 2048
+
+    same = model_config_for_provider(base, "deepseek")
+    assert same == base
+    renamed = model_config_for_provider(base, "deepseek", name="deepseek-reasoner")
+    assert renamed.name == "deepseek-reasoner"
+    assert renamed.base_url == "https://proxy.example.com"
+
+
+def test_list_model_options_include_presets_profiles_and_current() -> None:
+    config = ModelConfig(
+        provider="deepseek",
+        profiles={
+            "my-llm": ModelProfile(
+                adapter="openai",
+                name="my-model",
+                base_url="http://localhost:8000/v1",
+            )
+        },
+    )
+
+    options = list_model_options(config, config)
+
+    keys = [option.key for option in options]
+    assert "deepseek" in keys
+    assert "openai" in keys
+    assert "my-llm" in keys
+    assert "openai_compatible" not in keys
+    my_llm = next(option for option in options if option.key == "my-llm")
+    assert my_llm.model_config.name == "my-model"
+    assert my_llm.source == "profile"
+    assert my_llm.source_label == "自定义 profile"
+
+
+def test_list_model_options_use_current_config_for_current_provider() -> None:
+    base = ModelConfig(provider="deepseek")
+    current = ModelConfig(provider="openai", name="gpt-4o")
+
+    options = list_model_options(base, current)
+
+    openai = next(option for option in options if option.key == "openai")
+    assert openai.model_config == current
+    deepseek = next(option for option in options if option.key == "deepseek")
+    assert deepseek.model_config.name == "deepseek-chat"
+
+    compatible = ModelConfig(
+        provider="openai_compatible",
+        name="local-model",
+        base_url="http://localhost:9000/v1",
+    )
+    compatible_options = list_model_options(base, compatible)
+    assert any(
+        option.key == "openai_compatible" and option.source == "current"
+        for option in compatible_options
+    )
 
 
 def test_mcp_stdio_and_http_servers_load(workdir: Path) -> None:

@@ -2,13 +2,15 @@ from __future__ import annotations
 
 import io
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage
 
-from jackagent.config import Config
+from jackagent import __version__
+from jackagent.config import Config, ModelConfig, ModelProfile
 from jackagent.core.runner import SessionRuntime
 from jackagent.core.session import Session, SessionStore, UserMessageRecord
 from jackagent.tools.ask_user import non_interactive_ask
@@ -34,6 +36,8 @@ def _runtime_for(
     *,
     created: list[str] | None = None,
     model_name: str | None = None,
+    config: Config | None = None,
+    model_builder: Callable[[ModelConfig, str], BaseChatModel] | None = None,
 ) -> SessionRuntime:
     name = session.meta.model if model_name is None else model_name
 
@@ -43,12 +47,13 @@ def _runtime_for(
         return fake
 
     return SessionRuntime(
-        config=Config(),
+        config=Config() if config is None else config,
         session=session,
         model_name=name,
         model_factory=factory,
         ask=non_interactive_ask,
         memory=None,
+        model_builder=model_builder,
     )
 
 
@@ -64,7 +69,7 @@ def test_repl_commands_help_model_sessions_and_exit(
     run_repl(
         runtime,
         renderer,
-        _input_fn(["/help", "/model", "/model other-model", "/sessions", "/exit"]),
+        _input_fn(["/help", "/model", "", "/model other-model", "/sessions", "/exit"]),
     )
 
     captured = capsys.readouterr()
@@ -74,10 +79,108 @@ def test_repl_commands_help_model_sessions_and_exit(
     assert "/sessions" in captured.out
     assert "/clear" in captured.out
     assert "当前模型：deepseek-chat" in captured.out
+    assert "可选模型：" in captured.out
     assert "已切换到模型 other-model" in captured.out
     assert f"* {session.meta.id}" in captured.out
     assert runtime.model_name == "other-model"
+    assert runtime.model_config.name == "other-model"
     assert created == ["deepseek-chat", "other-model"]
+    assert captured.err == ""
+
+
+def test_repl_model_selection_list_switches_provider_and_profile(
+    home_dir: Path, workdir: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = Config(
+        model=ModelConfig(
+            provider="deepseek",
+            profiles={
+                "my-llm": ModelProfile(
+                    adapter="openai",
+                    name="my-model",
+                    base_url="http://localhost:8000/v1",
+                )
+            },
+        )
+    )
+    session = SessionStore().create(cwd=workdir, workspace_extra_dirs=[], model="deepseek-chat")
+    built: list[tuple[str, str]] = []
+    fake = ScriptedChatModel(script=[])
+
+    def builder(model_config: ModelConfig, name: str) -> BaseChatModel:
+        built.append((model_config.provider, name))
+        return fake
+
+    runtime = _runtime_for(session, fake, config=config, model_builder=builder)
+    lines = [
+        "/model",
+        "2",
+        "/model my-llm",
+        "/model",
+        "99",
+        "/model",
+        "",
+        "/model custom-name",
+        "/model",
+        "",
+        "/exit",
+    ]
+
+    run_repl(runtime, TextRenderer(), _input_fn(lines))
+
+    captured = capsys.readouterr()
+    assert "1. deepseek" in captured.out
+    assert "my-llm" in captured.out
+    assert "内置预设" in captured.out
+    assert "自定义 profile" in captured.out
+    assert "已切换到模型 gpt-4o-mini（provider openai" in captured.out
+    assert "已切换到模型 my-model（provider my-llm" in captured.out
+    assert "已切换到模型 custom-name" in captured.out
+    assert "当前模型：custom-name（provider my-llm）" in captured.out
+    assert "无效的模型编号：99" in captured.err
+    assert runtime.model_config.provider == "my-llm"
+    assert runtime.model_config.name == "custom-name"
+    assert runtime.model_name == "custom-name"
+    assert ("openai", "gpt-4o-mini") in built
+    assert ("my-llm", "my-model") in built
+    assert ("my-llm", "custom-name") in built
+
+
+def test_repl_model_list_non_interactive_does_not_consume_next_line(
+    home_dir: Path,
+    workdir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    session = SessionStore().create(cwd=workdir, workspace_extra_dirs=[], model="deepseek-chat")
+    runtime = _runtime_for(session, ScriptedChatModel(script=[]))
+    monkeypatch.setattr(sys, "stdin", io.StringIO("/model\n/exit\n"))
+
+    run_repl(runtime, TextRenderer(), use_prompt_toolkit=False)
+
+    captured = capsys.readouterr()
+    assert "可选模型：" in captured.out
+    assert "使用 /model <编号|名称> 切换模型。" in captured.out
+    assert runtime.model_name == "deepseek-chat"
+
+
+def test_repl_startup_banner_shows_logo_and_context(
+    home_dir: Path, workdir: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    session = SessionStore().create(cwd=workdir, workspace_extra_dirs=[], model="deepseek-chat")
+    runtime = _runtime_for(session, ScriptedChatModel(script=[]))
+
+    run_repl(runtime, TextRenderer(), _input_fn(["/exit"]))
+
+    captured = capsys.readouterr()
+    assert "██████╗" in captured.out
+    assert f"jackAgent 交互式会话 · v{__version__}" in captured.out
+    assert "模型 deepseek-chat" in captured.out
+    assert "模式 auto" in captured.out
+    assert "审批 ask" in captured.out
+    assert f"会话 {session.meta.id[:8]}" in captured.out
+    assert f"工作区 {workdir}" in captured.out
+    assert "输入 /help 查看命令，/exit 退出" in captured.out
     assert captured.err == ""
 
 

@@ -27,6 +27,7 @@ from jackagent.config import (
     find_project_config,
     global_config_path,
     load_config,
+    require_api_key_for_model,
     require_model_api_key,
 )
 from jackagent.core.memory import MemoryService, memory_enabled, resolve_bank
@@ -257,6 +258,9 @@ def root(
             session=session,
             model_name=effective_model,
             model_factory=lambda name: build_chat_model(config.model, api_key, name),
+            model_builder=lambda model_config, name: build_chat_model(
+                model_config, require_api_key_for_model(model_config), name
+            ),
             ask=_make_ask_callback(),
             memory=memory,
             approve=_make_approval_callback(),

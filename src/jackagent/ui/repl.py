@@ -1,33 +1,17 @@
 from __future__ import annotations
 
 import sys
-from collections.abc import Callable
 
-from prompt_toolkit import PromptSession
-
+from jackagent.config import ConfigError, ModelOption
 from jackagent.core.model import ModelError
 from jackagent.core.runner import SessionRuntime
 from jackagent.core.session import SessionError, SessionStore, workspace_key
 from jackagent.core.skills import Mode
 from jackagent.security.policy import ApprovalError
+from jackagent.ui.banner import format_banner
+from jackagent.ui.prompt import HELP_TEXT, make_prompt_input
+from jackagent.ui.prompt import InputFn as InputFn
 from jackagent.ui.render import Renderer
-
-HELP_TEXT = """可用命令：
-/help              显示本帮助
-/model             查看当前模型
-/model <name>      临时切换当前会话模型（不写回配置）
-/mode              查看当前模式与生效的 Skill
-/mode <mode>       切换模式：auto | code | office（只选择 Skill 提示词，不改变可用工具）
-/tools             列出工具分组、风险等级与启用状态
-/sessions          列出当前 Workspace 的会话
-/sessions <id>     切换到指定会话
-/clear             结束当前会话并开始新会话（旧会话保留）
-/compact           压缩早期对话并生成摘要
-/exit              退出
-
-直接输入内容并回车即可开始对话。"""
-
-InputFn = Callable[[str], str | None]
 
 
 def run_repl(
@@ -37,8 +21,9 @@ def run_repl(
     *,
     use_prompt_toolkit: bool = True,
 ) -> None:
-    reader = input_fn if input_fn is not None else _make_input_fn(use_prompt_toolkit)
-    renderer.human("jackAgent 交互式会话（输入 /help 查看命令，/exit 退出）。")
+    interactive = input_fn is not None or (use_prompt_toolkit and sys.stdin.isatty())
+    reader = input_fn if input_fn is not None else _make_input_fn(use_prompt_toolkit, runtime)
+    renderer.human(format_banner(runtime))
     while True:
         line = reader(_prompt(runtime))
         if line is None:
@@ -47,7 +32,7 @@ def run_repl(
         if not text:
             continue
         if text.startswith("/"):
-            if _handle_command(runtime, renderer, text):
+            if _handle_command(runtime, renderer, text, reader, interactive=interactive):
                 return
             continue
         try:
@@ -61,17 +46,9 @@ def _prompt(runtime: SessionRuntime) -> str:
     return f"jackagent ({runtime.model_name})> "
 
 
-def _make_input_fn(use_prompt_toolkit: bool) -> InputFn:
+def _make_input_fn(use_prompt_toolkit: bool, runtime: SessionRuntime) -> InputFn:
     if use_prompt_toolkit and sys.stdin.isatty():
-        session: PromptSession[str] = PromptSession()
-
-        def prompt_toolkit_input(prompt: str) -> str | None:
-            try:
-                return session.prompt(prompt)
-            except (EOFError, KeyboardInterrupt):
-                return None
-
-        return prompt_toolkit_input
+        return make_prompt_input(runtime)
 
     def plain_input(prompt: str) -> str | None:
         sys.stderr.write(prompt)
@@ -84,7 +61,14 @@ def _make_input_fn(use_prompt_toolkit: bool) -> InputFn:
     return plain_input
 
 
-def _handle_command(runtime: SessionRuntime, renderer: Renderer, text: str) -> bool:
+def _handle_command(
+    runtime: SessionRuntime,
+    renderer: Renderer,
+    text: str,
+    reader: InputFn,
+    *,
+    interactive: bool,
+) -> bool:
     parts = text.split(maxsplit=1)
     command = parts[0]
     argument = parts[1].strip() if len(parts) > 1 else ""
@@ -92,11 +76,7 @@ def _handle_command(runtime: SessionRuntime, renderer: Renderer, text: str) -> b
         renderer.human(HELP_TEXT)
         return False
     if command == "/model":
-        if argument:
-            runtime.set_model(argument)
-            renderer.human(f"已切换到模型 {argument}（仅当前会话，不写回配置）。")
-        else:
-            renderer.human(f"当前模型：{runtime.model_name}")
+        _handle_model(runtime, renderer, argument, reader, interactive=interactive)
         return False
     if command == "/mode":
         _handle_mode(runtime, renderer, argument)
@@ -120,6 +100,88 @@ def _handle_command(runtime: SessionRuntime, renderer: Renderer, text: str) -> b
         return True
     renderer.error(f"未知命令：{command}，输入 /help 查看可用命令。")
     return False
+
+
+def _handle_model(
+    runtime: SessionRuntime,
+    renderer: Renderer,
+    argument: str,
+    reader: InputFn,
+    *,
+    interactive: bool,
+) -> None:
+    options = runtime.model_options()
+    if not argument:
+        renderer.human(_format_model_options(runtime, options))
+        if not interactive:
+            renderer.human("使用 /model <编号|名称> 切换模型。")
+            return
+        renderer.human("输入编号或名称切换（仅当前会话，不写回配置）；直接回车取消。")
+        choice = reader("选择模型编号或名称（回车取消）：")
+        if choice is None:
+            return
+        argument = choice.strip()
+        if not argument:
+            return
+    _select_model(runtime, renderer, options, argument)
+
+
+def _format_model_options(runtime: SessionRuntime, options: list[ModelOption]) -> str:
+    current = runtime.model_config
+    key_width = max(len(option.key) for option in options)
+    name_width = max(len(option.model_config.name) for option in options)
+    lines = [f"当前模型：{runtime.model_name}（provider {current.provider}）", "可选模型："]
+    for index, option in enumerate(options, start=1):
+        marker = ""
+        if option.key == current.provider and option.model_config.name == runtime.model_name:
+            marker = "  当前"
+        lines.append(
+            f"  {index}. {option.key.ljust(key_width)}  "
+            f"{option.model_config.name.ljust(name_width)}  "
+            f"{option.source_label}{marker}"
+        )
+    return "\n".join(lines)
+
+
+def _select_model(
+    runtime: SessionRuntime,
+    renderer: Renderer,
+    options: list[ModelOption],
+    argument: str,
+) -> None:
+    option: ModelOption | None
+    if argument.isdigit():
+        index = int(argument)
+        if not 1 <= index <= len(options):
+            renderer.error(f"无效的模型编号：{argument}，可选范围 1-{len(options)}。")
+            return
+        option = options[index - 1]
+    else:
+        option = next(
+            (item for item in options if argument in {item.key, item.model_config.name}),
+            None,
+        )
+    if option is None:
+        try:
+            runtime.set_model(argument)
+        except ConfigError as exc:
+            renderer.error(str(exc))
+            return
+        renderer.human(f"已切换到模型 {argument}（仅当前会话，不写回配置）。")
+        return
+    current = runtime.model_config
+    if option.key == current.provider and option.model_config.name == runtime.model_name:
+        renderer.human(f"当前已是模型 {runtime.model_name}（provider {option.key}）。")
+        return
+    try:
+        runtime.switch_model(option.model_config)
+    except ConfigError as exc:
+        renderer.error(str(exc))
+        return
+    renderer.human(
+        f"已切换到模型 {runtime.model_name}（provider {runtime.model_config.provider}，"
+        "仅当前会话，不写回配置）。"
+    )
 
 
 def _handle_mode(runtime: SessionRuntime, renderer: Renderer, argument: str) -> None:

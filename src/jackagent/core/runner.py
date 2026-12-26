@@ -24,7 +24,13 @@ from langchain_core.tools import BaseTool
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 
-from jackagent.config import Config
+from jackagent.config import (
+    Config,
+    ModelConfig,
+    ModelOption,
+    list_model_options,
+    model_config_with_name,
+)
 from jackagent.core.agent import SYSTEM_PROMPT, AgentGraph, build_agent
 from jackagent.core.compaction import (
     SUMMARY_PREFIX,
@@ -231,11 +237,14 @@ class SessionRuntime:
         trace_enabled: bool = True,
         mcp: McpToolsProvider | None = None,
         warn: Callable[[str], None] | None = None,
+        model_builder: Callable[[ModelConfig, str], BaseChatModel] | None = None,
     ) -> None:
         self._config = config
         self._session = session
         self._model_name = model_name
+        self._model_config = model_config_with_name(config.model, model_name)
         self._model_factory = model_factory
+        self._model_builder = model_builder
         self._ask = ask
         self._memory = memory
         self._approve = non_interactive_approval if approve is None else approve
@@ -272,8 +281,9 @@ class SessionRuntime:
         self._mcp.close()
 
     def _resolve_registry(self) -> ToolRegistry:
+        effective_config = self._config.model_copy(update={"model": self._model_config})
         return ToolRegistry.resolve(
-            self._config,
+            effective_config,
             memory_available=self._memory is not None,
             office_available=(
                 "office" in self._config.tools.enabled
@@ -310,12 +320,23 @@ class SessionRuntime:
         return self._model_name
 
     @property
+    def model_config(self) -> ModelConfig:
+        return self._model_config
+
+    def model_options(self) -> list[ModelOption]:
+        return list_model_options(self._config.model, self._model_config)
+
+    @property
     def mode(self) -> Mode:
         return self._mode
 
     @property
     def active_skill(self) -> SkillName:
         return self._active_skill
+
+    @property
+    def approval_policy(self) -> ApprovalPolicy:
+        return self._policy_engine.policy
 
     @property
     def workspace(self) -> Path:
@@ -326,8 +347,22 @@ class SessionRuntime:
         return self._registry
 
     def set_model(self, model_name: str) -> None:
+        self._model_config = model_config_with_name(self._model_config, model_name)
         self._model_name = model_name
         self._agent = self._build_agent()
+
+    def switch_model(self, model_config: ModelConfig) -> None:
+        model_name = model_config.name
+        model = self._create_model(model_config, model_name)
+        self._apply_model_config(model_config)
+        self._model_name = model_name
+        self._agent = self._build_agent(model)
+
+    def _apply_model_config(self, model_config: ModelConfig) -> None:
+        vision_changed = model_config.supports_vision != self._model_config.supports_vision
+        self._model_config = model_config
+        if vision_changed:
+            self._registry = self._resolve_registry()
 
     def set_mode(self, mode: Mode) -> None:
         self._mode = mode
@@ -346,8 +381,10 @@ class SessionRuntime:
 
     def switch_session(self, session: Session) -> None:
         previous_workspace = self.workspace.resolve()
+        previous_vision = self._model_config.supports_vision
         self._session = session
         self._model_name = session.meta.model
+        self._model_config = model_config_with_name(self._config.model, session.meta.model)
         self._events = EventFactory(session.meta.id)
         self._history = history_from_records(session.records)
         self._policy_engine.remembered.clear()
@@ -357,6 +394,8 @@ class SessionRuntime:
             self._mcp.close()
             self._mcp = McpManager(self._config, self.workspace)
             self._mcp_tools = self._mcp.load_tools()
+            self._registry = self._resolve_registry()
+        elif self._model_config.supports_vision != previous_vision:
             self._registry = self._resolve_registry()
         self._context = load_project_context(self.workspace)
         self._tracer.bind_session(session.meta.id)
@@ -416,7 +455,7 @@ class SessionRuntime:
             model_error = (
                 exc
                 if isinstance(exc, ModelError)
-                else classify_model_error(exc, self._config.model.api_key_env)
+                else classify_model_error(exc, self._model_config.api_key_env)
             )
             self._history.extend(state.messages)
             self._record_turn_span(state, started, ok=False, error_code=model_error.code)
@@ -476,7 +515,7 @@ class SessionRuntime:
             self._record_compaction_span(plan, trigger, started, error_code=exc.code)
             raise
         except Exception as exc:
-            model_error = classify_model_error(exc, self._config.model.api_key_env)
+            model_error = classify_model_error(exc, self._model_config.api_key_env)
             self._record_compaction_span(plan, trigger, started, error_code=model_error.code)
             raise model_error from exc
         archived = [
@@ -530,7 +569,7 @@ class SessionRuntime:
 
     def _auto_compact(self, user_text: str) -> None:
         estimate = estimate_tokens(self._session.records, user_text)
-        if should_auto_compact(estimate, self._config.model.context_window):
+        if should_auto_compact(estimate, self._model_config.context_window):
             self._compact("auto")
 
     def _run_stream(
@@ -779,9 +818,16 @@ class SessionRuntime:
             fields["operation_id"] = retained.operation_id
         self._tracer.record("memory", **fields)
 
-    def _build_agent(self) -> AgentGraph:
-        model = self._model_factory(self._model_name)
-        self._model = model
+    def _create_model(self, model_config: ModelConfig, model_name: str) -> BaseChatModel:
+        if self._model_builder is not None:
+            return self._model_builder(model_config, model_name)
+        return self._model_factory(model_name)
+
+    def _build_agent(self, model: BaseChatModel | None = None) -> AgentGraph:
+        resolved_model = (
+            self._create_model(self._model_config, self._model_name) if model is None else model
+        )
+        self._model = resolved_model
         raw_ask_user = [create_ask_user_tool(self._ask)]
         self._registry.validate_group_tools("ask_user", [tool.name for tool in raw_ask_user])
         ask_user_tool = next(
@@ -842,7 +888,7 @@ class SessionRuntime:
         self._checkpointer = InMemorySaver()
         return build_agent(
             self._config,
-            model,
+            resolved_model,
             self.workspace,
             ask_user_tool,
             memory_tools,
