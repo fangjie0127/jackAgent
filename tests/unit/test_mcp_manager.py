@@ -244,7 +244,7 @@ def test_stdio_env_drops_inherited_secret_names_but_keeps_explicit_env(
         manager.close()
 
 
-def test_stdio_env_passthrough_restores_named_variable(
+def test_stdio_env_ignores_shell_env_passthrough(
     workdir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("MCP_PROBE_SECRET", "kept-secret")
@@ -257,7 +257,21 @@ def test_stdio_env_passthrough_restores_named_variable(
     manager = McpManager(config, workdir, warn=lambda _: None)
     try:
         manager.load_tools()
-        assert manager.call_tool("echo", "get_env", {"name": "MCP_PROBE_SECRET"}) == "kept-secret"
+        assert manager.call_tool("echo", "get_env", {"name": "MCP_PROBE_SECRET"}) == ""
+    finally:
+        manager.close()
+
+
+def test_stdio_env_passes_named_secret_only_through_explicit_server_env(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MCP_PROBE_SECRET", "explicit-secret")
+    config = _config({"echo": _stdio_server(env={"MCP_PROBE_SECRET": "${MCP_PROBE_SECRET}"})})
+    manager = McpManager(config, workdir, warn=lambda _: None)
+    try:
+        manager.load_tools()
+        secret = manager.call_tool("echo", "get_env", {"name": "MCP_PROBE_SECRET"})
+        assert secret == "explicit-secret"
     finally:
         manager.close()
 

@@ -275,7 +275,8 @@ class McpManager:
         return url.replace("{bank_id}", bank)
 
     def _stdio_env(self, server: McpServerConfig) -> dict[str, str]:
-        env = filter_subprocess_env(os.environ, self._config.tools.shell_env_passthrough)
+        # 放行名单只作用于 run_shell：server 需要的变量在它自己的 env 里显式写出。
+        env = filter_subprocess_env(os.environ, ())
         for key, value in server.env.items():
             env[key] = _expand_env(value)
         return env
