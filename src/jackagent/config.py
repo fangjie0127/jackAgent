@@ -403,6 +403,8 @@ class MemoryConfig(BaseModel):
             return None
         if not value.strip() or value != value.strip():
             raise ValueError("project_identity 不能为空，且首尾不能有空白字符")
+        if not value.isprintable():
+            raise ValueError("project_identity 不能包含不可打印或控制字符")
         if len(value) > 256:
             raise ValueError("project_identity 最长 256 个字符")
         return value
@@ -559,7 +561,8 @@ output_cost_per_1m_tokens = 0.0        # 输出 token 单价（每百万 token�
 # write / exec 风险的工具按 approval 策略审批：ask 需确认，readonly 隐藏，auto 直接执行
 #
 # 示例：Hindsight MCP 端点（streamable HTTP）
-# {bank_id} 会替换为当前 Workspace 对应的 Memory Bank；${ENV_VAR} 从环境变量展开
+# {bank_id} uses the source-aware resolution order:
+# explicit config > Project Identity > Workspace derivation；${ENV_VAR} 从环境变量展开
 # [mcp.servers.hindsight]
 # enabled = true
 # transport = "streamable_http"

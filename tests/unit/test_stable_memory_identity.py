@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +12,7 @@ from jackagent import cli as cli_module
 from jackagent.cli import app
 from jackagent.config import (
     Config,
+    ConfigError,
     GlobalOnlyConfigKeyError,
     MemoryConfig,
     load_config,
@@ -106,7 +108,9 @@ def test_project_identity_schema_is_project_only_and_fail_closed(
 ) -> None:
     assert MemoryConfig().project_identity is None
     assert MemoryConfig(project_identity=IDENTITY).project_identity == IDENTITY
-    assert len(MemoryConfig(project_identity="x" * 256).project_identity) == 256
+    max_length_identity = MemoryConfig(project_identity="x" * 256).project_identity
+    assert max_length_identity is not None
+    assert len(max_length_identity) == 256
     with pytest.raises(ValueError):
         MemoryConfig(project_identity="")
     with pytest.raises(ValueError):
@@ -135,6 +139,31 @@ def test_project_identity_schema_is_project_only_and_fail_closed(
     config = load_config(tmp_path)
     assert config.memory.project_identity == IDENTITY
     assert resolve_bank_with_source(config.memory, tmp_path).source == "project_identity"
+
+
+@pytest.mark.parametrize(
+    "identity",
+    [
+        "\x1b[31mred",
+        "line1\nline2",
+        "line1\rline2",
+        "line1\tline2",
+        "zero\u200bwidth",
+    ],
+    ids=["ansi_escape", "newline", "carriage_return", "tab", "zero_width"],
+)
+def test_project_identity_rejects_nonprintable_characters(tmp_path: Path, identity: str) -> None:
+    with pytest.raises(ValueError, match="不可打印"):
+        MemoryConfig(project_identity=identity)
+
+    project = tmp_path / ".jackagent" / "config.toml"
+    project.parent.mkdir(parents=True, exist_ok=True)
+    identity_literal = json.dumps(identity, ensure_ascii=True)
+    project.write_text(f"[memory]\nproject_identity = {identity_literal}\n", encoding="utf-8")
+    remember_project_trust(project)
+
+    with pytest.raises(ConfigError):
+        load_config(tmp_path)
 
 
 def test_untrusted_identity_config_does_not_populate_memory_config(workdir: Path) -> None:
