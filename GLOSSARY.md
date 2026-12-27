@@ -16,12 +16,32 @@ _Avoid_: 子助手、子代理
 _Avoid_: 对话、聊天记录
 
 **Memory**:
-跨 **Session** 保留的长期信息，由 Hindsight 管理，按 **Memory Bank** 隔离。
+跨 **Session** 保留的可复用事实与偏好，由 Hindsight 管理，按 **Memory Bank** 隔离。
 _Avoid_: 历史、上下文
 
 **Memory Bank**:
-一个隔离的长期记忆库，jackAgent 默认每个 **Workspace** 对应一个。
+一个隔离的长期记忆库，jackAgent 按 **Project Identity** 或 **Workspace** 确定归属。
 _Avoid_: 记忆库、知识库
+
+**Memory Candidate**:
+一次对话中可能值得保留的原始信息，进入 **Memory** 前必须经过取舍、提炼和脱敏。
+_Avoid_: 原始记忆、聊天记录
+
+**Durable Fact**:
+值得跨 **Session** 复用的原子事实或偏好，是写入 **Memory** 的单位。
+_Avoid_: 事实条目、长期日志
+
+**Project Identity**:
+一个项目的稳定身份，使 **Memory Bank** 在项目移动或克隆后仍指向同一个记忆归属。
+_Avoid_: 项目名、仓库路径
+
+**Memory Provenance**:
+一条 **Memory** 的来源与信任边界标记，用于决定它能否被引用以及怎样被引用。
+_Avoid_: 标签、元数据
+
+**Memory Governance**:
+查看、修正、删除和清空 **Memory Bank** 的控制能力。
+_Avoid_: 记忆管理、记忆维护
 
 **Turn**:
 从一次用户输入开始，到 **Agent** 给出最终回答为止的完整过程。
