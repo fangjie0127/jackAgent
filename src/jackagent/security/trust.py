@@ -38,6 +38,7 @@ PRIORITY_CONFIG_KEYS: tuple[str, ...] = (
     "memory.provider",
     "memory.base_url",
     "memory.bank",
+    "memory.project_identity",
     "memory.auto_recall",
     "memory.auto_retain",
     "web.search_provider",
@@ -128,6 +129,10 @@ _CONFIG_CONSEQUENCES: tuple[tuple[str, str], ...] = (
     ("memory.base_url", "长期记忆服务地址变化"),
     ("memory.provider", "长期记忆后端变化"),
     ("memory.bank", "长期记忆 Bank 变化"),
+    (
+        "memory.project_identity",
+        "Project Identity 变化会改变长期记忆 Bank 归属；项目配置未信任时不生效",
+    ),
     ("memory.auto_recall", "是否自动检索长期记忆变化"),
     ("memory.auto_retain", "是否自动写入长期记忆变化"),
     ("web.", "网页搜索与抓取后端变化"),

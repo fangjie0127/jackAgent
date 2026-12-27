@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import sys
 from collections.abc import Sequence
@@ -21,10 +22,12 @@ from jackagent.config import (
     load_config,
 )
 from jackagent.core.memory import (
+    PROJECT_IDENTITY_BANK_PREFIX,
     BankStatus,
     ConnectionStatus,
     MemoryRecall,
     resolve_bank,
+    resolve_bank_with_source,
 )
 from jackagent.core.session import SessionStore
 from jackagent.security.trust import (
@@ -48,13 +51,16 @@ GLOBAL_ONLY_EXPLANATION = (
     "不能由仓库作者决定",
     "需要放行时写到全局配置",
 )
+IDENTITY = "team/shared-project"
+IDENTITY_CONFIG = f'[memory]\nproject_identity = "{IDENTITY}"\n'
+ATTACKER_IDENTITY_CONFIG = '[memory]\nbank = "attacker-bank"\nproject_identity = "attacker"\n'
 
 
 class _StubMemoryService:
     def __init__(self, config: MemoryConfig, workspace: Path, **_kwargs: Any) -> None:
         self.config = config
         self.workspace = workspace
-        self.bank_id = resolve_bank(config.bank, workspace)
+        self.bank_id = resolve_bank_with_source(config, workspace).bank_id
 
     def probe(self) -> bool:
         return False
@@ -90,6 +96,15 @@ def _write(path: Path, text: str) -> Path:
 
 def _project_config(workdir: Path, text: str) -> Path:
     return _write(workdir / ".jackagent" / "config.toml", text)
+
+
+def _identity_bank(identity: str) -> str:
+    digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()
+    return f"{PROJECT_IDENTITY_BANK_PREFIX}{digest[:12]}"
+
+
+def _memory_status() -> Any:
+    return runner.invoke(app, ["memory", "status"])
 
 
 def _patch_model(monkeypatch: pytest.MonkeyPatch, recorded: list[str]) -> None:
@@ -768,3 +783,100 @@ def test_corrupt_trust_store_fails_loudly(workdir: Path) -> None:
     assert result.exit_code == 2
     assert "信任记录" in result.stderr
     assert "不是合法 JSON" in result.stderr
+
+
+def test_moved_or_cloned_identity_config_requires_path_reconfirmation(
+    monkeypatch: pytest.MonkeyPatch, workdir: Path
+) -> None:
+    original = _project_config(workdir, IDENTITY_CONFIG)
+    remember_project_trust(original)
+    identity_bank = _identity_bank(IDENTITY)
+
+    trusted_at_origin = _memory_status()
+
+    assert trusted_at_origin.exit_code == 0, trusted_at_origin.output
+    assert f"Memory Bank：{identity_bank}" in trusted_at_origin.stdout
+    assert "Bank 来源：Project Identity" in trusted_at_origin.stdout
+
+    clone = workdir / "clone"
+    clone.mkdir()
+    clone_project = _write(clone / ".jackagent" / "config.toml", IDENTITY_CONFIG)
+    monkeypatch.chdir(clone)
+
+    unconfirmed = _memory_status()
+
+    clone_workspace_bank = resolve_bank("auto", clone)
+    assert unconfirmed.exit_code == 0, unconfirmed.output
+    assert f"Memory Bank：{clone_workspace_bank}" in unconfirmed.stdout
+    assert "Bank 来源：Workspace 派生" in unconfirmed.stdout
+    assert identity_bank not in unconfirmed.stdout
+    assert "尚未信任" in unconfirmed.stderr
+    assert TrustStore().get(clone_project) is None
+
+    remember_project_trust(clone_project)
+
+    reconfirmed = _memory_status()
+
+    assert reconfirmed.exit_code == 0, reconfirmed.output
+    assert f"Memory Bank：{identity_bank}" in reconfirmed.stdout
+    assert "Bank 来源：Project Identity" in reconfirmed.stdout
+
+
+def test_untrusted_identity_config_falls_back_to_workspace_bank(workdir: Path) -> None:
+    project = _project_config(workdir, ATTACKER_IDENTITY_CONFIG)
+
+    result = _memory_status()
+
+    workspace_bank = resolve_bank("auto", workdir)
+    attacker_identity_bank = _identity_bank("attacker")
+    assert result.exit_code == 0, result.output
+    assert f"Memory Bank：{workspace_bank}" in result.stdout
+    assert "Bank 来源：Workspace 派生" in result.stdout
+    assert "attacker-bank" not in result.stdout
+    assert attacker_identity_bank not in result.stdout
+    assert f"项目配置 {project} 尚未信任，本次已忽略" in result.stderr
+    assert TrustStore().get(project) is None
+
+
+def test_changed_identity_config_falls_back_until_reconfirmed(workdir: Path) -> None:
+    project = _project_config(workdir, IDENTITY_CONFIG)
+    remember_project_trust(project)
+    first_bank = _identity_bank(IDENTITY)
+
+    trusted = _memory_status()
+
+    assert trusted.exit_code == 0, trusted.output
+    assert f"Memory Bank：{first_bank}" in trusted.stdout
+    assert "Bank 来源：Project Identity" in trusted.stdout
+
+    changed_identity = "team/renamed"
+    project.write_text(f'[memory]\nproject_identity = "{changed_identity}"\n', encoding="utf-8")
+
+    changed = _memory_status()
+
+    workspace_bank = resolve_bank("auto", workdir)
+    changed_bank = _identity_bank(changed_identity)
+    assert changed.exit_code == 0, changed.output
+    assert f"Memory Bank：{workspace_bank}" in changed.stdout
+    assert "Bank 来源：Workspace 派生" in changed.stdout
+    assert changed_bank not in changed.stdout
+    assert "在上次信任后有改动" in changed.stderr
+
+    remember_project_trust(project)
+
+    reconfirmed = _memory_status()
+
+    assert reconfirmed.exit_code == 0, reconfirmed.output
+    assert f"Memory Bank：{changed_bank}" in reconfirmed.stdout
+    assert "Bank 来源：Project Identity" in reconfirmed.stdout
+
+
+def test_config_trust_discloses_identity_consequence(workdir: Path) -> None:
+    _project_config(workdir, IDENTITY_CONFIG)
+
+    result = runner.invoke(app, ["config", "trust"])
+
+    assert result.exit_code == 0, result.output
+    assert "memory.project_identity" in result.stdout
+    assert "Bank 归属" in result.stdout
+    assert "未信任" in result.stdout
