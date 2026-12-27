@@ -376,7 +376,24 @@ class MemoryConfig(BaseModel):
     auto_retain: bool = True
     recall_budget: Literal["low", "mid", "high"] = "mid"
     recall_max_tokens: int = Field(default=4096, gt=0)
+    retention_mode: Literal["durable", "raw_debug"] = "durable"
+    max_retain_chars: int = Field(default=4096, gt=0)
+    max_fact_chars: int = Field(default=512, gt=0)
     retain_ai: bool = False
+
+    @model_validator(mode="after")
+    def _validate_retention_mode(self) -> MemoryConfig:
+        explicit_mode = "retention_mode" in self.model_fields_set
+        if self.retain_ai and explicit_mode and self.retention_mode == "durable":
+            raise ValueError(
+                "retain_ai = true 与 retention_mode = 'durable' 语义冲突："
+                "保留完整对话请显式设置 retention_mode = 'raw_debug'，"
+                "并删除 retain_ai；durable 模式请删除 retain_ai"
+            )
+        if self.retain_ai and not explicit_mode:
+            # Why: retain_ai 是 raw_debug 的旧写法别名，只在没有显式选择模式时生效。
+            self.retention_mode = "raw_debug"
+        return self
 
 
 class ObservabilityConfig(BaseModel):

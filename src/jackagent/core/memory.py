@@ -6,12 +6,17 @@ import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 from hindsight_client import Hindsight
 
 from jackagent.config import MemoryConfig
-from jackagent.security.redact import redact_string
+from jackagent.core.memory_retention import (
+    SOURCE_TAGS,
+    RetentionMode,
+    RetentionSource,
+    plan_retention,
+)
 
 MEMORY_BLOCK_HEADER = "【长期记忆】"
 MEMORY_BLOCK_FOOTER = "【长期记忆结束】"
@@ -46,12 +51,6 @@ def compose_user_content(user_text: str, memory_block: str) -> str:
     if not memory_block:
         return user_text
     return f"{memory_block}\n\n{user_text}"
-
-
-def build_retain_content(user_text: str, assistant_text: str, retain_ai: bool) -> str:
-    if not retain_ai:
-        return redact_string(user_text)
-    return redact_string(f"用户：{user_text}\n助手：{assistant_text}")
 
 
 class MemoryClient(Protocol):
@@ -106,11 +105,16 @@ class MemoryRecall:
         return len(self.block)
 
 
+RetainState = Literal["accepted", "rejected", "unavailable"]
+
+
 @dataclass(frozen=True)
-class MemoryRetain:
+class MemoryRetainOutcome:
+    state: RetainState
     bank: str
-    chars: int
-    operation_id: str | None
+    chars: int = 0
+    operation_id: str | None = None
+    reason: str | None = None
 
 
 class MemoryService:
@@ -206,20 +210,21 @@ class MemoryService:
             return NO_MEMORIES_TEXT
         return text
 
-    def retain_turn(self, user_text: str, assistant_text: str) -> MemoryRetain | None:
-        content = build_retain_content(user_text, assistant_text, self._config.retain_ai)
-        tags = ["source:chat", f"workspace:{self._workspace.name or 'root'}"]
-        try:
-            response = self._client.retain(
-                bank_id=self._bank_id,
-                content=content,
-                tags=tags,
-                retain_async=True,
-            )
-        except Exception as exc:
-            self._warn(f"长期记忆写入失败：{_error_text(exc)}。已跳过本次 retain。")
-            return None
-        return MemoryRetain(self._bank_id, len(content), _operation_id(response))
+    def retain_turn(self, user_text: str, assistant_text: str) -> MemoryRetainOutcome:
+        mode: RetentionMode = self._config.retention_mode
+        turn_text = (
+            f"用户：{user_text}\n助手：{assistant_text}" if mode == "raw_debug" else user_text
+        )
+        decision = plan_retention(
+            turn_text,
+            mode=mode,
+            source="chat",
+            max_retain_chars=self._config.max_retain_chars,
+            max_fact_chars=self._config.max_fact_chars,
+        )
+        if decision.outcome == "rejected":
+            return MemoryRetainOutcome("rejected", self._bank_id, reason=decision.reason)
+        return self._retain_facts(decision.facts, decision.source)
 
     def retain_memory(
         self,
@@ -228,14 +233,21 @@ class MemoryService:
         context: str | None = None,
         tags: list[str] | None = None,
         timestamp: str | None = None,
-    ) -> MemoryRetain | None:
-        resolved_tags = ["source:model", f"workspace:{self._workspace.name or 'root'}"]
-        if tags:
-            resolved_tags.extend(tags)
+    ) -> MemoryRetainOutcome:
+        decision = plan_retention(
+            content,
+            mode="durable",
+            source="model",
+            max_retain_chars=self._config.max_retain_chars,
+            max_fact_chars=self._config.max_fact_chars,
+        )
+        if decision.outcome == "rejected":
+            return MemoryRetainOutcome("rejected", self._bank_id, reason=decision.reason)
+        resolved_tags = self._normalize_model_tags(tags)
         try:
             response = self._client.retain(
                 bank_id=self._bank_id,
-                content=content,
+                content=decision.facts[0],
                 tags=resolved_tags,
                 retain_async=True,
                 context=context,
@@ -243,8 +255,41 @@ class MemoryService:
             )
         except Exception as exc:
             self._warn(f"长期记忆写入失败：{_error_text(exc)}。已跳过本次 retain。")
-            return None
-        return MemoryRetain(self._bank_id, len(content), _operation_id(response))
+            return MemoryRetainOutcome("unavailable", self._bank_id)
+        return MemoryRetainOutcome(
+            "accepted",
+            self._bank_id,
+            len(decision.facts[0]),
+            _operation_id(response),
+        )
+
+    def _retain_facts(self, facts: tuple[str, ...], source: RetentionSource) -> MemoryRetainOutcome:
+        tags = [SOURCE_TAGS[source], f"workspace:{self._workspace.name or 'root'}"]
+        total_chars = 0
+        operation_id: str | None = None
+        for fact in facts:
+            try:
+                response = self._client.retain(
+                    bank_id=self._bank_id,
+                    content=fact,
+                    tags=tags,
+                    retain_async=True,
+                )
+            except Exception as exc:
+                self._warn(f"长期记忆写入失败：{_error_text(exc)}。已跳过本次 retain。")
+                return MemoryRetainOutcome("unavailable", self._bank_id)
+            total_chars += len(fact)
+            operation_id = _operation_id(response)
+        return MemoryRetainOutcome("accepted", self._bank_id, total_chars, operation_id)
+
+    def _normalize_model_tags(self, tags: list[str] | None) -> list[str]:
+        resolved = ["source:model", f"workspace:{self._workspace.name or 'root'}"]
+        for tag in tags or []:
+            if not isinstance(tag, str) or tag.startswith(("source:", "workspace:")):
+                continue
+            if tag not in resolved:
+                resolved.append(tag)
+        return resolved
 
 
 def _stderr_warn(message: str) -> None:

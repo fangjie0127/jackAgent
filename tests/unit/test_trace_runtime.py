@@ -288,7 +288,7 @@ def test_memory_recall_and_retain_spans_include_bank_and_metrics(
     fake = ScriptedChatModel(script=[AIMessage(content="你偏好 Python")])
     runtime, session = _make_runtime(workdir, fake, config=config, memory=service)
 
-    list(runtime.run_turn("我的偏好？"))
+    list(runtime.run_turn("我偏好使用 Python"))
 
     records = _read_records(_trace_path(home_dir, session.meta.id))
     assert _single(records, "session")["memory_bank"] == service.bank_id
@@ -318,7 +318,7 @@ def test_memory_failure_spans_mark_ok_false(home_dir: Path, workdir: Path) -> No
     fake = ScriptedChatModel(script=[AIMessage(content="回答")])
     runtime, session = _make_runtime(workdir, fake, config=config, memory=service)
 
-    list(runtime.run_turn("你好"))
+    list(runtime.run_turn("我偏好使用 uv 管理依赖"))
 
     records = _read_records(_trace_path(home_dir, session.meta.id))
     memory_spans = _spans(records, "memory")

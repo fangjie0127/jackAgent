@@ -819,31 +819,44 @@ class SessionRuntime:
         if self._memory is None or not self._config.memory.auto_retain:
             return
         started = time.monotonic()
-        retained = self._memory.retain_turn(user_text, assistant_text)
+        outcome = self._memory.retain_turn(user_text, assistant_text)
         duration_ms = _elapsed_ms(started)
-        if retained is None:
+        if outcome.state == "unavailable":
             self._tracer.record(
                 "memory",
                 name="retain",
                 bank=self._memory.bank_id,
                 ok=False,
                 duration_ms=duration_ms,
+                outcome="unavailable",
+            )
+            return
+        if outcome.state == "rejected":
+            self._tracer.record(
+                "memory",
+                name="retain",
+                bank=self._memory.bank_id,
+                ok=True,
+                duration_ms=duration_ms,
+                outcome="rejected",
+                reason=outcome.reason,
             )
             return
         self._session.append_memory_retain(
-            bank=retained.bank,
-            chars=retained.chars,
-            operation_id=retained.operation_id,
+            bank=outcome.bank,
+            chars=outcome.chars,
+            operation_id=outcome.operation_id,
         )
         fields: dict[str, Any] = {
             "name": "retain",
-            "bank": retained.bank,
-            "chars": retained.chars,
+            "bank": outcome.bank,
+            "chars": outcome.chars,
             "ok": True,
             "duration_ms": duration_ms,
+            "outcome": "accepted",
         }
-        if retained.operation_id is not None:
-            fields["operation_id"] = retained.operation_id
+        if outcome.operation_id is not None:
+            fields["operation_id"] = outcome.operation_id
         self._tracer.record("memory", **fields)
 
     def _create_model(self, model_config: ModelConfig, model_name: str) -> BaseChatModel:

@@ -10,11 +10,16 @@ from jackagent.core.memory import (
     BankStatus,
     ConnectionStatus,
     MemoryService,
-    build_retain_content,
     compose_user_content,
     format_memory_block,
     memory_enabled,
     resolve_bank,
+)
+from jackagent.core.memory_retention import (
+    REASON_CREDENTIAL,
+    REASON_NO_DURABLE_CONTENT,
+    REASON_TOO_LONG,
+    plan_retention,
 )
 from tests.unit.fakes import FakeHindsightClient
 
@@ -82,21 +87,104 @@ def test_compose_user_content_places_memory_block_before_user_text() -> None:
     assert composed == f"{block}\n\n你好"
 
 
-def test_build_retain_content_redacts_secrets_and_limits_to_user_by_default() -> None:
-    user_text = "我的 key 是 sk-1234567890abcdef"
-    assistant_text = "收到，助手回复里的 sk-abcdefghijklmnop 也要脱敏"
+def test_plan_retention_durable_mode_extracts_atomic_facts_and_drops_noise() -> None:
+    turn = (
+        "我偏好使用 uv 管理依赖。项目测试用 pytest。帮我在 /tmp/build-9 修一下这个 bug："
+        "```python\nprint('hi')\n```"
+    )
+    decision = plan_retention(
+        turn,
+        mode="durable",
+        source="chat",
+        max_retain_chars=4096,
+        max_fact_chars=512,
+    )
+    assert decision.outcome == "accepted"
+    assert decision.source == "chat"
+    assert decision.facts == ("用户偏好使用 uv 管理依赖", "项目测试用 pytest")
+    assert decision.reason is None
 
-    user_only = build_retain_content(user_text, assistant_text, False)
-    assert "sk-1234567890abcdef" not in user_only
-    assert "***" in user_only
-    assert assistant_text not in user_only
 
-    with_ai = build_retain_content(user_text, assistant_text, True)
-    assert with_ai.startswith("用户：")
-    assert "\n助手：" in with_ai
-    assert "sk-1234567890abcdef" not in with_ai
-    assert "sk-abcdefghijklmnop" not in with_ai
-    assert "***" in with_ai
+def test_plan_retention_durable_mode_rejects_temporary_and_question_content() -> None:
+    for turn in ("帮我在 /tmp/demo 目录里跑一下测试", "我的偏好是什么？"):
+        decision = plan_retention(
+            turn,
+            mode="durable",
+            source="chat",
+            max_retain_chars=4096,
+            max_fact_chars=512,
+        )
+        assert decision.outcome == "rejected"
+        assert decision.facts == ()
+        assert decision.reason == REASON_NO_DURABLE_CONTENT
+
+
+def test_plan_retention_rejects_oversized_and_credential_content() -> None:
+    oversized = "项目使用 uv。" + "细节" * 4096
+    long_decision = plan_retention(
+        oversized,
+        mode="durable",
+        source="chat",
+        max_retain_chars=4096,
+        max_fact_chars=512,
+    )
+    assert long_decision.outcome == "rejected"
+    assert long_decision.reason == REASON_TOO_LONG
+
+    credential = plan_retention(
+        "记住：我的数据库密码是 hunter2",
+        mode="durable",
+        source="chat",
+        max_retain_chars=4096,
+        max_fact_chars=512,
+    )
+    assert credential.outcome == "rejected"
+    assert credential.reason == REASON_CREDENTIAL
+
+
+def test_plan_retention_raw_debug_mode_returns_whole_redacted_turn() -> None:
+    turn = "用户：我的 key 是 sk-1234567890abcdef\n助手：收到，已记下。"
+    decision = plan_retention(
+        turn,
+        mode="raw_debug",
+        source="chat",
+        max_retain_chars=4096,
+        max_fact_chars=512,
+    )
+    assert decision.outcome == "accepted"
+    assert decision.source == "raw_debug"
+    assert decision.facts == ("用户：我的 key 是 ***\n助手：收到，已记下。",)
+
+
+def test_plan_retention_explicit_remember_normalizes_user_provenance() -> None:
+    decision = plan_retention(
+        "记住：我的部署服务器是 deploy.example.com",
+        mode="durable",
+        source="chat",
+        max_retain_chars=4096,
+        max_fact_chars=512,
+    )
+    assert decision.outcome == "accepted"
+    assert decision.source == "user"
+    assert decision.facts == ("用户的部署服务器是 deploy.example.com",)
+
+
+def test_memory_config_rejects_retain_ai_with_explicit_durable_mode() -> None:
+    with pytest.raises(ValueError, match="retention_mode"):
+        MemoryConfig(retention_mode="durable", retain_ai=True)
+
+
+def test_memory_config_retain_ai_alias_resolves_to_raw_debug() -> None:
+    assert MemoryConfig(retain_ai=True).retention_mode == "raw_debug"
+    assert MemoryConfig(retention_mode="raw_debug", retain_ai=True).retention_mode == "raw_debug"
+    assert MemoryConfig().retention_mode == "durable"
+
+
+def test_memory_config_rejects_non_positive_retention_limits() -> None:
+    with pytest.raises(ValueError):
+        MemoryConfig(max_retain_chars=0)
+    with pytest.raises(ValueError):
+        MemoryConfig(max_fact_chars=-1)
 
 
 def test_probe_succeeds_when_version_endpoint_responds(workdir: Path) -> None:
@@ -209,24 +297,49 @@ def test_reflect_failure_warns_and_returns_none(workdir: Path) -> None:
     assert "boom" in warnings[0]
 
 
-def test_retain_turn_sends_redacted_content_tags_and_async_flag(workdir: Path) -> None:
+def test_retain_turn_sends_atomic_fact_with_tags_and_async_flag(workdir: Path) -> None:
     client = FakeHindsightClient()
     warnings: list[str] = []
     service = _service(workdir, client, warnings=warnings)
 
-    result = service.retain_turn("我的 key 是 sk-1234567890abcdef", "已收到")
-    assert result is not None
+    result = service.retain_turn("我偏好使用 uv 管理依赖", "已收到")
+    assert result.state == "accepted"
     assert result.bank == service.bank_id
     assert result.operation_id == "op-1"
     assert len(client.retain_calls) == 1
     call = client.retain_calls[0]
     assert call["bank_id"] == service.bank_id
-    assert "sk-1234567890abcdef" not in call["content"]
-    assert "***" in call["content"]
+    assert call["content"] == "用户偏好使用 uv 管理依赖"
     assert call["tags"] == ["source:chat", f"workspace:{workdir.name}"]
     assert call["retain_async"] is True
     assert result.chars == len(call["content"])
     assert warnings == []
+
+
+def test_retain_turn_rejects_temporary_turn_without_backend_call(workdir: Path) -> None:
+    client = FakeHindsightClient()
+    warnings: list[str] = []
+    service = _service(workdir, client, warnings=warnings)
+
+    result = service.retain_turn("帮我在 /tmp/demo 目录里跑一下测试", "已运行")
+    assert result.state == "rejected"
+    assert result.reason == REASON_NO_DURABLE_CONTENT
+    assert client.retain_calls == []
+    assert warnings == []
+
+
+def test_retain_turn_rejects_oversized_turn_without_backend_call(workdir: Path) -> None:
+    client = FakeHindsightClient()
+    service = _service(
+        workdir,
+        client,
+        config=MemoryConfig(max_retain_chars=64),
+    )
+
+    result = service.retain_turn("我偏好使用 uv" + "细节" * 64, "已收到")
+    assert result.state == "rejected"
+    assert result.reason == REASON_TOO_LONG
+    assert client.retain_calls == []
 
 
 def test_retain_turn_includes_assistant_when_configured(workdir: Path) -> None:
@@ -234,9 +347,10 @@ def test_retain_turn_includes_assistant_when_configured(workdir: Path) -> None:
     service = _service(workdir, client, config=MemoryConfig(retain_ai=True))
 
     result = service.retain_turn("记住这个", "好的，记住了")
-    assert result is not None
+    assert result.state == "accepted"
     call = client.retain_calls[-1]
     assert call["content"] == "用户：记住这个\n助手：好的，记住了"
+    assert call["tags"] == ["source:raw_debug", f"workspace:{workdir.name}"]
 
 
 def test_retain_turn_operation_id_falls_back_to_operation_ids(workdir: Path) -> None:
@@ -244,23 +358,24 @@ def test_retain_turn_operation_id_falls_back_to_operation_ids(workdir: Path) -> 
     client.operation_id = None
     client.operation_ids = ["op-a", "op-b"]
     service = _service(workdir, client)
-    result = service.retain_turn("你好", "回答")
-    assert result is not None
+    result = service.retain_turn("我偏好使用 uv", "回答")
+    assert result.state == "accepted"
     assert result.operation_id == "op-a"
 
     client.operation_ids = None
-    no_id_result = service.retain_turn("你好", "回答")
-    assert no_id_result is not None
+    no_id_result = service.retain_turn("我偏好使用 uv", "回答")
+    assert no_id_result.state == "accepted"
     assert no_id_result.operation_id is None
 
 
-def test_retain_turn_failure_warns_and_returns_none(workdir: Path) -> None:
+def test_retain_turn_failure_warns_and_reports_unavailable(workdir: Path) -> None:
     client = FakeHindsightClient()
     client.fail_retain = RuntimeError("down")
     warnings: list[str] = []
     service = _service(workdir, client, warnings=warnings)
 
-    assert service.retain_turn("你好", "回答") is None
+    outcome = service.retain_turn("我偏好使用 uv", "回答")
+    assert outcome.state == "unavailable"
     assert len(warnings) == 1
     assert "长期记忆写入失败" in warnings[0]
     assert "已跳过本次 retain" in warnings[0]
@@ -290,13 +405,13 @@ def test_retain_memory_uses_model_source_tags_and_optional_fields(workdir: Path)
     assert warnings == []
 
 
-def test_retain_memory_failure_warns_and_returns_none(workdir: Path) -> None:
+def test_retain_memory_failure_warns_and_reports_unavailable(workdir: Path) -> None:
     client = FakeHindsightClient()
     client.fail_retain = RuntimeError("down")
     warnings: list[str] = []
     service = _service(workdir, client, warnings=warnings)
 
-    assert service.retain_memory("用户偏好 uv") is None
+    assert service.retain_memory("用户偏好 uv").state == "unavailable"
     assert len(warnings) == 1
     assert "长期记忆写入失败" in warnings[0]
 
@@ -346,7 +461,7 @@ def test_rebind_updates_auto_bank_for_new_workspace(tmp_path: Path) -> None:
     assert service.bank_id == resolve_bank("auto", work_a)
     service.rebind(work_b)
     assert service.bank_id == resolve_bank("auto", work_b)
-    service.retain_turn("你好", "回答")
+    service.retain_turn("我偏好使用 uv", "回答")
     assert client.retain_calls[-1]["bank_id"] == resolve_bank("auto", work_b)
 
 
