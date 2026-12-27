@@ -71,6 +71,7 @@ from jackagent.core.skills import (
     CustomSkills,
     Mode,
     SkillName,
+    SkillsMetadataCache,
     discover_custom_skills,
     load_skill_prompt,
     resolve_skill,
@@ -272,6 +273,7 @@ class SessionRuntime:
         self._custom_skills: CustomSkills = discover_custom_skills()
         for warning in self._custom_skills.warnings:
             self._warn(warning)
+        self._skills_cache = SkillsMetadataCache()
         self._model: BaseChatModel
         self._agent = self._build_agent()
         self._langfuse = LangfuseReporter(config.observability, enabled=trace_enabled)
@@ -907,6 +909,7 @@ class SessionRuntime:
             mcp_tools=mcp_tools,
             web_tools=web_tools,
             skills_sources=self._skill_sources(),
+            skills_cache=self._skills_cache,
         )
 
     def _skill_sources(self) -> tuple[str, ...]:

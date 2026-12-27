@@ -1,11 +1,17 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from importlib import resources
 from pathlib import Path
+from typing import Any, Optional
+
+from deepagents.backends.protocol import BackendProtocol
+from deepagents.middleware.skills import SkillsMiddleware, SkillsState, SkillsStateUpdate
+from langchain_core.runnables import RunnableConfig
+from langgraph.runtime import Runtime
 
 USER_SKILLS_DIR = (".jackagent", "skills")
 _FRONTMATTER_PATTERN = re.compile(r"^---\s*\n(.*?)\n---\s*\n", re.DOTALL)
@@ -171,3 +177,62 @@ def _keyword_matches(lowered_text: str, keyword: str) -> bool:
         pattern = rf"(?<![a-z0-9_]){re.escape(lowered_keyword)}(?![a-z0-9_])"
         return re.search(pattern, lowered_text) is not None
     return lowered_keyword in lowered_text
+
+
+class SkillsMetadataCache:
+    def __init__(self) -> None:
+        self._update: SkillsStateUpdate | None = None
+
+    def get(self) -> SkillsStateUpdate | None:
+        return self._update
+
+    def set(self, update: SkillsStateUpdate) -> None:
+        self._update = update
+
+
+class CachingSkillsMiddleware(SkillsMiddleware):
+    def __init__(
+        self,
+        *,
+        backend: BackendProtocol,
+        sources: Sequence[str],
+        cache: SkillsMetadataCache,
+    ) -> None:
+        super().__init__(backend=backend, sources=sources)
+        self._cache = cache
+
+    @property
+    def name(self) -> str:
+        return "SkillsMiddleware"
+
+    def before_agent(
+        self,
+        state: SkillsState,
+        runtime: Runtime,
+        config: Optional[RunnableConfig] = None,  # noqa: UP045
+    ) -> Any:
+        if state.get("skills_metadata") is not None:
+            return None
+        cached = self._cache.get()
+        if cached is not None:
+            return cached
+        update = super().before_agent(state, runtime, config or {})
+        if update is not None:
+            self._cache.set(update)
+        return update
+
+    async def abefore_agent(
+        self,
+        state: SkillsState,
+        runtime: Runtime,
+        config: Optional[RunnableConfig] = None,  # noqa: UP045
+    ) -> Any:
+        if state.get("skills_metadata") is not None:
+            return None
+        cached = self._cache.get()
+        if cached is not None:
+            return cached
+        update = await super().abefore_agent(state, runtime, config or {})
+        if update is not None:
+            self._cache.set(update)
+        return update
