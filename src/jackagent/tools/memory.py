@@ -69,7 +69,12 @@ def create_memory_tools(service: MemoryService) -> list[BaseTool]:
             tags=tags,
             timestamp=timestamp,
         )
-        if retained is None:
+        if retained.state == "rejected":
+            return json.dumps(
+                {"ok": False, "error": "content_rejected", "reason": retained.reason},
+                ensure_ascii=False,
+            )
+        if retained.state == "unavailable":
             return json.dumps(
                 {"ok": False, "error": MEMORY_UNAVAILABLE_ERROR},
                 ensure_ascii=False,

@@ -109,6 +109,47 @@ def test_hindsight_retain_tool_writes_content_and_returns_operation_id(workdir: 
     assert call["retain_async"] is True
 
 
+def test_hindsight_retain_tool_normalizes_tags_and_keeps_canonical_source(workdir: Path) -> None:
+    client = FakeHindsightClient()
+    tools = _tools(_service(workdir, client))
+
+    tools["hindsight_retain"].invoke(
+        {
+            "content": "用户偏好 uv",
+            "tags": ["source:chat", "workspace:elsewhere", "topic:tooling"],
+        }
+    )
+    call = client.retain_calls[-1]
+    assert call["tags"] == ["source:model", f"workspace:{workdir.name}", "topic:tooling"]
+    assert client.retain_calls == [call]
+
+
+def test_hindsight_retain_tool_rejects_oversized_content_without_backend_call(
+    workdir: Path,
+) -> None:
+    client = FakeHindsightClient()
+    tools = _tools(_service(workdir, client))
+
+    result = tools["hindsight_retain"].invoke({"content": "项目使用 uv。" + "细节" * 4096})
+    assert json.loads(result) == {"ok": False, "error": "content_rejected", "reason": "too_long"}
+    assert client.retain_calls == []
+
+
+def test_hindsight_retain_tool_rejects_credential_content_without_backend_call(
+    workdir: Path,
+) -> None:
+    client = FakeHindsightClient()
+    tools = _tools(_service(workdir, client))
+
+    result = tools["hindsight_retain"].invoke({"content": "记住 API key 是 sk-1234567890abcdef"})
+    payload = json.loads(result)
+    assert payload["ok"] is False
+    assert payload["error"] == "content_rejected"
+    assert payload["reason"] == "credential"
+    assert client.retain_calls == []
+    assert "sk-1234567890abcdef" not in result
+
+
 def test_hindsight_retain_tool_reports_unavailable_service(workdir: Path) -> None:
     client = FakeHindsightClient()
     client.fail_retain = RuntimeError("down")
