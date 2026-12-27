@@ -86,13 +86,44 @@
 
 | Requirement | Phase | Status |
 |-------------|-------|--------|
-| Pending roadmap creation | — | Pending |
+| RET-01 | Phase 1 | Pending |
+| RET-02 | Phase 1 | Pending |
+| RET-03 | Phase 1 | Pending |
+| RET-04 | Phase 1 | Pending |
+| RET-05 | Phase 1 | Pending |
+| SAFE-01 | Phase 1 | Pending |
+| SAFE-02 | Phase 1 | Pending |
+| SAFE-03 | Phase 1 | Pending |
+| SAFE-04 | Phase 1 | Pending |
+| SAFE-05 | Phase 3 | Pending |
+| SAFE-06 | Phase 3 | Pending |
+| SAFE-07 | Phase 3 | Pending |
+| IDENT-01 | Phase 2 | Pending |
+| IDENT-02 | Phase 2 | Pending |
+| IDENT-03 | Phase 2 | Pending |
+| IDENT-04 | Phase 2 | Pending |
+| GOV-01 | Phase 3 | Pending |
+| GOV-02 | Phase 3 | Pending |
+| GOV-03 | Phase 3 | Pending |
+| GOV-04 | Phase 3 | Pending |
+| GOV-05 | Phase 3 | Pending |
+| GOV-06 | Phase 3 | Pending |
+| OBS-01 | Phase 4 | Pending |
+| OBS-02 | Phase 4 | Pending |
+| OBS-03 | Phase 4 | Pending |
+| OBS-04 | Phase 4 | Pending |
+| VAL-01 | Phase 4 | Pending |
+| VAL-02 | Phase 4 | Pending |
+| VAL-03 | Phase 4 | Pending |
+| VAL-04 | Phase 4 | Pending |
+| VAL-05 | Phase 4 | Pending |
+| VAL-06 | Phase 4 | Pending |
 
 **Coverage:**
-- v1 requirements: 31 total
-- Mapped to phases: 0
-- Unmapped: 31 ⚠️
+- v1 requirements: 32 total
+- Mapped to phases: 32
+- Unmapped: 0 ✓
 
 ---
 *Requirements defined: 2026-12-27*
-*Last updated: 2026-12-27 after initial definition*
+*Last updated: 2026-12-27 after roadmap traceability update*
