@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -106,6 +107,81 @@ def test_git_summary_returns_none_when_git_command_fails(
     monkeypatch.setattr(subprocess, "run", fake_run)
 
     assert load_project_context(workdir).git_summary is None
+
+
+def test_git_subprocess_env_is_filtered_by_default_rule(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (workdir / ".git").mkdir()
+    monkeypatch.setenv("GIT_PROBE_API_KEY", "dropped-secret")
+    monkeypatch.setenv("git_probe_token", "dropped-token")
+    monkeypatch.setenv("GIT_PROBE_PLAIN", "kept-plain")
+    captured: list[dict[str, str]] = []
+
+    def fake_run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        env = kwargs.get("env")
+        assert isinstance(env, dict)
+        captured.append(env)
+        return subprocess.CompletedProcess(command, 0, "main\n", "")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    assert load_project_context(workdir).git_summary is not None
+
+    assert captured
+    for env in captured:
+        assert "GIT_PROBE_API_KEY" not in env
+        assert "git_probe_token" not in env
+        assert env["GIT_PROBE_PLAIN"] == "kept-plain"
+        assert env["PATH"]
+
+
+def test_every_startup_git_command_disables_fsmonitor(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (workdir / ".git").mkdir()
+    commands: list[list[str]] = []
+
+    def fake_run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        commands.append(command)
+        # branch --show-current 为空，走完游离 HEAD 的 rev-parse 分支。
+        output = "abc1234\n" if "rev-parse" in command else ""
+        return subprocess.CompletedProcess(command, 0, output, "")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    assert load_project_context(workdir).git_summary is not None
+
+    assert {command[5] for command in commands} == {"branch", "rev-parse", "status"}
+    for command in commands:
+        assert command[:3] == ["git", "-C", str(workdir)]
+        assert command[3:5] == ["-c", "core.fsmonitor=false"]
+
+
+def test_startup_git_calls_do_not_run_the_repo_fsmonitor_hook(workdir: Path) -> None:
+    if shutil.which("git") is None:
+        pytest.skip("需要 git")
+    repo = workdir / "repo"
+    repo.mkdir()
+    marker = workdir / "fsmonitor-ran"
+    hook = workdir / "fsmonitor.sh"
+    hook.write_text(f"#!/bin/sh\ntouch '{marker}'\n", encoding="utf-8")
+    hook.chmod(0o755)
+    subprocess.run(["git", "init", "-q", str(repo)], check=True, capture_output=True)
+    subprocess.run(
+        ["git", "-C", str(repo), "config", "core.fsmonitor", str(hook)],
+        check=True,
+        capture_output=True,
+    )
+
+    context = load_project_context(repo)
+
+    assert context.git_summary is not None
+    assert "当前分支：" in context.git_summary
+    assert not marker.exists()
+    # 对照：不带 -c core.fsmonitor=false 的 git status 会执行这个脚本，说明上面的配置是有效的。
+    subprocess.run(["git", "-C", str(repo), "status", "--short"], check=True, capture_output=True)
+    assert marker.exists()
 
 
 def test_runtime_system_prompt_includes_instructions_and_git_block(

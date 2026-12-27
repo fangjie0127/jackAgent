@@ -12,6 +12,7 @@ from jackagent import cli as cli_module
 from jackagent.cli import app
 from jackagent.config import MemoryConfig
 from jackagent.core.memory import MemoryService
+from jackagent.security.trust import remember_project_trust
 from jackagent.tools import office as office_module
 from tests.unit.fakes import FakeHindsightClient, ScriptedChatModel
 
@@ -39,8 +40,14 @@ def _write(path: Path, text: str) -> Path:
     return path
 
 
+def _write_trusted(path: Path, text: str) -> Path:
+    written = _write(path, text)
+    remember_project_trust(written)
+    return written
+
+
 def _write_config(workdir: Path, extra: str) -> None:
-    _write(workdir / ".jackagent" / "config.toml", "[memory]\nenabled = false\n" + extra)
+    _write_trusted(workdir / ".jackagent" / "config.toml", "[memory]\nenabled = false\n" + extra)
 
 
 def _stdio_server_toml(name: str = "echo") -> str:
@@ -105,7 +112,7 @@ def test_tools_command_lists_mcp_tools_when_configured(
     monkeypatch: pytest.MonkeyPatch, workdir: Path
 ) -> None:
     _patch_memory(monkeypatch, FakeHindsightClient())
-    _write(workdir / ".jackagent" / "config.toml", _stdio_server_toml("echo"))
+    _write_trusted(workdir / ".jackagent" / "config.toml", _stdio_server_toml("echo"))
 
     result = runner.invoke(app, ["tools"])
 
@@ -120,7 +127,7 @@ def test_tools_command_survives_unavailable_mcp_server(
     monkeypatch: pytest.MonkeyPatch, workdir: Path
 ) -> None:
     _patch_memory(monkeypatch, FakeHindsightClient())
-    _write(
+    _write_trusted(
         workdir / ".jackagent" / "config.toml",
         '[mcp.servers.bad]\ncommand = "/nonexistent/mcp-binary-for-test"\ntimeout_s = 3.0\n',
     )

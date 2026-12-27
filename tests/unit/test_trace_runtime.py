@@ -235,13 +235,13 @@ def test_approval_remember_records_remember_decision_once(home_dir: Path, workdi
     fake = ScriptedChatModel(
         script=[
             _write_file_call("call_a", "a.txt"),
-            _write_file_call("call_b", "b.txt"),
+            _write_file_call("call_b", "a.txt"),
             AIMessage(content="完成"),
         ]
     )
     runtime, session = _make_runtime(workdir, fake, config=config, model_name="m", approve=approve)
 
-    list(runtime.run_turn("写两个文件"))
+    list(runtime.run_turn("写两次同一个文件"))
 
     assert len(asked) == 1
     records = _read_records(_trace_path(home_dir, session.meta.id))

@@ -15,6 +15,7 @@ from langchain_core.tools import BaseTool, InjectedToolCallId, tool
 
 from jackagent.core.session import save_session_output
 from jackagent.core.truncation import truncate_text
+from jackagent.security.env import filter_subprocess_env
 from jackagent.security.paths import WorkspaceBoundary, WorkspaceBoundaryError
 
 
@@ -24,6 +25,7 @@ class ShellSettings:
     session_id: str
     timeout_s: int
     max_output_chars: int
+    env_passthrough: tuple[str, ...]
 
 
 def create_run_shell_tool(settings: ShellSettings) -> BaseTool:
@@ -65,10 +67,15 @@ def create_run_shell_tool(settings: ShellSettings) -> BaseTool:
                 call_id=call_id,
             )
         started = time.monotonic()
+        env = filter_subprocess_env(os.environ, settings.env_passthrough)
+        # Why: shell 会沿用继承来的 PWD（只要它指向同一目录），固定成解析后的路径，
+        # 让 `cd ..` 这类逻辑路径与审批按 resolved_cwd 跟踪的结果一致。
+        env["PWD"] = str(resolved_cwd)
         process = subprocess.Popen(
             command,
             shell=True,
             cwd=resolved_cwd,
+            env=env,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,

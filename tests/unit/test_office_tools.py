@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import subprocess
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -45,17 +45,21 @@ def _completed(
 class _FakeProcess:
     def __init__(self, responses: Sequence[subprocess.CompletedProcess[str] | Exception]) -> None:
         self._responses = list(responses)
-        self.calls: list[tuple[list[str], int]] = []
+        self.calls: list[tuple[list[str], int, tuple[str, ...]]] = []
 
-    def __call__(self, args: list[str], timeout: int) -> subprocess.CompletedProcess[str]:
-        self.calls.append((list(args), timeout))
+    def __call__(
+        self, args: list[str], timeout: int, env_passthrough: Collection[str]
+    ) -> subprocess.CompletedProcess[str]:
+        self.calls.append((list(args), timeout, tuple(env_passthrough)))
         response = self._responses.pop(0)
         if isinstance(response, Exception):
             raise response
         return response
 
 
-def _tools(workdir: Path, *, view_max_rows: int = 500) -> dict[str, BaseTool]:
+def _tools(
+    workdir: Path, *, view_max_rows: int = 500, env_passthrough: tuple[str, ...] = ()
+) -> dict[str, BaseTool]:
     boundary = WorkspaceBoundary.from_paths(
         workdir,
         readonly_dirs=(session_tmp_dir(SESSION_ID),),
@@ -64,8 +68,12 @@ def _tools(workdir: Path, *, view_max_rows: int = 500) -> dict[str, BaseTool]:
         boundary=boundary,
         session_id=SESSION_ID,
         view_max_rows=view_max_rows,
+        env_passthrough=env_passthrough,
     )
     return {tool.name: tool for tool in create_office_tools(settings)}
+
+
+_FakeRun = Callable[[list[str], int, Collection[str]], subprocess.CompletedProcess[str]]
 
 
 def _call_tool(
@@ -93,7 +101,7 @@ def _payload(message: ToolMessage) -> dict[str, Any]:
 
 def _patch_officecli_supported(monkeypatch: pytest.MonkeyPatch) -> None:
     info = OfficeCliInfo(path="/usr/bin/officecli", version="1.0.137", supported=True)
-    monkeypatch.setattr(office_module, "detect_officecli", lambda: info)
+    monkeypatch.setattr(office_module, "detect_officecli", lambda env_passthrough: info)
 
 
 def _docx(workdir: Path, name: str = "report.docx") -> Path:
@@ -149,11 +157,14 @@ def _build_pdf(
     return bytes(out)
 
 
-def _runtime(workdir: Path, fake: ScriptedChatModel) -> SessionRuntime:
+def _runtime(
+    workdir: Path, fake: ScriptedChatModel, *, tools_config: dict[str, Any] | None = None
+) -> SessionRuntime:
     config = Config.model_validate(
         {
             "agent": {"approval": "auto"},
             "memory": {"auto_recall": False, "auto_retain": False},
+            **({"tools": tools_config} if tools_config else {}),
         }
     )
     session = SessionStore().create(cwd=workdir, workspace_extra_dirs=[], model="m")
@@ -189,6 +200,7 @@ def test_office_view_docx_builds_args_and_returns_success(
                 "--json",
             ],
             120,
+            (),
         )
     ]
     assert message.name == "office_view"
@@ -210,7 +222,7 @@ def test_office_create_builds_args_and_returns_path(
     message = _call_tool(tools["office_create"], {"path": "outputs/new.pptx"})
 
     target = (workdir / "outputs" / "new.pptx").resolve()
-    assert process.calls == [(["officecli", "create", str(target), "--json"], 120)]
+    assert process.calls == [(["officecli", "create", str(target), "--json"], 120, ())]
     assert target.parent.is_dir()
     assert message.name == "office_create"
     assert message.status == "success"
@@ -315,6 +327,7 @@ def test_office_edit_batch_absolutizes_document_path(
                 "--json",
             ],
             120,
+            (),
         )
     ]
     assert message.name == "office_edit"
@@ -372,6 +385,7 @@ def test_office_edit_merge_resolves_template_and_output(
                 "--json",
             ],
             120,
+            (),
         )
     ]
     assert message.status == "success"
@@ -783,8 +797,10 @@ def _render_process(
     calls: list[list[str]],
     *,
     create: bool = True,
-) -> Callable[[list[str], int], subprocess.CompletedProcess[str]]:
-    def run(args: list[str], timeout: int) -> subprocess.CompletedProcess[str]:
+) -> _FakeRun:
+    def run(
+        args: list[str], timeout: int, env_passthrough: Collection[str]
+    ) -> subprocess.CompletedProcess[str]:
         calls.append(list(args))
         if create:
             out_path = Path(args[args.index("-o") + 1])
@@ -897,8 +913,10 @@ def _png_render_process(
     calls: list[list[str]],
     *,
     create: bool = True,
-) -> Callable[[list[str], int], subprocess.CompletedProcess[str]]:
-    def run(args: list[str], timeout: int) -> subprocess.CompletedProcess[str]:
+) -> _FakeRun:
+    def run(
+        args: list[str], timeout: int, env_passthrough: Collection[str]
+    ) -> subprocess.CompletedProcess[str]:
         calls.append(list(args))
         if create:
             out_path = Path(args[args.index("-o") + 1])
@@ -1027,7 +1045,7 @@ PNG_COMPLETE = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16 + b"\x00\x00\x00\x00IEND\xaeB
 def _png_screenshot_failure_process(
     calls: list[list[str]],
     png_bytes: bytes | None,
-) -> Callable[[list[str], int], subprocess.CompletedProcess[str]]:
+) -> _FakeRun:
     envelope = json.dumps(
         {
             "success": False,
@@ -1038,7 +1056,9 @@ def _png_screenshot_failure_process(
         }
     )
 
-    def run(args: list[str], timeout: int) -> subprocess.CompletedProcess[str]:
+    def run(
+        args: list[str], timeout: int, env_passthrough: Collection[str]
+    ) -> subprocess.CompletedProcess[str]:
         calls.append(list(args))
         if png_bytes is not None:
             out_path = Path(args[args.index("-o") + 1])
@@ -1337,7 +1357,7 @@ def test_detect_officecli_returns_none_when_binary_missing(
 ) -> None:
     monkeypatch.setattr(office_module, "_officecli_path", lambda: None)
 
-    assert REAL_DETECT_OFFICECLI() is None
+    assert REAL_DETECT_OFFICECLI(()) is None
 
 
 def test_detect_officecli_reports_supported_version(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1345,10 +1365,10 @@ def test_detect_officecli_reports_supported_version(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(office_module, "_officecli_path", lambda: "/usr/bin/officecli")
     monkeypatch.setattr(office_module, "_run_process", process)
 
-    info = REAL_DETECT_OFFICECLI()
+    info = REAL_DETECT_OFFICECLI(("OFFICE_PROBE_KEY",))
 
     assert info == OfficeCliInfo(path="/usr/bin/officecli", version="1.0.137", supported=True)
-    assert process.calls == [(["/usr/bin/officecli", "--version"], 10)]
+    assert process.calls == [(["/usr/bin/officecli", "--version"], 10, ("OFFICE_PROBE_KEY",))]
 
 
 def test_detect_officecli_reports_old_version(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1356,7 +1376,7 @@ def test_detect_officecli_reports_old_version(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr(office_module, "_officecli_path", lambda: "/usr/bin/officecli")
     monkeypatch.setattr(office_module, "_run_process", process)
 
-    info = REAL_DETECT_OFFICECLI()
+    info = REAL_DETECT_OFFICECLI(())
 
     assert info == OfficeCliInfo(path="/usr/bin/officecli", version="1.0.136", supported=False)
 
@@ -1370,13 +1390,13 @@ def test_detect_officecli_handles_unparsable_or_failing_version(
         "_run_process",
         _FakeProcess([_completed("dev build")]),
     )
-    unparsable = REAL_DETECT_OFFICECLI()
+    unparsable = REAL_DETECT_OFFICECLI(())
     monkeypatch.setattr(
         office_module,
         "_run_process",
         _FakeProcess([_completed("1.0.200", "", 1)]),
     )
-    failing = REAL_DETECT_OFFICECLI()
+    failing = REAL_DETECT_OFFICECLI(())
 
     assert unparsable == OfficeCliInfo(path="/usr/bin/officecli", version=None, supported=False)
     assert failing == OfficeCliInfo(path="/usr/bin/officecli", version=None, supported=False)
@@ -1390,7 +1410,7 @@ def test_detect_officecli_handles_process_error(monkeypatch: pytest.MonkeyPatch)
         _FakeProcess([FileNotFoundError("officecli")]),
     )
 
-    assert REAL_DETECT_OFFICECLI() == OfficeCliInfo(
+    assert REAL_DETECT_OFFICECLI(()) == OfficeCliInfo(
         path="/usr/bin/officecli",
         version=None,
         supported=False,
@@ -1400,22 +1420,105 @@ def test_detect_officecli_handles_process_error(monkeypatch: pytest.MonkeyPatch)
 def test_office_tools_available_requires_supported_version(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(
-        office_module,
-        "detect_officecli",
-        lambda: OfficeCliInfo(path="/x", version="1.0.137", supported=True),
-    )
-    assert office_module.office_tools_available() is True
+    info: OfficeCliInfo | None = OfficeCliInfo(path="/x", version="1.0.137", supported=True)
+    received: list[Collection[str]] = []
 
-    monkeypatch.setattr(
-        office_module,
-        "detect_officecli",
-        lambda: OfficeCliInfo(path="/x", version="1.0.100", supported=False),
-    )
-    assert office_module.office_tools_available() is False
+    def detect(env_passthrough: Collection[str]) -> OfficeCliInfo | None:
+        received.append(env_passthrough)
+        return info
 
-    monkeypatch.setattr(office_module, "detect_officecli", lambda: None)
-    assert office_module.office_tools_available() is False
+    monkeypatch.setattr(office_module, "detect_officecli", detect)
+    assert office_module.office_tools_available(("OFFICE_PROBE_KEY",)) is True
+
+    info = OfficeCliInfo(path="/x", version="1.0.100", supported=False)
+    assert office_module.office_tools_available(()) is False
+
+    info = None
+    assert office_module.office_tools_available(()) is False
+    assert received == [("OFFICE_PROBE_KEY",), (), ()]
+
+
+def test_run_process_filters_secret_env_and_applies_passthrough(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("OFFICE_PROBE_API_KEY", "dropped-secret")
+    monkeypatch.setenv("office_probe_token", "kept-token")
+    monkeypatch.setenv("OFFICE_PROBE_PLAIN", "kept-plain")
+    captured: dict[str, Any] = {}
+
+    def fake_run(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        captured.update(kwargs)
+        return _completed()
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    office_module._run_process(["officecli"], 5, ("office_probe_token",))
+
+    env = captured["env"]
+    assert "OFFICE_PROBE_API_KEY" not in env
+    assert env["office_probe_token"] == "kept-token"
+    assert env["OFFICE_PROBE_PLAIN"] == "kept-plain"
+    assert env["PATH"]
+    assert env["OFFICECLI_RESIDENT_FLUSH"] == "each"
+    assert env["OFFICECLI_SKIP_UPDATE"] == "1"
+    assert captured["timeout"] == 5
+
+
+def test_office_tools_pass_env_passthrough_to_officecli(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _docx(workdir)
+    render_html = (session_tmp_dir(SESSION_ID) / "render" / "report.html").resolve()
+    render_html.parent.mkdir(parents=True, exist_ok=True)
+    render_html.write_text("<html></html>", encoding="utf-8")
+    process = _FakeProcess([_completed('{"success": true}') for _ in range(4)])
+    monkeypatch.setattr(office_module, "_run_process", process)
+    monkeypatch.setattr(office_module, "detect_headless_browser", lambda: None)
+    tools = _tools(workdir, env_passthrough=("OFFICE_PROBE_KEY",))
+
+    for name, args in (
+        ("office_validate", {"path": "report.docx"}),
+        ("office_create", {"path": "out.docx"}),
+        ("office_edit", {"command": "add", "args": ["report.docx", "/body", "--type", "p"]}),
+        ("office_render", {"path": "report.docx"}),
+    ):
+        assert _payload(_call_tool(tools[name], args))["ok"] is True
+
+    assert [passthrough for _args, _timeout, passthrough in process.calls] == [
+        ("OFFICE_PROBE_KEY",)
+    ] * 4
+
+
+def test_runtime_passes_shell_env_passthrough_to_office_tools(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _patch_officecli_supported(monkeypatch)
+    process = _FakeProcess([_completed('{"success": true, "data": "Created"}')])
+    monkeypatch.setattr(office_module, "_run_process", process)
+    fake = ScriptedChatModel(
+        script=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "office_create",
+                        "args": {"path": "report.docx"},
+                        "id": "c1",
+                        "type": "tool_call",
+                    }
+                ],
+            ),
+            AIMessage(content="完成"),
+        ]
+    )
+    runtime = _runtime(workdir, fake, tools_config={"shell_env_passthrough": ["OFFICE_PROBE_KEY"]})
+
+    events = list(runtime.run_turn("创建文档"))
+
+    assert all(event.type != "approval_required" for event in events)
+    assert [passthrough for _args, _timeout, passthrough in process.calls] == [
+        ("OFFICE_PROBE_KEY",)
+    ]
 
 
 def test_runtime_binds_office_tools_when_officecli_available(

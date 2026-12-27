@@ -236,7 +236,7 @@ def test_repl_compact_command_triggers_manual_compaction_and_reports(
     runtime, session = _make_runtime(workdir, fake)
     _append_turns(session, 7)
 
-    run_repl(runtime, TextRenderer(), _input_fn(["/compact", "/exit"]))
+    run_repl(runtime, TextRenderer(), _input_fn(["/compact", "/exit"]), project_trust=None)
 
     captured = capsys.readouterr()
     assert "已压缩早期对话" in captured.out
@@ -253,7 +253,7 @@ def test_repl_compact_reports_noop_when_too_short(
     runtime, session = _make_runtime(workdir, fake)
     _append_turns(session, 6)
 
-    run_repl(runtime, TextRenderer(), _input_fn(["/compact", "/exit"]))
+    run_repl(runtime, TextRenderer(), _input_fn(["/compact", "/exit"]), project_trust=None)
 
     captured = capsys.readouterr()
     assert "无需压缩" in captured.out

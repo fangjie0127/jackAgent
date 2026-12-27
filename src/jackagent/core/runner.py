@@ -250,9 +250,12 @@ class SessionRuntime:
         self._memory = memory
         self._approve = non_interactive_approval if approve is None else approve
         self._warn = _stderr_warn if warn is None else warn
+        self._custom_skills: CustomSkills = discover_custom_skills()
+        self._boundary = self._build_boundary()
         self._policy_engine = ApprovalPolicyEngine(
             ApprovalPolicy(config.agent.approval),
-            RememberedApprovals(),
+            RememberedApprovals(self._boundary),
+            self._boundary,
         )
         self._mcp: McpToolsProvider = McpManager(config, self.workspace) if mcp is None else mcp
         self._mcp_tools: list[McpToolSpec] = self._mcp.load_tools()
@@ -270,7 +273,6 @@ class SessionRuntime:
         self._events = EventFactory(session.meta.id)
         self._history = history_from_records(session.records)
         self._context = load_project_context(self.workspace)
-        self._custom_skills: CustomSkills = discover_custom_skills()
         for warning in self._custom_skills.warnings:
             self._warn(warning)
         self._skills_cache = SkillsMetadataCache()
@@ -282,6 +284,16 @@ class SessionRuntime:
         self._langfuse.close()
         self._mcp.close()
 
+    def _build_boundary(self) -> WorkspaceBoundary:
+        readonly_dirs: list[Path] = [session_tmp_dir(self._session.meta.id)]
+        if self._custom_skills.source is not None:
+            readonly_dirs.append(self._custom_skills.source)
+        return WorkspaceBoundary.from_paths(
+            self.workspace,
+            self._session.meta.workspace_extra_dirs,
+            readonly_dirs=readonly_dirs,
+        )
+
     def _resolve_registry(self) -> ToolRegistry:
         effective_config = self._config.model_copy(update={"model": self._model_config})
         return ToolRegistry.resolve(
@@ -289,7 +301,9 @@ class SessionRuntime:
             memory_available=self._memory is not None,
             office_available=(
                 "office" in self._config.tools.enabled
-                and office_tools_module.office_tools_available()
+                and office_tools_module.office_tools_available(
+                    self._config.tools.shell_env_passthrough
+                )
             ),
             mcp_tools=[spec.meta for spec in self._mcp_tools],
             web_available=web_tools_available(self._config),
@@ -348,6 +362,14 @@ class SessionRuntime:
     def registry(self) -> ToolRegistry:
         return self._registry
 
+    @property
+    def approval_policy(self) -> ApprovalPolicy:
+        return self._policy_engine.policy
+
+    @property
+    def boundary(self) -> WorkspaceBoundary:
+        return self._boundary
+
     def set_model(self, model_name: str) -> None:
         self._model_config = model_config_with_name(self._model_config, model_name)
         self._model_name = model_name
@@ -389,7 +411,10 @@ class SessionRuntime:
         self._model_config = model_config_with_name(self._config.model, session.meta.model)
         self._events = EventFactory(session.meta.id)
         self._history = history_from_records(session.records)
-        self._policy_engine.remembered.clear()
+        # Why: boundary 取决于会话的工作区、额外目录与临时目录，换会话后必须重算并同步给审批引擎，
+        # 否则路径判定、记住的范围与子 Agent 中间件仍指向旧会话。
+        self._boundary = self._build_boundary()
+        self._policy_engine.rebind(self._boundary)
         if self._memory is not None:
             self._memory.rebind(self.workspace)
         if self.workspace.resolve() != previous_workspace:
@@ -646,7 +671,9 @@ class SessionRuntime:
                 continue
             dangerous_reason = self._policy_engine.dangerous_reason(risk, name, args)
             can_remember = self._policy_engine.can_remember(risk, name, args)
-            summary = describe_tool_call(name, args)
+            scope = self._policy_engine.remember_scope(risk, name, args)
+            threat = self._policy_engine.path_threat(name, args)
+            summary = describe_tool_call(name, args, boundary=self._boundary)
             request = ApprovalRequest(
                 call_id=call_id,
                 tool=name,
@@ -656,6 +683,9 @@ class SessionRuntime:
                 dangerous=dangerous_reason is not None,
                 can_remember=can_remember,
                 agent=agent,
+                remember_scope=None if scope is None else scope.description,
+                outside_targets=tuple(str(path) for path in threat.outside),
+                undetermined=threat.undetermined,
             )
             yield self._events.approval_required(
                 call_id=call_id,
@@ -843,14 +873,7 @@ class SessionRuntime:
             memory_tools = [
                 tool for tool in raw_memory_tools if self._registry.is_enabled(tool.name)
             ]
-        readonly_dirs: list[Path] = [session_tmp_dir(self._session.meta.id)]
-        if self._custom_skills.source is not None:
-            readonly_dirs.append(self._custom_skills.source)
-        boundary = WorkspaceBoundary.from_paths(
-            self.workspace,
-            self._session.meta.workspace_extra_dirs,
-            readonly_dirs=readonly_dirs,
-        )
+        boundary = self._boundary
         raw_shell_tools = [
             create_run_shell_tool(
                 ShellSettings(
@@ -858,6 +881,7 @@ class SessionRuntime:
                     session_id=self._session.meta.id,
                     timeout_s=self._config.tools.shell_timeout_s,
                     max_output_chars=self._config.tools.shell_max_output_chars,
+                    env_passthrough=tuple(self._config.tools.shell_env_passthrough),
                 )
             )
         ]
@@ -871,6 +895,7 @@ class SessionRuntime:
                 boundary=boundary,
                 session_id=self._session.meta.id,
                 view_max_rows=self._config.tools.office_view_max_rows,
+                env_passthrough=tuple(self._config.tools.shell_env_passthrough),
             )
         )
         self._registry.validate_group_tools("office", [tool.name for tool in raw_office_tools])

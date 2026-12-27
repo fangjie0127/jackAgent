@@ -6,7 +6,7 @@ import re
 import shutil
 import subprocess
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any
@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 from pypdf import PdfReader
 
 from jackagent.core.session import session_tmp_dir
+from jackagent.security.env import filter_subprocess_env
 from jackagent.security.paths import WorkspaceBoundary, WorkspaceBoundaryError
 
 MIN_OFFICECLI_VERSION = (1, 0, 137)
@@ -82,6 +83,7 @@ class OfficeSettings:
     boundary: WorkspaceBoundary
     session_id: str
     view_max_rows: int
+    env_passthrough: tuple[str, ...]
 
 
 class OfficeEditInput(BaseModel):
@@ -103,8 +105,10 @@ def _officecli_path() -> str | None:
     return shutil.which("officecli")
 
 
-def _run_process(args: list[str], timeout: int) -> subprocess.CompletedProcess[str]:
-    env = {**os.environ, **OFFICECLI_ENV}
+def _run_process(
+    args: list[str], timeout: int, env_passthrough: Collection[str]
+) -> subprocess.CompletedProcess[str]:
+    env = {**filter_subprocess_env(os.environ, env_passthrough), **OFFICECLI_ENV}
     return subprocess.run(
         args,
         capture_output=True,
@@ -127,12 +131,12 @@ def detect_headless_browser() -> str | None:
     return None
 
 
-def detect_officecli() -> OfficeCliInfo | None:
+def detect_officecli(env_passthrough: Collection[str]) -> OfficeCliInfo | None:
     path = _officecli_path()
     if path is None:
         return None
     try:
-        completed = _run_process([path, "--version"], OFFICECLI_VERSION_TIMEOUT_S)
+        completed = _run_process([path, "--version"], OFFICECLI_VERSION_TIMEOUT_S, env_passthrough)
     except (OSError, subprocess.SubprocessError):
         return OfficeCliInfo(path=path, version=None, supported=False)
     parsed = (
@@ -149,8 +153,8 @@ def detect_officecli() -> OfficeCliInfo | None:
     )
 
 
-def office_tools_available() -> bool:
-    info = detect_officecli()
+def office_tools_available(env_passthrough: Collection[str]) -> bool:
+    info = detect_officecli(env_passthrough)
     return info is not None and info.supported
 
 
@@ -187,7 +191,8 @@ def create_office_tools(settings: OfficeSettings) -> list[BaseTool]:
             args.extend(["--page", str(page)])
         if mode in {"text", "annotated"}:
             args.extend(["--max-lines", str(settings.view_max_rows)])
-        return _tool_message(_run_officecli(args, OFFICECLI_TIMEOUT_S), "office_view", call_id)
+        payload = _run_officecli(args, OFFICECLI_TIMEOUT_S, settings.env_passthrough)
+        return _tool_message(payload, "office_view", call_id)
 
     @tool("office_query")
     def office_query(
@@ -226,7 +231,7 @@ def create_office_tools(settings: OfficeSettings) -> list[BaseTool]:
             if find:
                 args.append("--find")
         return _tool_message(
-            _run_officecli(args, OFFICECLI_TIMEOUT_S),
+            _run_officecli(args, OFFICECLI_TIMEOUT_S, settings.env_passthrough),
             "office_query",
             call_id,
         )
@@ -246,7 +251,9 @@ def create_office_tools(settings: OfficeSettings) -> list[BaseTool]:
         if pdf_error is not None:
             return _tool_message(pdf_error, "office_validate", call_id)
         return _tool_message(
-            _run_officecli(["validate", str(resolved)], OFFICECLI_TIMEOUT_S),
+            _run_officecli(
+                ["validate", str(resolved)], OFFICECLI_TIMEOUT_S, settings.env_passthrough
+            ),
             "office_validate",
             call_id,
         )
@@ -297,7 +304,7 @@ def create_office_tools(settings: OfficeSettings) -> list[BaseTool]:
             if page_text is not None:
                 args.extend(["--page", page_text])
             out_path.unlink(missing_ok=True)
-            payload = _render_artifact(out_path, args)
+            payload = _render_artifact(out_path, args, settings.env_passthrough)
             # Why: officecli 的 Chrome teardown watchdog 会在写完完整 PNG 后异常退出并报
             # no_screenshot_backend，此时以真实产物为准，不看退出码
             if (
@@ -324,7 +331,11 @@ def create_office_tools(settings: OfficeSettings) -> list[BaseTool]:
         out_path = _render_target(settings, output, resolved.stem, "html")
         if isinstance(out_path, dict):
             return _tool_message(out_path, "office_render", call_id)
-        payload = _render_artifact(out_path, ["view", str(resolved), "html", "-o", str(out_path)])
+        payload = _render_artifact(
+            out_path,
+            ["view", str(resolved), "html", "-o", str(out_path)],
+            settings.env_passthrough,
+        )
         if payload.get("ok") is not True:
             return _tool_message(payload, "office_render", call_id)
         payload["format"] = "html"
@@ -381,7 +392,7 @@ def create_office_tools(settings: OfficeSettings) -> list[BaseTool]:
         if normalized_type is not None:
             args.append(normalized_type)
         return _tool_message(
-            _run_officecli(args, OFFICECLI_TIMEOUT_S),
+            _run_officecli(args, OFFICECLI_TIMEOUT_S, settings.env_passthrough),
             "office_help",
             call_id,
         )
@@ -407,7 +418,9 @@ def create_office_tools(settings: OfficeSettings) -> list[BaseTool]:
                 reason=_short_exception(exc),
             )
             return _tool_message(payload, "office_create", call_id)
-        payload = _run_officecli(["create", str(resolved)], OFFICECLI_TIMEOUT_S)
+        payload = _run_officecli(
+            ["create", str(resolved)], OFFICECLI_TIMEOUT_S, settings.env_passthrough
+        )
         if payload.get("ok") is True:
             payload["path"] = str(resolved)
         return _tool_message(payload, "office_create", call_id)
@@ -467,7 +480,9 @@ def create_office_tools(settings: OfficeSettings) -> list[BaseTool]:
             if isinstance(document, dict):
                 return _tool_message(document, "office_edit", call_id)
             normalized_args[0] = str(document)
-        payload = _run_officecli([command, *normalized_args], OFFICECLI_TIMEOUT_S)
+        payload = _run_officecli(
+            [command, *normalized_args], OFFICECLI_TIMEOUT_S, settings.env_passthrough
+        )
         return _tool_message(payload, "office_edit", call_id)
 
     return [
@@ -481,9 +496,11 @@ def create_office_tools(settings: OfficeSettings) -> list[BaseTool]:
     ]
 
 
-def _run_officecli(args: Sequence[str], timeout_s: int) -> dict[str, Any]:
+def _run_officecli(
+    args: Sequence[str], timeout_s: int, env_passthrough: Collection[str]
+) -> dict[str, Any]:
     try:
-        completed = _run_process(["officecli", *args, "--json"], timeout_s)
+        completed = _run_process(["officecli", *args, "--json"], timeout_s, env_passthrough)
     except subprocess.TimeoutExpired:
         return _error_payload(
             "officecli 执行超时",
@@ -657,9 +674,11 @@ def _render_target(
     return out_path
 
 
-def _render_artifact(out_path: Path, args: list[str]) -> dict[str, Any]:
+def _render_artifact(
+    out_path: Path, args: list[str], env_passthrough: Collection[str]
+) -> dict[str, Any]:
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    payload = _run_officecli(args, OFFICECLI_TIMEOUT_S)
+    payload = _run_officecli(args, OFFICECLI_TIMEOUT_S, env_passthrough)
     if payload.get("ok") is not True:
         return payload
     if not out_path.is_file():

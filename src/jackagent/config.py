@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -16,6 +17,16 @@ from pydantic import (
     ValidationInfo,
     field_validator,
     model_validator,
+)
+
+from jackagent.security.trust import (
+    ConfigChange,
+    ProjectTrust,
+    TrustStatus,
+    TrustStore,
+    TrustStoreError,
+    config_changes,
+    project_trust,
 )
 
 GLOBAL_CONFIG_DIR = ".jackagent"
@@ -159,6 +170,11 @@ class ModelProfile(BaseModel):
     context_window: int | None = Field(default=None, gt=0)
     supports_vision: bool | None = None
     max_output_tokens: int | None = Field(default=None, gt=0)
+
+
+class GlobalOnlyConfigKeyError(ConfigError):
+    # Why: 单独成类，CLI 才能用区别于「配置错误」的措辞说明这是信任边界而不是笔误。
+    pass
 
 
 class ModelConfig(BaseModel):
@@ -326,6 +342,7 @@ class ToolsConfig(BaseModel):
     enabled: list[ToolName] = Field(default_factory=lambda: list(DEFAULT_ENABLED_TOOLS))
     shell_timeout_s: int = Field(default=120, gt=0)
     shell_max_output_chars: int = Field(default=30000, gt=0)
+    shell_env_passthrough: list[str] = Field(default_factory=list)
     grep_max_matches: int = Field(default=200, gt=0)
     office_view_max_rows: int = Field(default=500, gt=0)
 
@@ -425,10 +442,20 @@ class Config(BaseModel):
     mcp: McpConfig = Field(default_factory=McpConfig)
 
 
-DEFAULT_CONFIG_TOML = """\
+_SHELL_ENV_PASSTHROUGH_BLOCK = """\
+# run_shell 启动的 shell 与 officecli 子进程不会继承名称含 KEY / SECRET / TOKEN / PASSWORD 的
+# 环境变量，需要放行的变量名列在 shell_env_passthrough；MCP stdio server 不使用这份名单，
+# 需要的变量写在 server 自己的 env 里；项目级配置不能设置此项
+shell_env_passthrough = []
+"""
+
+DEFAULT_CONFIG_TOML = (
+    """\
 # jackAgent 配置文件
 # 优先级：命令行参数 > 项目级 .jackagent/config.toml > 全局 ~/.jackagent/config.toml > 内置默认值
 # 列表字段（tools.enabled、agent.workspace_extra_dirs）由高优先级整体覆盖，不合并
+# 项目级配置默认不加载：确认信任后才生效（jackagent config trust），改动后需重新确认；
+# 项目级配置只能收紧审批策略（readonly > ask > auto），放宽需使用命令行参数 --approval
 
 [model]
 provider = "deepseek"                  # deepseek | openai | anthropic | gemini | qwen | openrouter
@@ -460,6 +487,9 @@ workspace_extra_dirs = []              # 允许访问的工作区外目录
 enabled = ["fs", "shell", "office", "todo", "ask_user", "image", "memory", "mcp", "subagent", "web"]
 shell_timeout_s = 120
 shell_max_output_chars = 30000
+"""
+    + _SHELL_ENV_PASSTHROUGH_BLOCK
+    + """\
 grep_max_matches = 200
 office_view_max_rows = 500
 
@@ -526,6 +556,9 @@ output_cost_per_1m_tokens = 0.0        # 输出 token 单价（每百万 token�
 # [mcp.servers.echo.env]
 # MY_VAR = "${MY_VAR}"
 """
+)
+
+PROJECT_CONFIG_TOML = DEFAULT_CONFIG_TOML.replace(_SHELL_ENV_PASSTHROUGH_BLOCK, "")
 
 
 def global_config_path() -> Path:
@@ -533,34 +566,68 @@ def global_config_path() -> Path:
 
 
 def find_project_config(cwd: Path) -> Path | None:
+    global_path = global_config_path().resolve()
     for directory in (cwd, *cwd.parents):
         candidate = directory / PROJECT_CONFIG_DIR / CONFIG_FILE_NAME
-        if candidate.is_file():
+        if candidate.is_file() and candidate.resolve() != global_path:
             return candidate
     return None
+
+
+def inspect_project_trust(
+    cwd: Path | None = None,
+    *,
+    store: TrustStore | None = None,
+    trust_this_run: bool = False,
+) -> ProjectTrust | None:
+    base = Path.cwd() if cwd is None else cwd
+    project_path = find_project_config(base)
+    if project_path is None:
+        return None
+    raw = _read_bytes(project_path)
+    try:
+        return project_trust(
+            project_path,
+            raw,
+            TrustStore() if store is None else store,
+            trust_this_run=trust_this_run,
+        )
+    except TrustStoreError as exc:
+        raise ConfigError(str(exc)) from exc
 
 
 def load_config(
     cwd: Path | None = None,
     cli_overrides: Mapping[str, Any] | None = None,
+    *,
+    project_trust: ProjectTrust | None = None,
 ) -> Config:
     base = Path.cwd() if cwd is None else cwd
-    layers: list[tuple[str, Mapping[str, Any]]] = []
+    merged: dict[str, Any] = {}
 
     global_path = global_config_path()
     if global_path.is_file():
-        layers.append((str(global_path), _read_toml(global_path)))
+        merged = _deep_merge(merged, _validate_layer(_read_toml(global_path), str(global_path)))
 
-    project_path = find_project_config(base)
-    if project_path is not None:
-        layers.append((str(project_path), _read_toml(project_path)))
+    trust = inspect_project_trust(base) if project_trust is None else project_trust
+    if trust is not None and trust.loads_config:
+        if not _is_current_project(trust.path, base):
+            # Why: 信任是针对某一个文件的确认，换了目录就不能拿别的项目的信任来加载配置层。
+            _warn(
+                f"项目配置 {trust.path} 不是当前目录 {base} 对应的项目配置，"
+                "已按未信任处理，未加载。"
+            )
+        else:
+            source = str(trust.path)
+            project_layer = _validate_layer(_parse_toml(trust.raw, source), source)
+            # Why: 命令行显式指定的审批策略优先级最高，项目层这一行不起作用，不必为它报错。
+            if _nested_value(cli_overrides or {}, "agent", "approval") is None:
+                _check_project_approval(merged, project_layer, source)
+            _check_project_env_passthrough(project_layer, source)
+            merged = _deep_merge(merged, project_layer)
 
     if cli_overrides:
-        layers.append((CLI_OVERRIDE_SOURCE, cli_overrides))
-
-    merged: dict[str, Any] = {}
-    for source, raw in layers:
-        merged = _deep_merge(merged, _validate_layer(raw, source))
+        merged = _deep_merge(merged, _validate_layer(cli_overrides, CLI_OVERRIDE_SOURCE))
 
     try:
         return Config.model_validate(merged, context={"layer": False})
@@ -582,15 +649,104 @@ def require_api_key_for_model(model: ModelConfig) -> str:
     return value
 
 
-def _read_toml(path: Path) -> dict[str, Any]:
+def project_config_changes(
+    cwd: Path | None = None,
+    *,
+    raw: bytes | None = None,
+    cli_overrides: Mapping[str, Any] | None = None,
+) -> list[ConfigChange]:
+    base = Path.cwd() if cwd is None else cwd
+    project_path = find_project_config(base)
+    if project_path is None:
+        return []
+    content = _read_bytes(project_path) if raw is None else raw
+    # Why: 命令行给了审批策略时项目配置里的 agent.approval 不起作用，两次加载都带上它，
+    # 放宽检查跳过，改动表里也只列这次运行真正生效的改动。
+    without_project = load_config(
+        base,
+        cli_overrides,
+        project_trust=ProjectTrust(project_path, TrustStatus.NONE),
+    ).model_dump(mode="json")
+    with_project = load_config(
+        base,
+        cli_overrides,
+        project_trust=ProjectTrust(project_path, TrustStatus.THIS_RUN, raw=content),
+    ).model_dump(mode="json")
+    return config_changes(without_project, with_project)
+
+
+def _read_bytes(path: Path) -> bytes:
     try:
-        text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as exc:
+        return path.read_bytes()
+    except OSError as exc:
         raise ConfigError(f"{path}: 无法读取配置文件：{exc}") from exc
+
+
+def _read_toml(path: Path) -> dict[str, Any]:
+    return _parse_toml(_read_bytes(path), str(path))
+
+
+def _parse_toml(raw: bytes | None, source: str) -> dict[str, Any]:
+    if raw is None:
+        raise ConfigError(f"{source}: 缺少已校验的项目配置内容，无法加载")
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ConfigError(f"{source}: 无法读取配置文件：{exc}") from exc
     try:
         return tomllib.loads(text)
     except tomllib.TOMLDecodeError as exc:
-        raise ConfigError(f"{path}: TOML 语法错误：{exc}") from exc
+        raise ConfigError(f"{source}: TOML 语法错误：{exc}") from exc
+
+
+def _is_current_project(trust_path: Path, base: Path) -> bool:
+    current = find_project_config(base)
+    return current is not None and current.resolve() == trust_path.expanduser().resolve()
+
+
+def _warn(message: str) -> None:
+    sys.stderr.write(f"警告：{message}\n")
+
+
+APPROVAL_STRICTNESS: dict[str, int] = {"auto": 0, "ask": 1, "readonly": 2}
+
+
+def _check_project_approval(
+    merged: Mapping[str, Any],
+    project_layer: Mapping[str, Any],
+    source: str,
+) -> None:
+    project_approval = _nested_value(project_layer, "agent", "approval")
+    if project_approval is None:
+        return
+    base_approval = _nested_value(merged, "agent", "approval") or AgentConfig().approval
+    if APPROVAL_STRICTNESS[project_approval] < APPROVAL_STRICTNESS[base_approval]:
+        raise ConfigError(
+            f'{source}: 项目配置不能放宽审批策略（agent.approval = "{project_approval}"'
+            f' 宽于全局配置或默认值的 "{base_approval}"），请删掉项目配置里的这一行；'
+            "确需放宽时使用命令行参数 --approval"
+        )
+
+
+def _check_project_env_passthrough(project_layer: Mapping[str, Any], source: str) -> None:
+    if _nested_value(project_layer, "tools", "shell_env_passthrough") is None:
+        return
+    raise GlobalOnlyConfigKeyError(
+        f"{source} 的 tools.shell_env_passthrough 只能写在全局配置 ~/.jackagent/config.toml，"
+        "不能出现在项目配置里（写成 [] 也不行）。"
+        "它决定哪些凭据环境变量会传给 run_shell 与 officecli 子进程；"
+        "项目配置跟随仓库分发，哪些凭据可以进入子进程必须由本机使用者决定，不能由仓库作者决定。"
+        "请删除项目配置里的这一行，需要放行时写到全局配置。"
+    )
+
+
+def _nested_value(mapping: Mapping[str, Any], *keys: str) -> Any:
+    current: Any = mapping
+    for key in keys:
+        if not isinstance(current, Mapping) or key not in current:
+            return None
+        current = current[key]
+    return current
 
 
 def _validate_layer(raw: Mapping[str, Any], source: str) -> dict[str, Any]:

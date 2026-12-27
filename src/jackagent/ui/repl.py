@@ -11,6 +11,7 @@ from jackagent.security.policy import ApprovalError
 from jackagent.ui.banner import format_banner
 from jackagent.ui.prompt import HELP_TEXT, make_prompt_input
 from jackagent.ui.prompt import InputFn as InputFn
+from jackagent.security.trust import ProjectTrust, trust_status_label
 from jackagent.ui.render import Renderer
 
 
@@ -20,10 +21,12 @@ def run_repl(
     input_fn: InputFn | None = None,
     *,
     use_prompt_toolkit: bool = True,
+    project_trust: ProjectTrust | None,
 ) -> None:
     interactive = input_fn is not None or (use_prompt_toolkit and sys.stdin.isatty())
     reader = input_fn if input_fn is not None else _make_input_fn(use_prompt_toolkit, runtime)
     renderer.human(format_banner(runtime))
+    renderer.human(_status_line(runtime, project_trust))
     while True:
         line = reader(_prompt(runtime))
         if line is None:
@@ -47,6 +50,12 @@ def _prompt(runtime: SessionRuntime) -> str:
 
 
 def _make_input_fn(use_prompt_toolkit: bool, runtime: SessionRuntime) -> InputFn:
+def _status_line(runtime: SessionRuntime, project_trust: ProjectTrust | None) -> str:
+    policy = runtime.approval_policy.value
+    return f"审批策略：{policy} ｜ 项目配置：{trust_status_label(project_trust)}"
+
+
+def _make_input_fn(use_prompt_toolkit: bool) -> InputFn:
     if use_prompt_toolkit and sys.stdin.isatty():
         return make_prompt_input(runtime)
 

@@ -2,11 +2,20 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable, Mapping
+import string
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Any
+from typing import Any, Literal
+from urllib.parse import urlsplit
 
+from jackagent.security.paths import WorkspaceBoundary, WorkspaceBoundaryError
+from jackagent.security.shell import (
+    ShellThreat,
+    rememberable_command,
+    shell_threat,
+    shell_tokens,
+)
 from jackagent.tools.registry import RiskLevel
 
 
@@ -93,29 +102,129 @@ def match_dangerous_command(command: str) -> DangerousRule | None:
     return None
 
 
-def remember_token(risk: RiskLevel, tool: str, args: Mapping[str, Any]) -> str | None:
-    if risk == RiskLevel.READONLY:
+NOT_REMEMBERABLE_TOOLS = frozenset({"delete", "task"})
+REMEMBER_PATH_ARGS: dict[str, str] = {
+    "write_file": "file_path",
+    "edit_file": "file_path",
+    "office_create": "path",
+}
+SHELL_REMEMBER_DESCRIPTION = "记住这条命令（命令与 cwd 完全一致才免审）"
+# Why: 只有 ASCII 的域名 / IP 字面量，各个客户端连到的才是同一个主机；带空白、控制字符、%
+# 或非 ASCII 的主机会被客户端改写成别的主机或者直接拒绝，这样的范围记不住。
+HOST_CHARS = frozenset(string.ascii_letters + string.digits + "-._:")
+
+
+@dataclass(frozen=True)
+class RememberScope:
+    kind: Literal["path", "host", "tool", "command"]
+    value: str
+    description: str
+
+
+def remember_scope(
+    risk: RiskLevel,
+    tool: str,
+    args: Mapping[str, Any],
+    boundary: WorkspaceBoundary | None,
+) -> RememberScope | None:
+    if risk is RiskLevel.READONLY or tool in NOT_REMEMBERABLE_TOOLS:
         return None
-    if risk == RiskLevel.EXEC:
-        command = args.get("command")
-        if not isinstance(command, str):
+    if risk is RiskLevel.EXEC:
+        return _exec_scope(tool, args, boundary)
+    if tool == "web_fetch":
+        return _host_scope(args)
+    targets = _remember_targets(tool, args)
+    if targets is None:
+        # Why: 没有目标路径的 WRITE 按工具名记住，等于放行之后所有内容，一律不可记住。
+        if risk is not RiskLevel.NETWORK:
             return None
-        tokens = command.split()
-        return tokens[0] if tokens else None
-    if risk in {RiskLevel.WRITE, RiskLevel.NETWORK}:
-        return tool or None
-    return None
+        return RememberScope("tool", tool, f"仅此工具 {tool}")
+    resolved = _resolve_targets(targets, boundary)
+    if resolved is None:
+        return None
+    label = "仅此文件" if len(resolved) == 1 else "仅这些文件"
+    return RememberScope("path", "|".join(resolved), f"{label} {'、'.join(resolved)}")
+
+
+def _exec_scope(
+    tool: str, args: Mapping[str, Any], boundary: WorkspaceBoundary | None
+) -> RememberScope | None:
+    if tool != "run_shell" or boundary is None:
+        return None
+    command = args.get("command")
+    if not isinstance(command, str):
+        return None
+    tokens = shell_tokens(command)
+    if tokens is None or not rememberable_command(command, tokens):
+        return None
+    try:
+        cwd = boundary.resolve_cwd(args.get("cwd"))
+    except WorkspaceBoundaryError:
+        return None
+    # Why: 同一条命令换个目录执行，删掉的可能是另一个文件，cwd 必须进入记住的范围。
+    return RememberScope("command", f"{cwd.as_posix()}\n{command}", SHELL_REMEMBER_DESCRIPTION)
+
+
+def _host_scope(args: Mapping[str, Any]) -> RememberScope | None:
+    url = args.get("url")
+    if not isinstance(url, str):
+        return None
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname
+        port = parts.port
+    except ValueError:
+        # Why: 畸形地址（括号不配对的 IPv6、端口里有空格）解析时报错；记不住它，审批照常提示。
+        return None
+    if not host or any(char not in HOST_CHARS for char in host):
+        return None
+    if port is None:
+        return RememberScope("host", host.lower(), f"仅此域名 {host.lower()}")
+    # Why: 同一域名不同端口是不同的服务，端口要进入记住的范围。
+    scoped = f"{host.lower()}:{port}"
+    return RememberScope("host", scoped, f"仅此域名和端口 {scoped}")
+
+
+def _remember_targets(tool: str, args: Mapping[str, Any]) -> list[str] | None:
+    if tool == "office_edit":
+        raw = args.get("args")
+        if not isinstance(raw, list) or not all(isinstance(item, str) and item for item in raw):
+            return []
+        return raw[:2] if args.get("command") == "merge" else raw[:1]
+    arg_name = REMEMBER_PATH_ARGS.get(tool)
+    if arg_name is None:
+        return None
+    raw = args.get(arg_name)
+    return [raw] if isinstance(raw, str) and raw.strip() else []
+
+
+def _resolve_targets(targets: list[str], boundary: WorkspaceBoundary | None) -> list[str] | None:
+    if boundary is None or not targets:
+        return None
+    resolved: list[str] = []
+    for target in targets:
+        try:
+            resolved.append(boundary.resolve(target).as_posix())
+        except WorkspaceBoundaryError:
+            return None
+    return resolved
 
 
 class RememberedApprovals:
-    def __init__(self) -> None:
+    def __init__(self, boundary: WorkspaceBoundary | None = None) -> None:
+        self._boundary = boundary
         self._keys: set[str] = set()
 
+    def scope_for(
+        self, risk: RiskLevel, tool: str, args: Mapping[str, Any]
+    ) -> RememberScope | None:
+        return remember_scope(risk, tool, args, self._boundary)
+
     def key_for(self, risk: RiskLevel, tool: str, args: Mapping[str, Any]) -> str | None:
-        token = remember_token(risk, tool, args)
-        if token is None:
+        scope = self.scope_for(risk, tool, args)
+        if scope is None:
             return None
-        return f"{risk.value}:{token}"
+        return f"{risk.value}:{tool}:{scope.value}"
 
     def remember(self, risk: RiskLevel, tool: str, args: Mapping[str, Any]) -> bool:
         if _is_dangerous_exec(risk, args):
@@ -133,6 +242,11 @@ class RememberedApprovals:
     def clear(self) -> None:
         self._keys.clear()
 
+    def rebind(self, boundary: WorkspaceBoundary | None) -> None:
+        # 记住的范围是按旧 boundary 解析的，换了 boundary 就不再有效。
+        self._boundary = boundary
+        self._keys.clear()
+
     def snapshot(self) -> frozenset[str]:
         return frozenset(self._keys)
 
@@ -142,9 +256,11 @@ class ApprovalPolicyEngine:
         self,
         policy: ApprovalPolicy,
         remembered: RememberedApprovals | None = None,
+        boundary: WorkspaceBoundary | None = None,
     ) -> None:
         self._policy = policy
-        self._remembered = RememberedApprovals() if remembered is None else remembered
+        self._boundary = boundary
+        self._remembered = RememberedApprovals(boundary) if remembered is None else remembered
 
     @property
     def policy(self) -> ApprovalPolicy:
@@ -153,6 +269,15 @@ class ApprovalPolicyEngine:
     @property
     def remembered(self) -> RememberedApprovals:
         return self._remembered
+
+    @property
+    def boundary(self) -> WorkspaceBoundary | None:
+        return self._boundary
+
+    def rebind(self, boundary: WorkspaceBoundary) -> None:
+        """切换会话后改用新的 WorkspaceBoundary；换范围后已记住的审批不再有效。"""
+        self._boundary = boundary
+        self._remembered.rebind(boundary)
 
     def dangerous_reason(self, risk: RiskLevel, tool: str, args: Mapping[str, Any]) -> str | None:
         if risk != RiskLevel.EXEC:
@@ -163,14 +288,34 @@ class ApprovalPolicyEngine:
         rule = match_dangerous_command(command)
         return None if rule is None else rule.reason
 
+    def path_threat(self, tool: str, args: Mapping[str, Any]) -> ShellThreat:
+        """auto 策略下 run_shell 不能直接放行的删除与写入；其余情况一律为空。"""
+        if self._policy is not ApprovalPolicy.AUTO or self._boundary is None:
+            return ShellThreat()
+        if tool != "run_shell":
+            return ShellThreat()
+        command = args.get("command")
+        cwd_arg = args.get("cwd")
+        if not isinstance(command, str) or not (cwd_arg is None or isinstance(cwd_arg, str)):
+            return ShellThreat()
+        try:
+            cwd = self._boundary.resolve_cwd(cwd_arg)
+        except WorkspaceBoundaryError:
+            return ShellThreat()
+        return shell_threat(command, cwd=cwd, boundary=self._boundary)
+
+    def _needs_path_approval(self, tool: str, args: Mapping[str, Any]) -> bool:
+        threat = self.path_threat(tool, args)
+        return bool(threat.outside or threat.undetermined)
+
     def action_for(self, risk: RiskLevel, tool: str, args: Mapping[str, Any]) -> ApprovalAction:
         base = POLICY_MATRIX[self._policy][risk]
         if base == ApprovalAction.ALLOW:
-            if (
-                self._policy == ApprovalPolicy.AUTO
-                and self.dangerous_reason(risk, tool, args) is not None
-            ):
-                return ApprovalAction.DENY
+            if self._policy == ApprovalPolicy.AUTO:
+                if self.dangerous_reason(risk, tool, args) is not None:
+                    return ApprovalAction.DENY
+                if self._needs_path_approval(tool, args):
+                    return ApprovalAction.ASK
             return ApprovalAction.ALLOW
         if base == ApprovalAction.DENY:
             return ApprovalAction.DENY
@@ -184,11 +329,23 @@ class ApprovalPolicyEngine:
         return self.action_for(risk, tool, args) == ApprovalAction.ASK
 
     def can_remember(self, risk: RiskLevel, tool: str, args: Mapping[str, Any]) -> bool:
-        if risk == RiskLevel.READONLY:
+        if risk is RiskLevel.READONLY:
             return False
         if self.dangerous_reason(risk, tool, args) is not None:
             return False
-        return remember_token(risk, tool, args) is not None
+        if self._needs_path_approval(tool, args):
+            return False
+        return self._remembered.scope_for(risk, tool, args) is not None
+
+    def remember_scope(
+        self,
+        risk: RiskLevel,
+        tool: str,
+        args: Mapping[str, Any],
+    ) -> RememberScope | None:
+        if not self.can_remember(risk, tool, args):
+            return None
+        return self._remembered.scope_for(risk, tool, args)
 
     def remember(self, risk: RiskLevel, tool: str, args: Mapping[str, Any]) -> bool:
         if not self.can_remember(risk, tool, args):
@@ -206,6 +363,10 @@ class ApprovalRequest:
     dangerous: bool
     can_remember: bool
     agent: str | None = None
+    remember_scope: str | None = None
+    outside_targets: tuple[str, ...] = ()
+    # 有删除或写入、但目标所在目录判断不了的操作（命令片段与原因）。
+    undetermined: tuple[str, ...] = ()
 
 
 class ApprovalError(Exception):
@@ -216,20 +377,43 @@ class ApprovalError(Exception):
 
 
 class ApprovalUnavailableError(ApprovalError):
-    def __init__(self, tool: str) -> None:
+    def __init__(
+        self, tool: str, outside_targets: Sequence[str] = (), undetermined: Sequence[str] = ()
+    ) -> None:
         super().__init__(
-            "approval_unavailable",
-            f"当前为非交互模式，无法为工具 {tool} 请求审批："
-            "非交互模式下 --approval ask 不能向用户请求审批，"
-            "请改用 --approval readonly 或 --approval auto。",
+            "approval_unavailable", _unavailable_message(tool, outside_targets, undetermined)
         )
+
+
+def _unavailable_message(
+    tool: str, outside_targets: Sequence[str], undetermined: Sequence[str]
+) -> str:
+    reasons = []
+    if outside_targets:
+        reasons.append(f"该命令要删除或覆盖工作区之外的路径（{'、'.join(outside_targets)}）")
+    if undetermined:
+        reasons.append(
+            "命令里有删除或写文件的操作，但判断不了目标是不是在工作区之内"
+            f"（{'；'.join(undetermined)}）"
+        )
+    if reasons:
+        return (
+            f"当前为非交互模式，无法确认工具 {tool} 的调用："
+            f"{'；'.join(reasons)}，auto 策略下这类操作必须由用户确认。"
+            "请在交互模式下运行，或把命令改为只操作工作区内的路径。"
+        )
+    return (
+        f"当前为非交互模式，无法为工具 {tool} 请求审批："
+        "非交互模式下 --approval ask 不能向用户请求审批，"
+        "请改用 --approval readonly 或 --approval auto。"
+    )
 
 
 ApprovalCallback = Callable[[ApprovalRequest], ApprovalChoice]
 
 
 def non_interactive_approval(request: ApprovalRequest) -> ApprovalChoice:
-    raise ApprovalUnavailableError(request.tool)
+    raise ApprovalUnavailableError(request.tool, request.outside_targets, request.undetermined)
 
 
 def rejection_message(tool: str) -> str:
@@ -244,7 +428,9 @@ def rejection_message(tool: str) -> str:
     )
 
 
-def describe_tool_call(tool: str, args: Mapping[str, Any]) -> str:
+def describe_tool_call(
+    tool: str, args: Mapping[str, Any], *, boundary: WorkspaceBoundary | None = None
+) -> str:
     if tool == "hindsight_retain":
         return _describe_retain(args)
     if tool == "office_create":
@@ -256,7 +442,10 @@ def describe_tool_call(tool: str, args: Mapping[str, Any]) -> str:
     if tool == "web_fetch":
         return f"抓取：{_short(args.get('url'))}"
     if "command" in args:
-        return f"命令：{_short(args.get('command'))}"
+        parts = [f"命令：{_short(args.get('command'))}"]
+        if tool == "run_shell" and boundary is not None:
+            parts.append(f"cwd：{_shell_cwd(args, boundary)}")
+        return "；".join(parts)
     path = args.get("file_path") or args.get("path")
     if isinstance(path, str) and any(
         key in args for key in ("content", "old_string", "new_string", "old", "new")
@@ -273,6 +462,13 @@ def describe_tool_call(tool: str, args: Mapping[str, Any]) -> str:
                 parts.append(f"{label}：{_short(args[key])}")
         return "；".join(parts)
     return json.dumps(dict(args), ensure_ascii=False, sort_keys=True)
+
+
+def _shell_cwd(args: Mapping[str, Any], boundary: WorkspaceBoundary) -> str:
+    try:
+        return boundary.resolve_cwd(args.get("cwd")).as_posix()
+    except WorkspaceBoundaryError:
+        return _short(args.get("cwd"))
 
 
 def _describe_retain(args: Mapping[str, Any]) -> str:

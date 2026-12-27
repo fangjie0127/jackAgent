@@ -7,13 +7,19 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+import pytest
 from langchain_core.messages import AIMessage
 
 from jackagent.config import Config
 from jackagent.core.events import Event
 from jackagent.core.runner import SessionRuntime
 from jackagent.core.session import SessionStore, session_tmp_dir
-from jackagent.security.policy import ApprovalChoice, ApprovalRequest
+from jackagent.security.policy import (
+    ApprovalChoice,
+    ApprovalRequest,
+    ApprovalUnavailableError,
+    non_interactive_approval,
+)
 from jackagent.tools.ask_user import non_interactive_ask
 from jackagent.ui.approval import format_approval_prompt
 from tests.unit.fakes import ScriptedChatModel
@@ -58,6 +64,7 @@ def _runtime(
     approval: str = "auto",
     choices: Sequence[ApprovalChoice] = (),
     tools_config: dict[str, Any] | None = None,
+    non_interactive: bool = False,
 ) -> tuple[SessionRuntime, ScriptedChatModel, list[ApprovalRequest]]:
     config_data: dict[str, Any] = {
         "agent": {"approval": approval},
@@ -82,7 +89,7 @@ def _runtime(
         model_factory=lambda name: fake,
         ask=non_interactive_ask,
         memory=None,
-        approve=approve,
+        approve=non_interactive_approval if non_interactive else approve,
     )
     return runtime, fake, asked
 
@@ -339,26 +346,511 @@ def test_shell_nonzero_exit_returns_structured_failure(workdir: Path) -> None:
     assert payload["timed_out"] is False
 
 
-def test_ask_remembered_shell_command_skips_second_approval(workdir: Path) -> None:
+def test_ask_remembered_shell_command_skips_second_approval_only_for_exact_command(
+    workdir: Path,
+) -> None:
+    (workdir / "sub").mkdir()
     runtime, _fake, asked = _runtime(
         workdir,
         [
-            _call("echo first", call_id="c1"),
+            _call("echo done", call_id="c1"),
             AIMessage(content="第一轮"),
-            _call("echo second", call_id="c2"),
+            _call("echo done", call_id="c2"),
             AIMessage(content="第二轮"),
+            _call("echo once", call_id="c3"),
+            AIMessage(content="第三轮"),
+            _call("echo done", call_id="c4", cwd="sub"),
+            AIMessage(content="第四轮"),
         ],
         approval="ask",
-        choices=[ApprovalChoice.REMEMBER],
+        choices=[ApprovalChoice.REMEMBER, ApprovalChoice.ALLOW, ApprovalChoice.ALLOW],
     )
 
     list(runtime.run_turn("执行第一条命令"))
     assert len(asked) == 1
+    assert asked[0].can_remember is True
+    assert asked[0].remember_scope == "记住这条命令（命令与 cwd 完全一致才免审）"
+    assert asked[0].summary == f"命令：echo done；cwd：{workdir.resolve()}"
+    assert "[3]" in format_approval_prompt(asked[0])
 
-    events = list(runtime.run_turn("执行第二条命令"))
-
+    events = list(runtime.run_turn("执行同一条命令"))
     assert len(asked) == 1
     assert all(event.type != "approval_required" for event in events)
     end = _tool_ends(events)[0]
     assert end.ok is True
-    assert "second" in json.loads(end.text or "")["output"]
+    assert "done" in json.loads(end.text or "")["output"]
+
+    events = list(runtime.run_turn("执行差一个字符的命令"))
+    assert len(asked) == 2
+    assert asked[1].tool == "run_shell"
+    end = _tool_ends(events)[0]
+    assert end.ok is True
+    assert "once" in json.loads(end.text or "")["output"]
+
+    events = list(runtime.run_turn("换目录执行同一条命令"))
+    assert len(asked) == 3
+    assert asked[2].summary == f"命令：echo done；cwd：{(workdir / 'sub').resolve()}"
+    end = _tool_ends(events)[0]
+    assert end.ok is True
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["python3 script.py", "uv run pytest", "echo a && echo b", "ls | grep x", "echo x > out.txt"],
+)
+def test_ask_compound_or_interpreter_command_offers_no_remember_option(
+    workdir: Path, command: str
+) -> None:
+    runtime, _fake, asked = _runtime(
+        workdir,
+        [_call(command), AIMessage(content="完成")],
+        approval="ask",
+        choices=[ApprovalChoice.ALLOW],
+    )
+
+    list(runtime.run_turn("执行命令"))
+
+    assert len(asked) == 1
+    assert asked[0].can_remember is False
+    assert asked[0].remember_scope is None
+    assert "[3]" not in format_approval_prompt(asked[0])
+
+
+def _outside_dir(tmp_path: Path) -> Path:
+    outside = tmp_path / "outside"
+    outside.mkdir(exist_ok=True)
+    return outside
+
+
+def test_auto_inside_delete_and_redirect_run_without_approval(workdir: Path) -> None:
+    (workdir / "build").mkdir()
+    runtime, _fake, asked = _runtime(
+        workdir,
+        [_call("rm -rf build && echo hi > out.txt", call_id="c1"), AIMessage(content="完成")],
+    )
+
+    events = list(runtime.run_turn("清理构建产物"))
+
+    assert asked == []
+    assert all(event.type != "approval_required" for event in events)
+    assert _tool_ends(events)[0].ok is True
+    assert not (workdir / "build").exists()
+    assert (workdir / "out.txt").is_file()
+
+
+def test_auto_outside_delete_prompts_with_path_and_runs_only_after_approval(
+    tmp_path: Path, workdir: Path
+) -> None:
+    outside = _outside_dir(tmp_path)
+    victim = outside / "victim.txt"
+    victim.write_text("keep", encoding="utf-8")
+    runtime, _fake, asked = _runtime(
+        workdir,
+        [_call(f"rm -rf {outside}/victim.txt"), AIMessage(content="已删除")],
+        choices=[ApprovalChoice.ALLOW],
+    )
+
+    events = list(runtime.run_turn("删除外部文件"))
+
+    assert len(asked) == 1
+    request = asked[0]
+    assert request.tool == "run_shell"
+    assert request.risk.value == "exec"
+    assert request.dangerous is False
+    assert request.can_remember is False
+    assert request.outside_targets == (str(victim.resolve()),)
+    prompt = format_approval_prompt(request)
+    assert "\x1b[31m" in prompt
+    assert "工作区之外的路径" in prompt
+    assert str(victim.resolve()) in prompt
+    assert "[3]" not in prompt
+    assert _tool_ends(events)[0].ok is True
+    assert not victim.exists()
+
+
+def test_auto_outside_delete_denied_leaves_file_and_non_interactive_fails_closed(
+    tmp_path: Path, workdir: Path
+) -> None:
+    outside = _outside_dir(tmp_path)
+    victim = outside / "victim.txt"
+    victim.write_text("keep", encoding="utf-8")
+    denied, _fake, asked = _runtime(
+        workdir,
+        [_call(f"rm -rf {outside}/victim.txt"), AIMessage(content="已拒绝")],
+        choices=[ApprovalChoice.DENY],
+    )
+
+    events = list(denied.run_turn("删除外部文件"))
+
+    assert len(asked) == 1
+    assert _tool_ends(events)[0].ok is False
+    assert "用户拒绝了该工具调用" in (_tool_ends(events)[0].text or "")
+    assert victim.read_text(encoding="utf-8") == "keep"
+
+    unattended, _fake, _asked = _runtime(
+        workdir,
+        [_call(f"rm -rf {outside}/victim.txt"), AIMessage(content="不应执行")],
+        non_interactive=True,
+    )
+
+    with pytest.raises(ApprovalUnavailableError) as info:
+        list(unattended.run_turn("删除外部文件"))
+
+    message = info.value.message
+    assert "工作区之外的路径" in message
+    assert str(victim.resolve()) in message
+    assert "请改用 --approval" not in message
+    assert victim.read_text(encoding="utf-8") == "keep"
+
+
+@pytest.mark.parametrize("operator", [">", ">>", ">|"])
+def test_auto_outside_write_redirect_needs_approval(
+    tmp_path: Path, workdir: Path, operator: str
+) -> None:
+    outside = _outside_dir(tmp_path)
+    target = (outside / "log.txt").resolve()
+    denied, _fake, asked = _runtime(
+        workdir,
+        [_call(f"echo x {operator} {outside}/log.txt"), AIMessage(content="已拒绝")],
+        choices=[ApprovalChoice.DENY],
+    )
+
+    list(denied.run_turn("写外部文件"))
+
+    assert len(asked) == 1
+    assert asked[0].outside_targets == (str(target),)
+    assert not target.exists()
+
+    allowed, _fake, _asked = _runtime(
+        workdir,
+        [_call(f"echo x {operator} {outside}/log.txt"), AIMessage(content="已写入")],
+        choices=[ApprovalChoice.ALLOW],
+    )
+
+    events = list(allowed.run_turn("写外部文件"))
+
+    assert _tool_ends(events)[0].ok is True
+    assert target.read_text(encoding="utf-8").strip() == "x"
+
+
+def test_auto_relative_and_home_targets_resolve_before_prompting(
+    tmp_path: Path, workdir: Path, home_dir: Path
+) -> None:
+    outside = _outside_dir(tmp_path)
+    commands = [
+        "rm -rf ../outside/victim.txt",
+        f"mv {outside}/victim.txt .",
+        "rmdir ~/stale",
+        "echo x >~/notes.txt",
+    ]
+    expected = [
+        str((outside / "victim.txt").resolve()),
+        str((outside / "victim.txt").resolve()),
+        str((home_dir / "stale").resolve()),
+        str((home_dir / "notes.txt").resolve()),
+    ]
+    runtime, _fake, asked = _runtime(
+        workdir,
+        [
+            message
+            for index, command in enumerate(commands)
+            for message in (_call(command, call_id=f"c{index}"), AIMessage(content="下一步"))
+        ],
+        choices=[ApprovalChoice.DENY] * len(commands),
+    )
+
+    for _ in commands:
+        list(runtime.run_turn("继续"))
+
+    assert [request.outside_targets for request in asked] == [(path,) for path in expected]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo 'unbalanced",
+        "cd {outside} && echo hi",
+        "echo $(pwd)",
+        "echo `pwd`",
+        "cd $D && echo hi",
+        "cd build && rm -rf x",
+        'echo "$(date)" > out.txt',
+    ],
+)
+def test_auto_commands_without_outside_delete_or_write_are_not_blocked(
+    tmp_path: Path, workdir: Path, command: str
+) -> None:
+    outside = _outside_dir(tmp_path)
+    (workdir / "build").mkdir()
+    runtime, _fake, asked = _runtime(
+        workdir,
+        [_call(command.format(outside=outside)), AIMessage(content="完成")],
+    )
+
+    events = list(runtime.run_turn("执行命令"))
+
+    assert asked == []
+    assert all(event.type != "approval_required" for event in events)
+
+
+def test_auto_cd_tracked_delete_prompts_with_resolved_path(
+    tmp_path: Path, workdir: Path, home_dir: Path
+) -> None:
+    zshrc = home_dir / ".zshrc"
+    zshrc.write_text("keep", encoding="utf-8")
+    commands = ["cd ~ && rm -rf .zshrc", "(cd ~ && rm -rf .zshrc)", "cd /tmp/x; rm -rf y"]
+    expected = [
+        str(zshrc.resolve()),
+        str(zshrc.resolve()),
+        str(Path("/tmp/x/y").resolve()),
+    ]
+    denied, _fake, asked = _runtime(
+        workdir,
+        [
+            message
+            for index, command in enumerate(commands)
+            for message in (_call(command, call_id=f"c{index}"), AIMessage(content="下一步"))
+        ],
+        choices=[ApprovalChoice.DENY] * len(commands),
+    )
+
+    for _ in commands:
+        list(denied.run_turn("继续"))
+
+    assert [request.outside_targets for request in asked] == [(path,) for path in expected]
+    assert all(request.undetermined == () for request in asked)
+    assert all(request.can_remember is False for request in asked)
+    assert zshrc.read_text(encoding="utf-8") == "keep"
+
+    allowed, _fake, _asked = _runtime(
+        workdir,
+        [_call("cd ~ && rm -rf .zshrc"), AIMessage(content="已删除")],
+        choices=[ApprovalChoice.ALLOW],
+    )
+
+    events = list(allowed.run_turn("删除"))
+
+    assert _tool_ends(events)[0].ok is True
+    assert not zshrc.exists()
+
+
+def test_auto_undetermined_target_prompts_with_reason_and_cannot_be_remembered(
+    workdir: Path,
+) -> None:
+    runtime, _fake, asked = _runtime(
+        workdir,
+        [_call("rm -rf $X"), AIMessage(content="已拒绝")],
+        choices=[ApprovalChoice.DENY],
+    )
+
+    events = list(runtime.run_turn("删除"))
+
+    request = asked[0]
+    assert request.outside_targets == ()
+    assert len(request.undetermined) == 1
+    assert "rm -rf $X" in request.undetermined[0]
+    assert request.can_remember is False
+    prompt = format_approval_prompt(request)
+    assert "判断不了目标是不是在工作区之内" in prompt
+    assert "rm -rf $X" in prompt
+    assert "[3]" not in prompt
+    assert _tool_ends(events)[0].ok is False
+
+
+def test_auto_undetermined_target_in_non_interactive_mode_explains_the_reason(
+    workdir: Path,
+) -> None:
+    unattended, _fake, _asked = _runtime(
+        workdir,
+        [_call("cd ~ && rm -rf .zshrc"), AIMessage(content="不应执行")],
+        non_interactive=True,
+    )
+
+    with pytest.raises(ApprovalUnavailableError) as info:
+        list(unattended.run_turn("删除"))
+
+    assert "工作区之外的路径" in info.value.message
+    assert "请改用 --approval" not in info.value.message
+
+    unexplained, _fake, _asked = _runtime(
+        workdir,
+        [_call("rm -rf $X"), AIMessage(content="不应执行")],
+        non_interactive=True,
+    )
+
+    with pytest.raises(ApprovalUnavailableError) as info:
+        list(unexplained.run_turn("删除"))
+
+    message = info.value.message
+    assert "有删除或写文件的操作，但判断不了目标是不是在工作区之内" in message
+    assert "rm -rf $X" in message
+    assert "工作区之外的路径" not in message
+    assert "请改用 --approval" not in message
+
+
+def test_shell_child_pwd_is_the_resolved_cwd(
+    tmp_path: Path, workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sub = workdir / "sub"
+    sub.mkdir()
+    link = workdir / "link"
+    link.symlink_to(sub, target_is_directory=True)
+    monkeypatch.setenv("PWD", str(link))
+    monkeypatch.chdir(workdir)
+    runtime, _fake, _ = _runtime(
+        workdir,
+        [_call('echo "$PWD"', cwd="sub"), AIMessage(content="完成")],
+    )
+
+    events = list(runtime.run_turn("查看目录"))
+
+    output = json.loads(_tool_ends(events)[0].text or "")["output"]
+    assert output.strip() == str(sub.resolve())
+
+
+def test_shell_subprocess_does_not_inherit_secret_env_names(
+    workdir: Path, home_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("JACKAGENT_PROBE_API_KEY", "sk-leak")
+    monkeypatch.setenv("jackagent_probe_token", "tok-leak")
+    monkeypatch.setenv("jackagent_probe_secret", "secret-leak")
+    monkeypatch.setenv("JACKAGENT_PROBE_PASSWORD", "pw-leak")
+    monkeypatch.setenv("JACKAGENT_PROBE_PLAIN", "plain")
+    runtime, _fake, _ = _runtime(
+        workdir,
+        [
+            _call(
+                'echo "key=[$JACKAGENT_PROBE_API_KEY] token=[$jackagent_probe_token] '
+                "secret=[$jackagent_probe_secret] password=[$JACKAGENT_PROBE_PASSWORD] "
+                "plain=[$JACKAGENT_PROBE_PLAIN] home=[$HOME] "
+                'path_set=$([ -n "$PATH" ] && echo yes)"'
+            ),
+            AIMessage(content="完成"),
+        ],
+    )
+
+    events = list(runtime.run_turn("检查环境变量"))
+
+    output = json.loads(_tool_ends(events)[0].text or "")["output"]
+    assert "key=[]" in output
+    assert "token=[]" in output
+    assert "secret=[]" in output
+    assert "password=[]" in output
+    assert "plain=[plain]" in output
+    assert f"home=[{home_dir}]" in output
+    assert "path_set=yes" in output
+
+
+def test_shell_env_passthrough_restores_named_variables(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("JACKAGENT_PROBE_API_KEY", "sk-kept")
+    monkeypatch.setenv("jackagent_probe_token", "tok-leak")
+    runtime, _fake, _ = _runtime(
+        workdir,
+        [
+            _call('echo "[$JACKAGENT_PROBE_API_KEY] [$jackagent_probe_token]"'),
+            AIMessage(content="完成"),
+        ],
+        tools_config={"shell_env_passthrough": ["JACKAGENT_PROBE_API_KEY"]},
+    )
+
+    events = list(runtime.run_turn("检查环境变量"))
+
+    assert json.loads(_tool_ends(events)[0].text or "")["output"].strip() == "[sk-kept] []"
+
+
+def test_switch_session_to_another_workspace_rebinds_path_gate(
+    tmp_path: Path, workdir: Path
+) -> None:
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "x").write_text("x", encoding="utf-8")
+    old_target = str(workdir.resolve() / "notes.md")
+    runtime, _fake, asked = _runtime(
+        workdir,
+        [
+            _call(f"rm -rf {old_target}", call_id="c1"),
+            AIMessage(content="旧工作区"),
+            _call("rm -rf x", call_id="c2"),
+            AIMessage(content="新工作区"),
+        ],
+        choices=[ApprovalChoice.DENY, ApprovalChoice.ALLOW],
+    )
+    other_session = SessionStore().create(cwd=other, workspace_extra_dirs=[], model="m")
+    runtime.switch_session(other_session)
+
+    events = list(runtime.run_turn("删除旧工作区里的文件"))
+
+    assert len(asked) == 1
+    assert asked[0].outside_targets == (old_target,)
+    assert _tool_ends(events)[0].ok is False
+
+    events = list(runtime.run_turn("删除新工作区里的文件"))
+
+    assert len(asked) == 1
+    assert _tool_ends(events)[0].ok is True
+    assert not (other / "x").exists()
+
+
+def test_switch_session_follows_workspace_extra_dirs_of_new_session(
+    tmp_path: Path, workdir: Path
+) -> None:
+    other = tmp_path / "other"
+    extra = tmp_path / "extra"
+    other.mkdir()
+    extra.mkdir()
+    (extra / "x").write_text("x", encoding="utf-8")
+    runtime, _fake, asked = _runtime(
+        workdir,
+        [_call("rm -rf x", cwd=str(extra), call_id="c1"), AIMessage(content="新会话")],
+        choices=[ApprovalChoice.DENY],
+    )
+    runtime.switch_session(
+        SessionStore().create(cwd=other, workspace_extra_dirs=[str(extra)], model="m")
+    )
+
+    events = list(runtime.run_turn("删除额外目录里的文件"))
+
+    assert asked == []
+    assert _tool_ends(events)[0].ok is True
+    assert not (extra / "x").exists()
+
+
+def test_clear_session_rebinds_boundary_to_new_session(workdir: Path) -> None:
+    runtime, fake, asked = _runtime(
+        workdir,
+        [
+            _call("echo done", call_id="c1"),
+            AIMessage(content="第一轮"),
+            _call("echo done", call_id="c2"),
+            AIMessage(content="第二轮"),
+        ],
+        approval="ask",
+        choices=[ApprovalChoice.REMEMBER, ApprovalChoice.ALLOW],
+    )
+    old_session = runtime.session
+    list(runtime.run_turn("执行第一条命令"))
+    assert len(asked) == 1
+
+    new_session = runtime.clear_session()
+    new_tmp = session_tmp_dir(new_session.meta.id).resolve()
+    new_tmp.mkdir(parents=True, exist_ok=True)
+    (new_tmp / "note.txt").write_text("new", encoding="utf-8")
+
+    assert runtime.boundary.workspace == workdir.resolve()
+    assert runtime.boundary.readonly_roots == (new_tmp,)
+    assert old_session.meta.id != new_session.meta.id
+    fake.script.extend([_read_call(str(new_tmp / "note.txt")), AIMessage(content="已读取")])
+
+    events = list(runtime.run_turn("执行同一条命令"))
+
+    assert len(asked) == 2
+    assert _tool_ends(events)[0].ok is True
+
+    events = list(runtime.run_turn("读取新会话的临时文件"))
+
+    end = _tool_ends(events)[0]
+    assert end.ok is True
+    assert "new" in (end.text or "")
+    assert fake.script_index == 6

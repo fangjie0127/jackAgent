@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import subprocess
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -205,10 +205,12 @@ def test_office_worker_runs_multistep_document_task(
     workdir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     info = office_module.OfficeCliInfo(path="/usr/bin/officecli", version="1.0.137", supported=True)
-    monkeypatch.setattr(office_module, "detect_officecli", lambda: info)
+    monkeypatch.setattr(office_module, "detect_officecli", lambda env_passthrough: info)
     calls: list[list[str]] = []
 
-    def fake_process(args: list[str], timeout: int) -> subprocess.CompletedProcess[str]:
+    def fake_process(
+        args: list[str], timeout: int, env_passthrough: Collection[str]
+    ) -> subprocess.CompletedProcess[str]:
         calls.append(list(args))
         if args[1] == "create":
             return _completed('{"success": true, "data": "Created"}')
@@ -344,6 +346,31 @@ def test_readonly_policy_hides_task_and_never_delegates(workdir: Path) -> None:
     ]
 
 
+def test_builtin_subagents_cannot_reach_run_shell(workdir: Path) -> None:
+    runtime, _session, _fake = _runtime(
+        workdir,
+        [
+            _task_call("office-worker", "生成 out.txt"),
+            _call("run_shell", {"command": "echo hi > out.txt"}, "sub-1"),
+            AIMessage(content="完成"),
+            AIMessage(content="最终回答"),
+        ],
+    )
+
+    events = list(runtime.run_turn("生成 out.txt"))
+
+    nested_end = next(
+        event
+        for event in events
+        if event.type == "tool_call_end" and event.agent == "office-worker"
+    )
+    assert nested_end.tool == "run_shell"
+    assert nested_end.ok is False
+    assert "not a valid tool" in (nested_end.text or "")
+    assert not (workdir / "out.txt").exists()
+    assert all(event.type != "approval_required" for event in events)
+
+
 def test_cli_json_stream_includes_nested_subagent_events(
     monkeypatch: pytest.MonkeyPatch, home_dir: Path, workdir: Path
 ) -> None:
@@ -369,7 +396,9 @@ def test_cli_json_stream_includes_nested_subagent_events(
 
     monkeypatch.setattr(cli_module, "build_chat_model", fake_build)
 
-    result = runner.invoke(app, ["找一下 README", "--output-format", "json"])
+    result = runner.invoke(
+        app, ["找一下 README", "--approval", "auto", "--no-memory", "--output-format", "json"]
+    )
 
     assert result.exit_code == 0
     assert result.stderr == ""

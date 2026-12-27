@@ -16,16 +16,30 @@ from jackagent.config import (
     find_project_config,
     global_config_path,
     list_model_options,
+    inspect_project_trust,
     load_config,
     model_config_for_provider,
     require_model_api_key,
 )
+from jackagent.security.trust import ProjectTrust, TrustStatus, remember_project_trust
 
 
 def _write(path: Path, text: str) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
     return path
+
+
+def _trust_this_run() -> ProjectTrust:
+    trust = inspect_project_trust(trust_this_run=True)
+    assert trust is not None and trust.status is TrustStatus.THIS_RUN
+    return trust
+
+
+def _trust_project() -> Path:
+    trust = inspect_project_trust()
+    assert trust is not None and trust.status is TrustStatus.UNTRUSTED
+    return remember_project_trust(trust.path).path
 
 
 def test_defaults_without_config_files(workdir: Path) -> None:
@@ -47,7 +61,9 @@ def test_global_config_overrides_defaults(home_dir: Path, workdir: Path) -> None
 
 def test_project_config_overrides_global(home_dir: Path, workdir: Path) -> None:
     _write(global_config_path(), '[model]\nname = "global-model"\ntemperature = 0.5\n')
-    _write(workdir / ".jackagent" / "config.toml", '[model]\nname = "project-model"\n')
+    project = _write(workdir / ".jackagent" / "config.toml", '[model]\nname = "project-model"\n')
+    assert load_config().model.name == "global-model"
+    assert _trust_project() == project
     config = load_config()
     assert config.model.name == "project-model"
     assert config.model.temperature == 0.5
@@ -56,6 +72,7 @@ def test_project_config_overrides_global(home_dir: Path, workdir: Path) -> None:
 def test_cli_overrides_take_highest_precedence(home_dir: Path, workdir: Path) -> None:
     _write(global_config_path(), '[model]\nname = "global-model"\n')
     _write(workdir / ".jackagent" / "config.toml", '[model]\nname = "project-model"\n')
+    _trust_project()
     config = load_config(cli_overrides={"model": {"name": "cli-model"}})
     assert config.model.name == "cli-model"
 
@@ -69,6 +86,7 @@ def test_lists_replace_instead_of_merge(home_dir: Path, workdir: Path) -> None:
         workdir / ".jackagent" / "config.toml",
         '[tools]\nenabled = ["todo"]\n[agent]\nworkspace_extra_dirs = ["/project"]\n',
     )
+    _trust_project()
     config = load_config()
     assert config.tools.enabled == ["todo"]
     assert config.agent.workspace_extra_dirs == ["/project"]
@@ -79,6 +97,8 @@ def test_project_config_discovered_from_nested_cwd(workdir: Path) -> None:
     nested = workdir / "a" / "b"
     nested.mkdir(parents=True)
     assert find_project_config(nested) == project_config
+    assert load_config(cwd=nested).agent.mode == "auto"
+    _trust_project()
     assert load_config(cwd=nested).agent.mode == "code"
 
 
@@ -94,11 +114,12 @@ def test_project_config_discovered_from_nested_cwd(workdir: Path) -> None:
 def test_removed_config_keys_rejected(home_dir: Path, workdir: Path, text: str) -> None:
     _write(workdir / ".jackagent" / "config.toml", text)
     with pytest.raises(ConfigError, match="未知配置键"):
-        load_config()
+        load_config(project_trust=_trust_this_run())
 
 
 def test_unknown_key_reports_path_and_key(home_dir: Path, workdir: Path) -> None:
     project = _write(workdir / ".jackagent" / "config.toml", "[model]\nunknown_field = 1\n")
+    _trust_project()
     with pytest.raises(ConfigError) as excinfo:
         load_config()
     message = str(excinfo.value)
@@ -109,12 +130,14 @@ def test_unknown_key_reports_path_and_key(home_dir: Path, workdir: Path) -> None
 
 def test_unknown_top_level_key_reports_key(home_dir: Path, workdir: Path) -> None:
     _write(workdir / ".jackagent" / "config.toml", "[mcp]\nfoo = 1\n")
+    _trust_project()
     with pytest.raises(ConfigError, match="mcp"):
         load_config()
 
 
 def test_type_error_reports_path_and_key(home_dir: Path, workdir: Path) -> None:
     project = _write(workdir / ".jackagent" / "config.toml", '[tools]\nshell_timeout_s = "abc"\n')
+    _trust_project()
     with pytest.raises(ConfigError) as excinfo:
         load_config()
     message = str(excinfo.value)
@@ -124,12 +147,14 @@ def test_type_error_reports_path_and_key(home_dir: Path, workdir: Path) -> None:
 
 def test_non_positive_int_rejected(home_dir: Path, workdir: Path) -> None:
     _write(workdir / ".jackagent" / "config.toml", "[tools]\nshell_timeout_s = 0\n")
+    _trust_project()
     with pytest.raises(ConfigError, match=r"tools\.shell_timeout_s"):
         load_config()
 
 
 def test_invalid_toml_reports_path(home_dir: Path, workdir: Path) -> None:
     project = _write(workdir / ".jackagent" / "config.toml", "[model\nname =")
+    _trust_project()
     with pytest.raises(ConfigError) as excinfo:
         load_config()
     message = str(excinfo.value)
@@ -362,6 +387,7 @@ def test_mcp_stdio_and_http_servers_load(workdir: Path) -> None:
         "[mcp.servers.hindsight.headers]\n"
         'Authorization = "Bearer ${HINDSIGHT_API_KEY}"\n',
     )
+    _trust_project()
     config = load_config()
     echo = config.mcp.servers["echo"]
     assert echo.enabled is True
@@ -382,6 +408,7 @@ def test_mcp_stdio_and_http_servers_load(workdir: Path) -> None:
 
 def test_mcp_stdio_requires_command(home_dir: Path, workdir: Path) -> None:
     _write(workdir / ".jackagent" / "config.toml", '[mcp.servers.echo]\ntransport = "stdio"\n')
+    _trust_project()
     with pytest.raises(ConfigError, match="stdio transport 必须配置 command"):
         load_config()
 
@@ -391,6 +418,7 @@ def test_mcp_http_requires_url(home_dir: Path, workdir: Path) -> None:
         workdir / ".jackagent" / "config.toml",
         '[mcp.servers.web]\ntransport = "streamable_http"\n',
     )
+    _trust_project()
     with pytest.raises(ConfigError, match="streamable_http transport 必须配置 url"):
         load_config()
 
@@ -400,6 +428,7 @@ def test_mcp_invalid_server_name_rejected(home_dir: Path, workdir: Path) -> None
         workdir / ".jackagent" / "config.toml",
         '[mcp.servers."bad name"]\ncommand = "python"\n',
     )
+    _trust_project()
     with pytest.raises(ConfigError, match="server 名称"):
         load_config()
 
@@ -409,6 +438,7 @@ def test_mcp_invalid_risk_rejected(home_dir: Path, workdir: Path) -> None:
         workdir / ".jackagent" / "config.toml",
         '[mcp.servers.echo]\ncommand = "python"\nrisk = "dangerous"\n',
     )
+    _trust_project()
     with pytest.raises(ConfigError, match=r"mcp\.servers\.echo\.risk"):
         load_config()
 
@@ -434,12 +464,14 @@ def test_web_group_enabled_by_default_without_backend() -> None:
 
 def test_web_searxng_requires_base_url(home_dir: Path, workdir: Path) -> None:
     _write(workdir / ".jackagent" / "config.toml", '[web]\nsearch_provider = "searxng"\n')
+    _trust_project()
     with pytest.raises(ConfigError, match="base_url"):
         load_config()
 
 
 def test_web_invalid_provider_rejected(home_dir: Path, workdir: Path) -> None:
     _write(workdir / ".jackagent" / "config.toml", '[web]\nsearch_provider = "bing"\n')
+    _trust_project()
     with pytest.raises(ConfigError, match=r"web\.search_provider"):
         load_config()
 
@@ -450,6 +482,7 @@ def test_web_backend_config_loads(home_dir: Path, workdir: Path) -> None:
         '[web]\nsearch_provider = "searxng"\nbase_url = "http://localhost:8888"\n'
         "timeout_s = 10\nmax_results = 3\nmax_content_chars = 1000\n",
     )
+    _trust_project()
     config = load_config()
     assert config.web.search_provider == "searxng"
     assert config.web.base_url == "http://localhost:8888"

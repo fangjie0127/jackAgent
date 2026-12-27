@@ -15,6 +15,7 @@ from jackagent.config import Config, load_config
 from jackagent.core.runner import SessionRuntime
 from jackagent.core.session import SessionStore
 from jackagent.core.skills import Mode, SkillName, load_skill_prompt
+from jackagent.security.trust import remember_project_trust
 from jackagent.tools.ask_user import non_interactive_ask
 from jackagent.ui.render import TextRenderer
 from jackagent.ui.repl import InputFn, run_repl
@@ -146,6 +147,12 @@ def _write(path: Path, text: str) -> Path:
     return path
 
 
+def _write_trusted(path: Path, text: str) -> Path:
+    written = _write(path, text)
+    remember_project_trust(written)
+    return written
+
+
 def _patch_model(monkeypatch: pytest.MonkeyPatch, fake: ScriptedChatModel) -> None:
     def fake_build(model_config: Any, api_key: str, model_name: str) -> BaseChatModel:
         return fake
@@ -158,6 +165,8 @@ def test_cli_mode_applies_for_run_without_writing_config(
 ) -> None:
     monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
     config_path = _write(
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    config_path = _write_trusted(
         workdir / ".jackagent" / "config.toml",
         "[memory]\nenabled = false\n",
     )
@@ -178,6 +187,8 @@ def test_cli_mode_does_not_overwrite_approval(
 ) -> None:
     monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
     _write(
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    _write_trusted(
         workdir / ".jackagent" / "config.toml",
         '[agent]\napproval = "readonly"\n\n[memory]\nenabled = false\n',
     )
@@ -198,6 +209,8 @@ def test_cli_approval_and_mode_overrides_combine(
 ) -> None:
     monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
     _write(
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    _write_trusted(
         workdir / ".jackagent" / "config.toml",
         '[agent]\napproval = "readonly"\n\n[memory]\nenabled = false\n',
     )
@@ -271,6 +284,7 @@ def test_repl_mode_help_show_switch_and_invalid(
                 "/exit",
             ]
         ),
+        project_trust=None,
     )
 
     captured = capsys.readouterr()
@@ -298,6 +312,7 @@ def test_repl_mode_switch_changes_prompt_and_keeps_bound_tools(
         runtime,
         TextRenderer(),
         _input_fn(["/mode code", "第一轮问题", "/mode office", "第二轮问题", "/exit"]),
+        project_trust=None,
     )
 
     captured = capsys.readouterr()

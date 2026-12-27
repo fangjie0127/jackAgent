@@ -117,11 +117,7 @@ def build_agent(
     tools.extend(image_tools)
     tools.extend(mcp_tools)
     tools.extend(web_tools)
-    interrupt_on = (
-        _build_interrupt_on(registry, policy_engine, boundary)
-        if policy_engine.policy is ApprovalPolicy.ASK
-        else None
-    )
+    interrupt_on = _build_interrupt_on(registry, policy_engine, boundary)
     middleware: list[Any] = [
         filesystem,
         PolicyGuardMiddleware(registry, policy_engine),
@@ -176,7 +172,7 @@ def build_agent(
         backend=backend,
         subagents=subagents or None,
         skills=list(skills_sources) or None,
-        interrupt_on=interrupt_on,
+        interrupt_on=interrupt_on or None,
         checkpointer=checkpointer,
     )
     return cast(AgentGraph, graph)
@@ -191,6 +187,8 @@ def _build_interrupt_on(
     for entry in registry.entries():
         meta = entry.meta
         if not entry.enabled or meta.risk is RiskLevel.READONLY:
+            continue
+        if engine.policy is ApprovalPolicy.AUTO and meta.name != "run_shell":
             continue
         configs[meta.name] = InterruptOnConfig(
             allowed_decisions=["approve", "reject"],

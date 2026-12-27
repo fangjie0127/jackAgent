@@ -14,6 +14,7 @@ from jackagent.cli import app
 from jackagent.config import MemoryConfig, ModelConfig
 from jackagent.core.memory import MemoryService
 from jackagent.security.policy import ApprovalChoice, ApprovalRequest
+from jackagent.security.trust import remember_project_trust
 from tests.unit.fakes import FakeHindsightClient, ScriptedChatModel
 
 runner = CliRunner()
@@ -25,6 +26,12 @@ def _write(path: Path, text: str) -> Path:
     return path
 
 
+def _write_trusted(path: Path, text: str) -> Path:
+    written = _write(path, text)
+    remember_project_trust(written)
+    return written
+
+
 def _retain_call(call_id: str, content: str = "用户偏好 uv") -> AIMessage:
     return AIMessage(
         content="",
@@ -32,6 +39,20 @@ def _retain_call(call_id: str, content: str = "用户偏好 uv") -> AIMessage:
             {
                 "name": "hindsight_retain",
                 "args": {"content": content},
+                "id": call_id,
+                "type": "tool_call",
+            }
+        ],
+    )
+
+
+def _write_call(call_id: str, content: str = "用户偏好 uv") -> AIMessage:
+    return AIMessage(
+        content="",
+        tool_calls=[
+            {
+                "name": "write_file",
+                "args": {"file_path": "notes.md", "content": content},
                 "id": call_id,
                 "type": "tool_call",
             }
@@ -88,7 +109,7 @@ def _session_lines(path: Path) -> list[dict[str, Any]]:
 
 
 def _disable_memory_auto(workdir: Path) -> None:
-    _write(
+    _write_trusted(
         workdir / ".jackagent" / "config.toml",
         "[memory]\nauto_recall = false\nauto_retain = false\n",
     )
@@ -147,7 +168,7 @@ def test_tools_command_lists_groups_tools_risk_and_enabled_state(
 
 
 def test_tools_command_reflects_disabled_memory_group(workdir: Path) -> None:
-    _write(workdir / ".jackagent" / "config.toml", "[memory]\nenabled = false\n")
+    _write_trusted(workdir / ".jackagent" / "config.toml", "[memory]\nenabled = false\n")
     result = runner.invoke(app, ["tools"])
     assert result.exit_code == 0
     for name in ("hindsight_recall", "hindsight_reflect", "hindsight_retain"):
@@ -160,7 +181,7 @@ def test_tools_command_reflects_readonly_policy(
     monkeypatch: pytest.MonkeyPatch, workdir: Path
 ) -> None:
     _patch_memory(monkeypatch, FakeHindsightClient())
-    _write(workdir / ".jackagent" / "config.toml", '[agent]\napproval = "readonly"\n')
+    _write_trusted(workdir / ".jackagent" / "config.toml", '[agent]\napproval = "readonly"\n')
     result = runner.invoke(app, ["tools"])
     assert result.exit_code == 0
     retain_line = _line_for(result.stdout, "hindsight_retain")
@@ -215,6 +236,52 @@ def test_cli_ask_non_tty_with_write_call_fails_with_alternatives(
         "tool_result",
     ]
     assert records[2]["risk"] == "write"
+    assert records[3]["ok"] is False
+
+
+def test_cli_auto_non_tty_with_outside_delete_fails_with_path_not_flags(
+    monkeypatch: pytest.MonkeyPatch, home_dir: Path, workdir: Path
+) -> None:
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    _disable_memory_auto(workdir)
+    _patch_memory(monkeypatch, FakeHindsightClient())
+    outside = workdir.parent / "outside"
+    outside.mkdir()
+    victim = outside / "victim.txt"
+    victim.write_text("keep", encoding="utf-8")
+    fake = ScriptedChatModel(
+        script=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "run_shell",
+                        "args": {"command": f"rm -rf {outside}/victim.txt"},
+                        "id": "c1",
+                        "type": "tool_call",
+                    }
+                ],
+            ),
+            AIMessage(content="不应出现"),
+        ]
+    )
+    _patch_model(monkeypatch, fake)
+
+    result = runner.invoke(app, ["--approval", "auto", "删除外部文件"])
+
+    assert result.exit_code == 1
+    assert "非交互模式" in result.stderr
+    assert "工作区之外的路径" in result.stderr
+    assert str(victim.resolve()) in result.stderr
+    assert "请改用 --approval" not in result.stderr
+    assert victim.read_text(encoding="utf-8") == "keep"
+    records = _session_lines(_session_files(home_dir)[0])
+    assert [record["type"] for record in records] == [
+        "session_meta",
+        "user_message",
+        "tool_call",
+        "tool_result",
+    ]
     assert records[3]["ok"] is False
 
 
@@ -348,20 +415,20 @@ def test_cli_approval_remember_suppresses_second_prompt_in_same_turn(
     _patch_memory(monkeypatch, fake_client)
     fake = ScriptedChatModel(
         script=[
-            _retain_call("c1", "a"),
-            _retain_call("c2", "b"),
-            AIMessage(content="都记住了"),
+            _write_call("c1", "a"),
+            _write_call("c2", "b"),
+            AIMessage(content="都写好了"),
         ]
     )
     _patch_model(monkeypatch, fake)
     asked = _patch_approval(monkeypatch, [ApprovalChoice.REMEMBER])
 
-    result = runner.invoke(app, ["记住两个偏好"])
+    result = runner.invoke(app, ["写两次同一个文件"])
 
     assert result.exit_code == 0
-    assert "都记住了" in result.stdout
+    assert "都写好了" in result.stdout
     assert len(asked) == 1
-    assert fake_client.stored == ["a", "b"]
+    assert (workdir / "notes.md").read_text(encoding="utf-8") == "b"
 
 
 def test_cli_repl_runs_turn_with_approved_write(

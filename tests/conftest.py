@@ -23,7 +23,7 @@ def home_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 @pytest.fixture(autouse=True)
 def officecli_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(office_module, "detect_officecli", lambda: None)
+    monkeypatch.setattr(office_module, "detect_officecli", lambda env_passthrough: None)
 
 
 @pytest.fixture

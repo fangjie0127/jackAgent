@@ -6,7 +6,7 @@ import os
 import platform
 import shutil
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from enum import IntEnum, StrEnum
 from pathlib import Path
@@ -22,11 +22,14 @@ from jackagent.config import (
     CONFIG_FILE_NAME,
     DEFAULT_CONFIG_TOML,
     PROJECT_CONFIG_DIR,
+    PROJECT_CONFIG_TOML,
     Config,
     ConfigError,
-    find_project_config,
+    GlobalOnlyConfigKeyError,
     global_config_path,
+    inspect_project_trust,
     load_config,
+    project_config_changes,
     require_api_key_for_model,
     require_model_api_key,
 )
@@ -63,6 +66,14 @@ from jackagent.core.skills import Mode
 from jackagent.mcp import McpManager, McpServerStatus
 from jackagent.security.policy import ApprovalCallback, ApprovalError, ApprovalPolicy
 from jackagent.security.redact import redact_mapping
+from jackagent.security.trust import (
+    ProjectTrust,
+    TrustChoice,
+    TrustStatus,
+    TrustStore,
+    TrustStoreError,
+    remember_project_trust,
+)
 from jackagent.tools import office as office_tools
 from jackagent.tools.ask_user import non_interactive_ask
 from jackagent.tools.registry import ToolRegistry
@@ -70,6 +81,12 @@ from jackagent.tools.web import web_availability, web_tools_available
 from jackagent.ui.approval import make_approval_callback
 from jackagent.ui.render import JsonRenderer, Renderer, TextRenderer
 from jackagent.ui.repl import run_repl
+from jackagent.ui.trust import (
+    TRUSTED_HINT,
+    TRUSTED_WITH_CLI_HINT,
+    format_config_changes,
+    interactive_trust_confirmation,
+)
 
 
 class ExitCode(IntEnum):
@@ -93,6 +110,9 @@ def _handle_errors(func: Callable[P, T]) -> Callable[P, T]:
     def wrapper(*args: P.args, **kwargs: P.kwargs) -> T:
         try:
             return func(*args, **kwargs)
+        except GlobalOnlyConfigKeyError as exc:
+            typer.echo(f"项目配置包含不允许的键：{exc}", err=True)
+            raise typer.Exit(int(ExitCode.USAGE)) from None
         except ConfigError as exc:
             typer.echo(f"配置错误：{exc}", err=True)
             raise typer.Exit(int(ExitCode.USAGE)) from None
@@ -209,6 +229,13 @@ def root(
         bool,
         typer.Option("--no-trace", help="本次运行禁用本地 trace 记录。"),
     ] = False,
+    trust_project_config: Annotated[
+        bool,
+        typer.Option(
+            "--trust-project-config",
+            help="本次运行信任项目级 .jackagent/config.toml（不写入信任记录）。",
+        ),
+    ] = False,
     version: Annotated[
         bool,
         typer.Option(
@@ -220,6 +247,7 @@ def root(
         ),
     ] = False,
 ) -> None:
+    ctx.obj = _RootOptions(trust_project_config=trust_project_config, approval=approval)
     if ctx.invoked_subcommand is not None:
         return
     prompt = " ".join(ctx.args) if ctx.args else None
@@ -240,6 +268,13 @@ def root(
     if agent_overrides:
         overrides["agent"] = agent_overrides
     config = load_config(cli_overrides=overrides or None)
+
+    trust = _resolve_project_trust(
+        trust_project_config=trust_project_config,
+        interactive=_is_interactive(output_format),
+        cli_overrides=overrides,
+    )
+    config = load_config(cli_overrides=overrides, project_trust=trust)
     api_key = require_model_api_key(config)
     renderer: Renderer = JsonRenderer() if output_format is OutputFormat.JSON else TextRenderer()
     session = _resolve_session(
@@ -270,7 +305,12 @@ def root(
             if _run_one_shot(runtime, renderer, prompt) != int(ExitCode.OK):
                 raise typer.Exit(int(ExitCode.ERROR))
             return
-        run_repl(runtime, renderer, use_prompt_toolkit=output_format is OutputFormat.TEXT)
+        run_repl(
+            runtime,
+            renderer,
+            use_prompt_toolkit=output_format is OutputFormat.TEXT,
+            project_trust=trust,
+        )
     finally:
         if runtime is not None:
             runtime.close()
@@ -313,6 +353,97 @@ def _resolve_session(
 
 def _warn_stderr(message: str) -> None:
     typer.echo(f"警告：{message}", err=True)
+
+
+@dataclass(frozen=True)
+class _RootOptions:
+    trust_project_config: bool = False
+    approval: ApprovalPolicy | None = None
+
+
+@dataclass(frozen=True)
+class _ConfigLoad:
+    config: Config
+    project_trust: ProjectTrust | None
+
+
+def _is_interactive(output_format: OutputFormat) -> bool:
+    return output_format is OutputFormat.TEXT and sys.stdin.isatty()
+
+
+def _trust_project_config_flag(ctx: typer.Context) -> bool:
+    options = ctx.obj
+    return isinstance(options, _RootOptions) and options.trust_project_config
+
+
+def _with_root_approval(
+    ctx: typer.Context, overrides: dict[str, Any] | None = None
+) -> dict[str, Any] | None:
+    """子命令用的命令行覆盖：根命令上的 --approval 并进 overrides。"""
+    options = ctx.obj
+    approval = options.approval if isinstance(options, _RootOptions) else None
+    if approval is None:
+        return overrides
+    agent = dict((overrides or {}).get("agent") or {})
+    agent["approval"] = approval.value
+    return {**(overrides or {}), "agent": agent}
+
+
+def _load_config(
+    ctx: typer.Context,
+    cli_overrides: dict[str, Any] | None = None,
+) -> _ConfigLoad:
+    trust = inspect_project_trust(Path.cwd(), trust_this_run=_trust_project_config_flag(ctx))
+    if trust is not None and not trust.loads_config:
+        _warn_stderr(_project_ignored_hint(trust))
+    overrides = _with_root_approval(ctx, cli_overrides)
+    return _ConfigLoad(load_config(cli_overrides=overrides, project_trust=trust), trust)
+
+
+def _resolve_project_trust(
+    *,
+    trust_project_config: bool,
+    interactive: bool,
+    cli_overrides: Mapping[str, Any] | None,
+) -> ProjectTrust | None:
+    trust = inspect_project_trust(Path.cwd(), trust_this_run=trust_project_config)
+    if trust is None or trust.loads_config:
+        return trust
+    if not interactive:
+        _warn_stderr(_project_ignored_hint(trust))
+        return trust
+    changes = project_config_changes(raw=trust.raw, cli_overrides=cli_overrides)
+    choice = interactive_trust_confirmation(trust, changes, cli_overrides=cli_overrides)
+    if choice is TrustChoice.REMEMBER:
+        trusted = _remember_project_trust(trust.path, raw=trust.raw)
+        typer.echo(f"已信任并记住项目配置：{trusted.path}（改动后需重新确认）。", err=True)
+        return trusted
+    if choice is TrustChoice.THIS_RUN:
+        return ProjectTrust(trust.path, TrustStatus.THIS_RUN, raw=trust.raw)
+    _warn_stderr(_project_ignored_hint(trust))
+    return trust
+
+
+def _project_ignored_hint(trust: ProjectTrust) -> str:
+    reason = "在上次信任后有改动" if trust.status is TrustStatus.CHANGED else "尚未信任"
+    return (
+        f"项目配置 {trust.path} {reason}，本次已忽略，仅使用全局配置与默认值。"
+        "确认无误后可执行 jackagent config trust，或使用 --trust-project-config 仅本次信任。"
+    )
+
+
+def _remember_project_trust(path: Path, *, raw: bytes | None = None) -> ProjectTrust:
+    try:
+        return remember_project_trust(path, raw=raw)
+    except TrustStoreError as exc:
+        raise ConfigError(str(exc)) from exc
+
+
+def _remove_project_trust(path: Path) -> bool:
+    try:
+        return TrustStore().remove(path)
+    except TrustStoreError as exc:
+        raise ConfigError(str(exc)) from exc
 
 
 def _build_memory_service(config: Config, workspace: Path) -> MemoryService | None:
@@ -369,8 +500,8 @@ def _run_one_shot(runtime: SessionRuntime, renderer: Renderer, prompt: str) -> i
 
 @app.command("tools")
 @_handle_errors
-def tools_command() -> None:
-    config = load_config()
+def tools_command(ctx: typer.Context) -> None:
+    config = _load_config(ctx).config
     mcp = McpManager(config, Path.cwd(), warn=_warn_stderr)
     try:
         try:
@@ -381,7 +512,9 @@ def tools_command() -> None:
         registry = ToolRegistry.resolve(
             config,
             memory_available=_probe_memory_available(config),
-            office_available=office_tools.office_tools_available(),
+            office_available=office_tools.office_tools_available(
+                config.tools.shell_env_passthrough
+            ),
             mcp_tools=[spec.meta for spec in specs],
             web_available=web_tools_available(config),
         )
@@ -460,8 +593,11 @@ def _format_session_record(record: SessionRecord) -> str:
 
 @sessions_app.command("delete")
 @_handle_errors
-def sessions_delete(session_id: Annotated[str, typer.Argument(help="要删除的会话 ID。")]) -> None:
-    config = load_config()
+def sessions_delete(
+    ctx: typer.Context,
+    session_id: Annotated[str, typer.Argument(help="要删除的会话 ID。")],
+) -> None:
+    config = _load_config(ctx).config
     SessionStore(trace_dir=resolve_trace_dir(config.observability)).delete(session_id)
     typer.echo(f"已删除会话：{session_id}")
 
@@ -469,6 +605,7 @@ def sessions_delete(session_id: Annotated[str, typer.Argument(help="要删除的
 @app.command("stats")
 @_handle_errors
 def stats_command(
+    ctx: typer.Context,
     session: Annotated[
         str | None,
         typer.Option("--session", help="只统计指定会话的 trace。"),
@@ -476,7 +613,7 @@ def stats_command(
 ) -> None:
     if session is not None and not SESSION_ID_PATTERN.match(session):
         raise SessionError(f"会话 ID 无效：{session}")
-    config = load_config()
+    config = _load_config(ctx).config
     trace_dir = resolve_trace_dir(config.observability)
     records = load_trace_records(trace_dir, session)
     if not records:
@@ -517,27 +654,59 @@ def config_init(
     if target.exists():
         raise ConfigError(f"{target} 已存在，拒绝覆盖。")
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(DEFAULT_CONFIG_TOML, encoding="utf-8")
+    template = PROJECT_CONFIG_TOML if project else DEFAULT_CONFIG_TOML
+    target.write_text(template, encoding="utf-8")
     typer.echo(f"已生成配置文件：{target}")
 
 
 @config_app.command("path")
 @_handle_errors
-def config_path() -> None:
+def config_path(ctx: typer.Context) -> None:
     typer.echo(f"全局配置：{global_config_path()}")
-    project_path = find_project_config(Path.cwd())
-    if project_path is None:
+    trust = inspect_project_trust(Path.cwd(), trust_this_run=_trust_project_config_flag(ctx))
+    if trust is None:
         typer.echo("项目配置：未找到")
-    else:
-        typer.echo(f"项目配置：{project_path}")
+        return
+    typer.echo(f"项目配置：{trust.path}（{trust.label}）")
 
 
 @config_app.command("show")
 @_handle_errors
-def config_show() -> None:
-    config = load_config()
-    data = redact_mapping(config.model_dump(mode="json"))
+def config_show(ctx: typer.Context) -> None:
+    loaded = _load_config(ctx)
+    if loaded.project_trust is not None:
+        trust = loaded.project_trust
+        suffix = "" if trust.loads_config else "，已忽略"
+        typer.echo(f"项目配置：{trust.path}（{trust.label}{suffix}）", err=True)
+    data = redact_mapping(loaded.config.model_dump(mode="json"))
     typer.echo(json.dumps(data, ensure_ascii=False, indent=2))
+
+
+@config_app.command("trust")
+@_handle_errors
+def config_trust(ctx: typer.Context) -> None:
+    trust = inspect_project_trust(Path.cwd())
+    if trust is None:
+        raise ConfigError("当前目录及其父目录未找到项目级配置 .jackagent/config.toml")
+    overrides = _with_root_approval(ctx)
+    changes = project_config_changes(raw=trust.raw, cli_overrides=overrides)
+    trusted = _remember_project_trust(trust.path, raw=trust.raw)
+    typer.echo(f"已信任项目配置：{trusted.path}")
+    typer.echo(TRUSTED_WITH_CLI_HINT if overrides else TRUSTED_HINT)
+    for line in format_config_changes(changes, cli_overrides=overrides):
+        typer.echo(line)
+
+
+@config_app.command("untrust")
+@_handle_errors
+def config_untrust() -> None:
+    trust = inspect_project_trust(Path.cwd())
+    if trust is None:
+        raise ConfigError("当前目录及其父目录未找到项目级配置 .jackagent/config.toml")
+    if not _remove_project_trust(trust.path):
+        typer.echo(f"项目配置未被信任，无需取消：{trust.path}")
+        return
+    typer.echo(f"已取消信任项目配置：{trust.path}")
 
 
 @dataclass(frozen=True)
@@ -554,16 +723,27 @@ def _check_python() -> _Check:
     return _Check("Python", ok, f"{version}（要求 >= 3.11）")
 
 
-def _check_config(config: Config) -> _Check:
+def _check_config(config: Config, trust: ProjectTrust | None) -> _Check:
     global_path = global_config_path()
     global_state = "已存在" if global_path.is_file() else "不存在"
-    project_path = find_project_config(Path.cwd())
-    project_state = str(project_path) if project_path is not None else "未找到"
+    project_state = f"{trust.path}（{trust.label}）" if trust is not None else "未找到"
     detail = (
         f"模型 {config.model.provider}/{config.model.name}；"
         f"全局 {global_path}（{global_state}）；项目 {project_state}"
     )
     return _Check("配置", True, detail)
+
+
+def _check_project_trust(trust: ProjectTrust | None) -> _Check | None:
+    if trust is None or trust.loads_config:
+        return None
+    return _Check(
+        "项目配置",
+        False,
+        f"{trust.path}（{trust.label}）已忽略；确认无误后执行 jackagent config trust，"
+        "或在交互式会话中确认",
+        warn=True,
+    )
 
 
 def _check_api_key(config: Config) -> _Check:
@@ -619,8 +799,8 @@ def _check_model_tool_calling(config: Config) -> _Check:
     )
 
 
-def _check_officecli() -> _Check:
-    info = office_tools.detect_officecli()
+def _check_officecli(config: Config) -> _Check:
+    info = office_tools.detect_officecli(config.tools.shell_env_passthrough)
     if info is None:
         return _Check(
             "officecli",
@@ -762,19 +942,25 @@ def _check_mcp(config: Config) -> list[_Check]:
 
 @app.command("doctor")
 @_handle_errors
-def doctor() -> None:
-    config = load_config()
-    checks = [
-        _check_python(),
-        _check_config(config),
-        _check_api_key(config),
-        _check_model_connectivity(config),
-        _check_model_tool_calling(config),
-        _check_memory(config),
-        _check_officecli(),
-        _check_headless_browser(),
-        _check_git(),
-    ]
+def doctor(ctx: typer.Context) -> None:
+    loaded = _load_config(ctx)
+    config = loaded.config
+    trust = loaded.project_trust
+    checks = [_check_python(), _check_config(config, trust)]
+    project_trust_check = _check_project_trust(trust)
+    if project_trust_check is not None:
+        checks.append(project_trust_check)
+    checks.extend(
+        [
+            _check_api_key(config),
+            _check_model_connectivity(config),
+            _check_model_tool_calling(config),
+            _check_memory(config),
+            _check_officecli(config),
+            _check_headless_browser(),
+            _check_git(),
+        ]
+    )
     web_check = _check_web(config)
     if web_check is not None:
         checks.append(web_check)
@@ -796,8 +982,8 @@ def doctor() -> None:
 
 @memory_app.command("status")
 @_handle_errors
-def memory_status() -> None:
-    config = load_config()
+def memory_status(ctx: typer.Context) -> None:
+    config = _load_config(ctx).config
     workspace = Path.cwd()
     bank = resolve_bank(config.memory.bank, workspace)
     enabled = memory_enabled(config.memory)
@@ -832,8 +1018,11 @@ def memory_status() -> None:
 
 @memory_app.command("search")
 @_handle_errors
-def memory_search(query: Annotated[str, typer.Argument(help="查询内容。")]) -> None:
-    config = load_config()
+def memory_search(
+    ctx: typer.Context,
+    query: Annotated[str, typer.Argument(help="查询内容。")],
+) -> None:
+    config = _load_config(ctx).config
     if not memory_enabled(config.memory):
         typer.echo("长期记忆未启用，无法查询。", err=True)
         raise typer.Exit(int(ExitCode.ERROR))

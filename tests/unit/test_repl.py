@@ -13,6 +13,7 @@ from jackagent import __version__
 from jackagent.config import Config, ModelConfig, ModelProfile
 from jackagent.core.runner import SessionRuntime
 from jackagent.core.session import Session, SessionStore, UserMessageRecord
+from jackagent.security.trust import ProjectTrust, TrustStatus
 from jackagent.tools.ask_user import non_interactive_ask
 from jackagent.ui.render import JsonRenderer, TextRenderer
 from jackagent.ui.repl import InputFn, run_repl
@@ -70,6 +71,8 @@ def test_repl_commands_help_model_sessions_and_exit(
         runtime,
         renderer,
         _input_fn(["/help", "/model", "", "/model other-model", "/sessions", "/exit"]),
+        _input_fn(["/help", "/model", "/model other-model", "/sessions", "/exit"]),
+        project_trust=None,
     )
 
     captured = capsys.readouterr()
@@ -189,7 +192,7 @@ def test_repl_tools_lists_groups_risk_and_enabled_state(
 ) -> None:
     session = SessionStore().create(cwd=workdir, workspace_extra_dirs=[], model="deepseek-chat")
     runtime = _runtime_for(session, ScriptedChatModel(script=[]))
-    run_repl(runtime, TextRenderer(), _input_fn(["/tools", "/exit"]))
+    run_repl(runtime, TextRenderer(), _input_fn(["/tools", "/exit"]), project_trust=None)
 
     captured = capsys.readouterr()
     read_line = next(line for line in captured.out.splitlines() if "read_file" in line)
@@ -203,12 +206,63 @@ def test_repl_tools_lists_groups_risk_and_enabled_state(
     assert captured.err == ""
 
 
+@pytest.mark.parametrize(
+    ("status", "label"),
+    [
+        (None, "没有项目配置"),
+        (TrustStatus.UNTRUSTED, "未信任"),
+        (TrustStatus.CHANGED, "已变化"),
+        (TrustStatus.TRUSTED, "已信任"),
+        (TrustStatus.THIS_RUN, "仅本次"),
+    ],
+)
+def test_repl_shows_approval_policy_and_project_config_status_once(
+    home_dir: Path,
+    workdir: Path,
+    capsys: pytest.CaptureFixture[str],
+    status: TrustStatus | None,
+    label: str,
+) -> None:
+    session = SessionStore().create(cwd=workdir, workspace_extra_dirs=[], model="m")
+    runtime = _runtime_for(session, ScriptedChatModel(script=[]))
+    path = workdir / ".jackagent" / "config.toml"
+    trust = None if status is None else ProjectTrust(path, status)
+    expected = f"审批策略：ask ｜ 项目配置：{label}"
+    if trust is not None:
+        expected += f"（{path}）"
+
+    run_repl(runtime, TextRenderer(), _input_fn(["/help", "/exit"]), project_trust=trust)
+
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == "jackAgent 交互式会话（输入 /help 查看命令，/exit 退出）。"
+    assert lines[1] == expected
+    assert [line for line in lines if line.startswith("审批策略：")] == [expected]
+
+
+def test_repl_status_line_follows_configured_approval_policy(
+    home_dir: Path, workdir: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    session = SessionStore().create(cwd=workdir, workspace_extra_dirs=[], model="m")
+    runtime = SessionRuntime(
+        config=Config.model_validate({"agent": {"approval": "auto"}}),
+        session=session,
+        model_name="m",
+        model_factory=lambda _name: ScriptedChatModel(script=[]),
+        ask=non_interactive_ask,
+        memory=None,
+    )
+
+    run_repl(runtime, TextRenderer(), _input_fn(["/exit"]), project_trust=None)
+
+    assert capsys.readouterr().out.splitlines()[1] == "审批策略：auto ｜ 项目配置：没有项目配置"
+
+
 def test_repl_unknown_command_reports_error_and_continues(
     home_dir: Path, workdir: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     session = SessionStore().create(cwd=workdir, workspace_extra_dirs=[], model="m")
     runtime = _runtime_for(session, ScriptedChatModel(script=[]))
-    run_repl(runtime, TextRenderer(), _input_fn(["/bogus", "/exit"]))
+    run_repl(runtime, TextRenderer(), _input_fn(["/bogus", "/exit"]), project_trust=None)
 
     captured = capsys.readouterr()
     assert "未知命令：/bogus" in captured.err
@@ -237,7 +291,9 @@ def test_repl_runs_turn_with_streaming_text_and_tool_cards(
         ]
     )
     runtime = _runtime_for(session, fake)
-    run_repl(runtime, TextRenderer(), _input_fn(["读一下 README 并总结", "/exit"]))
+    run_repl(
+        runtime, TextRenderer(), _input_fn(["读一下 README 并总结", "/exit"]), project_trust=None
+    )
 
     captured = capsys.readouterr()
     assert "工具调用 read_file" in captured.out
@@ -259,7 +315,7 @@ def test_repl_model_error_is_reported_and_repl_continues(
     session = SessionStore().create(cwd=workdir, workspace_extra_dirs=[], model="deepseek-chat")
     fake = ScriptedChatModel(script=[], fail_with="auth")
     runtime = _runtime_for(session, fake)
-    run_repl(runtime, TextRenderer(), _input_fn(["你好", "/exit"]))
+    run_repl(runtime, TextRenderer(), _input_fn(["你好", "/exit"]), project_trust=None)
 
     captured = capsys.readouterr()
     assert "模型鉴权失败" in captured.err
@@ -287,7 +343,7 @@ def test_repl_sessions_switches_session_and_warns_on_workspace_difference(
         "/sessions",
         "/exit",
     ]
-    run_repl(runtime, TextRenderer(), _input_fn(lines))
+    run_repl(runtime, TextRenderer(), _input_fn(lines), project_trust=None)
 
     captured = capsys.readouterr()
     assert f"* {session_current.meta.id}" in captured.out
@@ -312,7 +368,10 @@ def test_repl_switch_session_restores_history(
     runtime = _runtime_for(current, fake)
 
     run_repl(
-        runtime, TextRenderer(), _input_fn([f"/sessions {session_a.meta.id}", "继续", "/exit"])
+        runtime,
+        TextRenderer(),
+        _input_fn([f"/sessions {session_a.meta.id}", "继续", "/exit"]),
+        project_trust=None,
     )
 
     captured = capsys.readouterr()
@@ -345,6 +404,7 @@ def test_repl_clear_starts_new_session_and_keeps_old_file(
         runtime,
         TextRenderer(),
         _input_fn(["第一轮问题", "/model other-model", "/clear", "第二轮问题", "/exit"]),
+        project_trust=None,
     )
 
     captured = capsys.readouterr()
@@ -379,7 +439,7 @@ def test_repl_exits_on_eof(
 ) -> None:
     session = SessionStore().create(cwd=workdir, workspace_extra_dirs=[], model="m")
     runtime = _runtime_for(session, ScriptedChatModel(script=[]))
-    run_repl(runtime, TextRenderer(), _input_fn([]))
+    run_repl(runtime, TextRenderer(), _input_fn([]), project_trust=None)
     captured = capsys.readouterr()
     assert "jackAgent 交互式会话" in captured.out
 
@@ -394,7 +454,7 @@ def test_repl_json_mode_writes_prompt_and_human_output_to_stderr(
     runtime = _runtime_for(session, ScriptedChatModel(script=[]))
     monkeypatch.setattr(sys, "stdin", io.StringIO("/help\n/exit\n"))
 
-    run_repl(runtime, JsonRenderer(), use_prompt_toolkit=False)
+    run_repl(runtime, JsonRenderer(), use_prompt_toolkit=False, project_trust=None)
 
     captured = capsys.readouterr()
     assert captured.out == ""
