@@ -363,10 +363,6 @@ class SessionRuntime:
         return self._registry
 
     @property
-    def approval_policy(self) -> ApprovalPolicy:
-        return self._policy_engine.policy
-
-    @property
     def boundary(self) -> WorkspaceBoundary:
         return self._boundary
 
