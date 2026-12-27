@@ -182,6 +182,7 @@ def test_repl_startup_banner_shows_logo_and_context(
     assert "审批 ask" in captured.out
     assert f"会话 {session.meta.id[:8]}" in captured.out
     assert f"工作区 {workdir}" in captured.out
+    assert "项目配置 没有项目配置" in captured.out
     assert "输入 /help 查看命令，/exit 退出" in captured.out
     assert captured.err == ""
 
@@ -215,7 +216,7 @@ def test_repl_tools_lists_groups_risk_and_enabled_state(
         (TrustStatus.THIS_RUN, "仅本次"),
     ],
 )
-def test_repl_shows_approval_policy_and_project_config_status_once(
+def test_repl_banner_shows_approval_policy_and_project_config_status_once(
     home_dir: Path,
     workdir: Path,
     capsys: pytest.CaptureFixture[str],
@@ -226,7 +227,7 @@ def test_repl_shows_approval_policy_and_project_config_status_once(
     runtime = _runtime_for(session, ScriptedChatModel(script=[]))
     path = workdir / ".jackagent" / "config.toml"
     trust = None if status is None else ProjectTrust(path, status)
-    expected = f"审批策略：ask ｜ 项目配置：{label}"
+    expected = f"  项目配置 {label}"
     if trust is not None:
         expected += f"（{path}）"
 
@@ -234,10 +235,11 @@ def test_repl_shows_approval_policy_and_project_config_status_once(
 
     lines = capsys.readouterr().out.splitlines()
     assert sum("jackAgent 交互式会话" in line for line in lines) == 1
-    assert [line for line in lines if line.startswith("审批策略：")] == [expected]
+    assert sum("审批 " in line for line in lines) == 1
+    assert [line for line in lines if "项目配置" in line] == [expected]
 
 
-def test_repl_status_line_follows_configured_approval_policy(
+def test_repl_banner_shows_configured_approval_policy(
     home_dir: Path, workdir: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     session = SessionStore().create(cwd=workdir, workspace_extra_dirs=[], model="m")
@@ -253,9 +255,10 @@ def test_repl_status_line_follows_configured_approval_policy(
     run_repl(runtime, TextRenderer(), _input_fn(["/exit"]), project_trust=None)
 
     lines = capsys.readouterr().out.splitlines()
-    assert [line for line in lines if line.startswith("审批策略：")] == [
-        "审批策略：auto ｜ 项目配置：没有项目配置"
+    assert [line for line in lines if "审批 " in line] == [
+        f"  模型 m · 模式 auto · 审批 auto · 会话 {session.meta.id[:8]}"
     ]
+    assert [line for line in lines if "项目配置" in line] == ["  项目配置 没有项目配置"]
 
 
 def test_repl_unknown_command_reports_error_and_continues(

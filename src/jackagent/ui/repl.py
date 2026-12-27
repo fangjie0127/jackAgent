@@ -8,7 +8,7 @@ from jackagent.core.runner import SessionRuntime
 from jackagent.core.session import SessionError, SessionStore, workspace_key
 from jackagent.core.skills import Mode
 from jackagent.security.policy import ApprovalError
-from jackagent.security.trust import ProjectTrust, trust_status_label
+from jackagent.security.trust import ProjectTrust
 from jackagent.ui.banner import format_banner
 from jackagent.ui.prompt import HELP_TEXT, make_prompt_input
 from jackagent.ui.prompt import InputFn as InputFn
@@ -25,8 +25,7 @@ def run_repl(
 ) -> None:
     interactive = input_fn is not None or (use_prompt_toolkit and sys.stdin.isatty())
     reader = input_fn if input_fn is not None else _make_input_fn(use_prompt_toolkit, runtime)
-    renderer.human(format_banner(runtime))
-    renderer.human(_status_line(runtime, project_trust))
+    renderer.human(format_banner(runtime, project_trust))
     while True:
         line = reader(_prompt(runtime))
         if line is None:
@@ -47,11 +46,6 @@ def run_repl(
 
 def _prompt(runtime: SessionRuntime) -> str:
     return f"jackagent ({runtime.model_name})> "
-
-
-def _status_line(runtime: SessionRuntime, project_trust: ProjectTrust | None) -> str:
-    policy = runtime.approval_policy.value
-    return f"审批策略：{policy} ｜ 项目配置：{trust_status_label(project_trust)}"
 
 
 def _make_input_fn(use_prompt_toolkit: bool, runtime: SessionRuntime) -> InputFn:
