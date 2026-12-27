@@ -35,7 +35,10 @@ This milestone upgrades the existing Hindsight integration from raw-message rete
   2. A project with trusted Project Identity resolves to the same Memory Bank after its directory moves or is cloned to a new path.
   3. A project without Project Identity continues to use deterministic Workspace-path derivation as the zero-configuration fallback.
   4. An untrusted project configuration cannot redirect memory to an attacker-selected Bank; the CLI/testable resolution result shows rejection or safe fallback.
-**Plans**: TBD
+**Plans**: 1 plan
+
+Plans:
+- [ ] 02-01-PLAN.md — Implement trust-gated, source-aware Memory Bank identity routing across config, runtime, CLI, MCP, and trust disclosure.
 
 ### Phase 3: Safe Recall & Memory Governance
 **Goal**: Users can inspect and remove memories explicitly while recalled content provides context without acquiring authority or disrupting execution.

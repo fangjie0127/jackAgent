@@ -530,22 +530,16 @@ Suggested labels: `"显式配置"`, `"Project Identity"`, `"Workspace 派生"`.
 | A6 | Phase 2 exposes source in `memory status`, while doctor expansion stays in Phase 4. | Architecture Patterns | Doctor tests may need a small Phase 2 update if source is added earlier. |
 | A7 | No legacy bank migration in Phase 2. | Runtime State Inventory | Existing memories may appear unavailable after enabling identity unless users explicitly configure the old bank. |
 
-## Open Questions
+## Open Questions (RESOLVED)
 
 1. **Should moved/cloned trust be reconfirmed once per path?**
-   - What we know: existing trust is path+content keyed and safely rejects moved configs until remembered again.
-   - What’s unclear: whether the user expects fully automatic trust portability.
-   - Recommendation: yes, reconfirm per path; do not weaken the current trust model in this phase.
+   - RESOLVED: Reconfirm path-scoped, content-keyed project trust at each moved or cloned checkout before `memory.project_identity` becomes effective; do not weaken the current trust model in Phase 2.
 
 2. **Exact identity syntax and maximum length.**
-   - What we know: identity must be stable and not derived from untrusted display data.
-   - What’s unclear: whether users need Unicode, internal spaces, UUIDs, or short names.
-   - Recommendation: accept exact Unicode strings without surrounding whitespace/controls, max 256; hash rather than parse semantics.
+   - RESOLVED: Accept exact Unicode identity strings, reject absent/empty values and surrounding whitespace or control characters, enforce a maximum length of 256 characters, and derive the Bank as SHA-256 using the stable `jackagent-project-` prefix and the existing 12-character digest length convention.
 
 3. **Where source metadata belongs in doctor output.**
-   - What we know: Phase 2 requires a testable resolution result; OBS-01 is Phase 4.
-   - What’s unclear: whether to alter doctor strings now.
-   - Recommendation: add a non-breaking `Bank 来源` line to `memory status`; defer doctor wording to Phase 4.
+   - RESOLVED: Add a non-breaking `Bank 来源` line to `memory status` in Phase 2; defer doctor wording changes to Phase 4.
 
 ## Environment Availability
 
@@ -571,8 +565,8 @@ Suggested labels: `"显式配置"`, `"Project Identity"`, `"Workspace 派生"`.
 |----------|-------|
 | Framework | pytest 9.2.0 |
 | Config file | `pyproject.toml` (`[tool.pytest.ini_options]`) |
-| Quick run command | `.venv/bin/python -m pytest tests/unit/test_memory.py tests/unit/test_config.py tests/unit/test_cli_trust.py -q` |
-| Full phase command | `.venv/bin/python -m pytest tests/unit/test_memory.py tests/unit/test_config.py tests/unit/test_cli_trust.py -q && .venv/bin/ruff check src tests` |
+| Quick run command | `.venv/bin/python -m pytest tests/unit/test_stable_memory_identity.py tests/unit/test_cli_trust.py -q` |
+| Full phase command | `.venv/bin/python -m pytest tests/unit/test_stable_memory_identity.py tests/unit/test_cli_trust.py -q && .venv/bin/ruff check src tests` |
 
 ### Baseline evidence
 
@@ -585,14 +579,14 @@ Suggested labels: `"显式配置"`, `"Project Identity"`, `"Workspace 派生"`.
 
 | Req ID | Behavior | Test Type | Automated Command | File Exists? |
 |--------|----------|-----------|-------------------|--------------|
-| IDENT-01 | Explicit bank wins over identity and workspace | unit + CLI | `.venv/bin/python -m pytest tests/unit/test_memory.py -k resolve_bank -q` | ✅ extend `tests/unit/test_memory.py` |
-| IDENT-02 | Same identity bank at two paths after each path is trusted; same bank across workspace move after reconfirmation | unit/config/CLI | `.venv/bin/python -m pytest tests/unit/test_config.py tests/unit/test_cli_trust.py -q` | ✅ extend |
-| IDENT-03 | Absent/blank identity preserves exact workspace bank and source | unit | `.venv/bin/python -m pytest tests/unit/test_memory.py -k resolve_bank -q` | ✅ extend |
-| IDENT-04 | Untrusted/changed project config falls back; explicit attacker bank is absent from effective config/status | CLI + config | `.venv/bin/python -m pytest tests/unit/test_cli_trust.py -q` | ✅ extend |
-| Identity schema | Nonempty/no-surrounding-whitespace/bounded; null absent | unit | `.venv/bin/python -m pytest tests/unit/test_config.py -k project_identity -q` | ❌ Wave 0 |
-| Project-only identity | Global/CLI identity rejected; project identity accepted | unit | `.venv/bin/python -m pytest tests/unit/test_config.py -k project_identity -q` | ❌ Wave 0 |
-| Trust visibility | `config trust` displays `memory.project_identity` consequence | CLI | `.venv/bin/python -m pytest tests/unit/test_cli_trust.py -k trust -q` | ✅ extend |
-| Resolver parity | `MemoryService`, `memory status`, and MCP URL substitution use one bank/source | unit | `.venv/bin/python -m pytest tests/unit/test_memory.py tests/unit/test_cli.py -q` | ✅ extend |
+| IDENT-01 | Explicit bank wins over identity and workspace | unit + CLI | `.venv/bin/python -m pytest tests/unit/test_stable_memory_identity.py::test_explicit_bank_beats_project_identity_and_workspace -q` | ❌ Wave 0 — create `tests/unit/test_stable_memory_identity.py` |
+| IDENT-02 | Same identity bank at two paths after each path is trusted; same bank across workspace move after reconfirmation | unit/config/CLI | `.venv/bin/python -m pytest tests/unit/test_stable_memory_identity.py::test_project_identity_bank_is_stable_across_resolved_paths_and_rebind tests/unit/test_cli_trust.py::test_moved_or_cloned_identity_config_requires_path_reconfirmation -q` | ❌ Wave 0 — create consolidated tests; extend trust tests |
+| IDENT-03 | Absent/blank identity preserves exact workspace bank and source | unit | `.venv/bin/python -m pytest tests/unit/test_stable_memory_identity.py::test_missing_or_blank_identity_preserves_workspace_bank -q` | ❌ Wave 0 — create consolidated tests |
+| IDENT-04 | Untrusted/changed project config falls back; explicit attacker bank is absent from effective config/status | CLI + config | `.venv/bin/python -m pytest tests/unit/test_stable_memory_identity.py::test_untrusted_identity_config_does_not_populate_memory_config tests/unit/test_cli_trust.py::test_untrusted_identity_config_falls_back_to_workspace_bank -q` | ❌ Wave 0 — create consolidated test; extend trust tests |
+| Identity schema | Nonempty/no-surrounding-whitespace/bounded; null absent | unit | `.venv/bin/python -m pytest tests/unit/test_stable_memory_identity.py::test_project_identity_schema_is_project_only_and_fail_closed -q` | ❌ Wave 0 |
+| Project-only identity | Global/CLI identity rejected; project identity accepted | unit | `.venv/bin/python -m pytest tests/unit/test_stable_memory_identity.py::test_project_identity_schema_is_project_only_and_fail_closed -q` | ❌ Wave 0 |
+| Trust visibility | `config trust` displays `memory.project_identity` consequence | CLI | `.venv/bin/python -m pytest tests/unit/test_cli_trust.py::test_config_trust_discloses_identity_consequence -q` | ✅ extend |
+| Resolver parity | `MemoryService`, `memory status`, and MCP URL substitution use one bank/source | unit | `.venv/bin/python -m pytest tests/unit/test_stable_memory_identity.py::test_project_identity_bank_is_stable_across_resolved_paths_and_rebind tests/unit/test_stable_memory_identity.py::test_memory_status_reports_bank_source tests/unit/test_stable_memory_identity.py::test_mcp_url_substitutes_identity_bank -q` | ❌ Wave 0 |
 
 ### Sampling Rate
 
@@ -602,12 +596,17 @@ Suggested labels: `"显式配置"`, `"Project Identity"`, `"Workspace 派生"`.
 
 ### Wave 0 Gaps
 
-- [ ] `tests/unit/test_memory.py::test_identity_bank_is_stable_across_workspaces` — IDENT-02
-- [ ] `tests/unit/test_memory.py::test_explicit_bank_beats_project_identity` — IDENT-01
-- [ ] `tests/unit/test_config.py::test_project_identity_is_project_only` — isolation guard
-- [ ] `tests/unit/test_config.py::test_invalid_project_identity_raises` — fail closed for malformed trusted config
-- [ ] `tests/unit/test_cli_trust.py::test_untrusted_identity_config_falls_back_to_workspace_bank` — IDENT-04
-- [ ] `tests/unit/test_cli.py::test_memory_status_reports_bank_source` — observable fallback
+- [x] `tests/unit/test_stable_memory_identity.py::test_explicit_bank_beats_project_identity_and_workspace` — IDENT-01 — planned by 02-01 Task 1
+- [x] `tests/unit/test_stable_memory_identity.py::test_project_identity_bank_is_stable_across_resolved_paths_and_rebind` — IDENT-02 — planned by 02-01 Task 1
+- [x] `tests/unit/test_stable_memory_identity.py::test_missing_or_blank_identity_preserves_workspace_bank` — IDENT-03 — planned by 02-01 Task 1
+- [x] `tests/unit/test_stable_memory_identity.py::test_project_identity_schema_is_project_only_and_fail_closed` — identity schema and isolation guard — planned by 02-01 Task 1
+- [x] `tests/unit/test_stable_memory_identity.py::test_untrusted_identity_config_does_not_populate_memory_config` — fail closed for untrusted/changed config — planned by 02-01 Task 1
+- [x] `tests/unit/test_stable_memory_identity.py::test_memory_status_reports_bank_source` — observable source — planned by 02-01 Task 1
+- [x] `tests/unit/test_stable_memory_identity.py::test_mcp_url_substitutes_identity_bank` — resolver parity — planned by 02-01 Task 1
+- [x] `tests/unit/test_cli_trust.py::test_moved_or_cloned_identity_config_requires_path_reconfirmation` — IDENT-02 lifecycle — planned by 02-01 Task 2
+- [x] `tests/unit/test_cli_trust.py::test_untrusted_identity_config_falls_back_to_workspace_bank` — IDENT-04 — planned by 02-01 Task 2
+- [x] `tests/unit/test_cli_trust.py::test_changed_identity_config_falls_back_until_reconfirmed` — changed trust lifecycle — planned by 02-01 Task 2
+- [x] `tests/unit/test_cli_trust.py::test_config_trust_discloses_identity_consequence` — trust visibility — planned by 02-01 Task 2
 - Framework install: none required
 
 ## Security Domain
