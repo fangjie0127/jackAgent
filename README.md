@@ -310,7 +310,7 @@ uv sync --extra litellm
 
 ### 子进程环境变量过滤
 
-`run_shell` 启动的 shell、office 工具调用的 `officecli`、MCP `stdio` server 默认不会继承名称含 `KEY`、`SECRET`、`TOKEN`、`PASSWORD` 的环境变量（不区分大小写，例如 `DEEPSEEK_API_KEY`、`GITHUB_TOKEN`、`db_password`），避免模型生成的命令或第三方程序读到凭据；`PATH`、`HOME`、`LANG` 等其余变量照常继承。
+`run_shell` 启动的 shell、office 工具调用的 `officecli`、MCP `stdio` server 默认不会继承名称含 `KEY`、`SECRET`、`TOKEN`、`PASSWORD` 的环境变量（不区分大小写，例如 `JACKAGENT_API_KEY`、`GITHUB_TOKEN`、`db_password`），避免模型生成的命令或第三方程序读到凭据；`PATH`、`HOME`、`LANG` 等其余变量照常继承。
 
 - `run_shell` 与 `officecli` 需要放行时，在**全局** `~/.jackagent/config.toml` 的 `[tools] shell_env_passthrough` 里写变量名（精确匹配、区分大小写，不支持通配符或前后缀：`*_KEY`、`API_` 这类写法匹配不到任何变量，要一个变量一行地写出完整名称）；`jackagent doctor` 检测 officecli 时用的是同一份名单。项目级配置不能设置这一项：它决定哪些凭据会进入子进程，不应由仓库作者来定，写入会报错并说明原因。
 - MCP `stdio` server 不使用这份名单，只按默认规则过滤。某个 server 确实需要名称命中规则的变量时，写在该 server 自己的 `[mcp.servers.<name>.env]` 里，显式写出的变量始终会传给该 server，例如 `[mcp.servers.github.env] GITHUB_TOKEN = "${GITHUB_TOKEN}"`。
