@@ -1,0 +1,92 @@
+# jackAgent
+
+## What This Is
+
+jackAgent 是一个本地优先的通用 CLI Agent，用于在 coding、办公和通用任务中按用户意图调用工具并完成多步工作。它将 Workspace 边界、审批策略、会话持久化、子 Agent、MCP、可观测性和 Hindsight 长期记忆整合进同一条可恢复的执行链路。
+
+## Core Value
+
+在保持用户授权、工作区边界和上下文可信度的前提下，把用户意图转化为可靠、可审计的多步执行结果。
+
+## Requirements
+
+### Validated
+
+这些能力已经存在于当前代码库并通过单元测试覆盖：
+
+- ✓ 本地 CLI 对话、Turn 执行、工具调用与会话恢复 — existing
+- ✓ 文件系统工具与 Workspace 路径边界 — existing
+- ✓ Shell 执行、危险命令防护与环境变量过滤 — existing
+- ✓ Approval Policy、HITL 审批与 Remembered Approval — existing
+- ✓ Office 文档读取、编辑、校验与渲染 — existing
+- ✓ MCP client、工具注册与运行时生命周期管理 — existing
+- ✓ Subagent 委派与独立上下文执行 — existing
+- ✓ Web 搜索、网页抓取、图片查看与任务清单 — existing
+- ✓ Session JSONL、trace、统计与 Langfuse 可观测性 — existing
+- ✓ Hindsight 自动 recall / retain、memory 工具、status / search / doctor — existing
+
+### Active
+
+- [ ] 长期记忆默认只保存提炼后的 **Durable Fact**，而不是原始对话消息
+- [ ] 自动与模型触发的 retain 共用脱敏、长度、secrets 和来源标签防护
+- [ ] Memory Bank 支持 **Project Identity**，并在项目移动或克隆后保持稳定归属
+- [ ] 提供 Memory 列表、单条删除和 Bank 清空等 **Memory Governance** 能力
+- [ ] Recall 作为不可信上下文注入，携带 **Memory Provenance** 且不能单独授权高风险工具
+- [ ] 通过 CLI 行为级测试验证记忆质量、secrets 防护、治理操作与记忆污染防御
+
+### Out of Scope
+
+- 替换 Hindsight 或新增第二个 Memory provider — 当前已有 ADR 选择 Hindsight，替换会扩大范围
+- 团队级共享记忆、多用户权限和远端同步 — 先完成本地单人安全闭环
+- 自动 TTL 清理或后台遗忘 — 删除必须显式、可审计、可确认
+- 迁移或重写已有 raw memory — 先保证新写入路径正确，历史数据治理另行决策
+- 图形界面 — 当前产品边界是 CLI Agent
+
+## Context
+
+jackAgent 的执行核心构建在 Python、LangChain、LangGraph 和 deepagents 之上，CLI 入口通过 Typer 组织，工具调用由 registry、approval policy、workspace boundary 和 session runtime 协调。长期记忆通过本地 Hindsight 服务提供 recall / reflect / retain，并按 Memory Bank 隔离。
+
+当前主要短板不在“是否能调用记忆 API”，而在记忆内容质量与生命周期治理：默认 retain 仍以脱敏后的原始用户消息为主，模型触发写入缺少与自动 retain 相同的安全门槛，Bank 身份跟随 Workspace 路径，用户无法方便地查看、删除或清空记忆。`.spec/memory-quality-and-lifecycle.md` 已经把这组问题收敛为当前 milestone。
+
+测试体系以 pytest 为主，集中使用真实文件系统、Typer CLI runner、`ScriptedChatModel` 和 `FakeHindsightClient` 等确定性替身。安全相关行为已有 shell、workspace、policy、redaction、env filter 等专门测试，这为记忆安全扩展提供了成熟先例。
+
+## Constraints
+
+- **安全**: Memory 写入必须默认脱敏，Recall 必须视为不可信上下文，且不能单独授权 write / exec / network 操作。
+- **本地优先**: Hindsight 默认本地自托管；服务不可达时记忆功能降级，对话必须继续。
+- **架构**: 沿用现有 LangChain / LangGraph / deepagents 核心与 tool registry 边界，不引入平行 Agent 框架。
+- **数据最小化**: 长期记忆只保存可跨 Session 复用的原子事实；大段原始对话、工具输出和临时状态不进入默认 Memory。
+- **可验证性**: 记忆质量必须在 CLI 应用边界上做行为级验收，而不是只验证 Hindsight API 调用成功。
+- **可审计性**: recall、retain、删除、清空等记忆操作必须保留用户可检查的审计记录。
+
+## Key Decisions
+
+| Decision | Rationale | Outcome |
+|----------|-----------|---------|
+| 使用 deepagents 作为 Agent 核心 | 提供文件系统、审批、todo、subagent、skills 和 MCP 等既有能力，避免重复造 harness | ✓ Good |
+| 使用 OfficeCLI 处理 Office 文档 | 面向 agent 的命令接口、结构化输出和跨平台渲染能力更适合当前 CLI 架构 | ✓ Good |
+| 使用 Hindsight 作为长期记忆后端 | 本地部署、Memory Bank、recall / reflect / retain 抽象与 LangGraph 集成契合当前需求 | ✓ Good |
+| Memory 只默认保存 Durable Fact | 降低原始对话噪声、secrets 风险和 recall 误注入率 | — Pending |
+| Memory Bank 支持 Project Identity | 让项目移动或克隆后保持记忆归属稳定，同时保留显式配置优先级 | — Pending |
+| Memory Governance 是必要能力 | 没有查看、删除和清空能力时，错误或恶意记忆会持续影响未来 Session | — Pending |
+| CLI 是当前记忆验收主 seam | 直接验证用户可见行为，避免把测试耦合到内部实现细节 | — Pending |
+
+## Evolution
+
+This document evolves at phase transitions and milestone boundaries.
+
+**After each phase transition**:
+1. Requirements invalidated? → Move to Out of Scope with reason
+2. Requirements validated? → Move to Validated with phase reference
+3. New requirements emerged? → Add to Active
+4. Decisions to log? → Add to Key Decisions
+5. "What This Is" still accurate? → Update if drifted
+
+**After each milestone**:
+1. Full review of all sections
+2. Core Value check — still the right priority?
+3. Audit Out of Scope — reasons still valid?
+4. Update Context with current state
+
+---
+*Last updated: 2026-12-27 after initialization*
