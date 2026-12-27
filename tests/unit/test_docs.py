@@ -15,6 +15,7 @@ PROGRAM_LIST_HEADING = "**没有「记住」选项的程序**（完整清单，�
 
 ROOT_OPTIONS = (
     "--model",
+    "--provider",
     "--resume",
     "--continue",
     "--output-format",
