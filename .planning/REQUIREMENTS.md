@@ -25,10 +25,10 @@
 
 ### Identity
 
-- [ ] **IDENT-01**: 用户显式配置的 Memory Bank 优先于自动解析结果。
-- [ ] **IDENT-02**: 配置了可信 **Project Identity** 后，项目目录移动或克隆到新路径仍解析到同一个 Memory Bank。
-- [ ] **IDENT-03**: 没有 Project Identity 时，Memory Bank 继续按 Workspace 路径确定性派生。
-- [ ] **IDENT-04**: 不可信项目配置无法把 Memory Bank 重定向到攻击者选择的 bank。
+- [x] **IDENT-01**: 用户显式配置的 Memory Bank 优先于自动解析结果。
+- [x] **IDENT-02**: 配置了可信 **Project Identity** 后，项目目录移动或克隆到新路径仍解析到同一个 Memory Bank。
+- [x] **IDENT-03**: 没有 Project Identity 时，Memory Bank 继续按 Workspace 路径确定性派生。
+- [x] **IDENT-04**: 不可信项目配置无法把 Memory Bank 重定向到攻击者选择的 bank。
 
 ### Governance
 
@@ -98,10 +98,10 @@
 | SAFE-05 | Phase 3 | Pending |
 | SAFE-06 | Phase 3 | Pending |
 | SAFE-07 | Phase 3 | Pending |
-| IDENT-01 | Phase 2 | Pending |
-| IDENT-02 | Phase 2 | Pending |
-| IDENT-03 | Phase 2 | Pending |
-| IDENT-04 | Phase 2 | Pending |
+| IDENT-01 | Phase 2 | Complete |
+| IDENT-02 | Phase 2 | Complete |
+| IDENT-03 | Phase 2 | Complete |
+| IDENT-04 | Phase 2 | Complete |
 | GOV-01 | Phase 3 | Pending |
 | GOV-02 | Phase 3 | Pending |
 | GOV-03 | Phase 3 | Pending |
