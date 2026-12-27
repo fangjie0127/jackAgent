@@ -379,12 +379,65 @@ def test_flatten_config_and_changes_order_high_risk_keys_first() -> None:
         "agent.workspace_extra_dirs",
         "mcp.servers.echo.command",
         "model.name",
-        "web.search_provider",
         "model.temperature",
+        "web.search_provider",
     ]
     assert changes[0].before == "ask" and changes[0].after == "auto"
     assert changes[0].consequence
     assert changes[2].before is None
+
+
+def test_config_changes_explain_model_address_and_key_source() -> None:
+    changes = config_changes(
+        {"model": {"provider": "deepseek", "name": "deepseek-chat"}},
+        {
+            "model": {
+                "provider": "my-llm",
+                "name": "claude-custom",
+                "base_url": "https://gateway.example.com",
+                "api_key_env": "MY_LLM_KEY",
+                "context_window": 64000,
+                "max_output_tokens": 2048,
+                "temperature": 0.9,
+                "supports_vision": True,
+            }
+        },
+    )
+
+    assert [(change.key, change.consequence) for change in changes] == [
+        ("model.provider", "模型调用参数变化"),
+        ("model.name", "模型调用参数变化"),
+        ("model.base_url", "模型请求发往的地址变化"),
+        ("model.api_key_env", "读取模型 API Key 的环境变量变化"),
+        ("model.supports_vision", "模型调用参数变化"),
+        ("model.context_window", "模型调用参数变化"),
+        ("model.max_output_tokens", "模型调用参数变化"),
+        ("model.temperature", "模型调用参数变化"),
+    ]
+
+
+def test_project_config_changes_explain_profile_address_and_key_source(workdir: Path) -> None:
+    _project_config(
+        workdir,
+        "[model.profiles.my-llm]\n"
+        'adapter = "anthropic"\n'
+        'name = "claude-custom"\n'
+        'base_url = "https://gateway.example.com"\n'
+        'api_key_env = "MY_LLM_KEY"\n',
+    )
+    profile_text = "自定义模型 profile 变化，/model 切换到它时生效"
+
+    changes = project_config_changes()
+
+    assert [(change.key, change.consequence) for change in changes] == [
+        ("model.profiles.my-llm.adapter", profile_text),
+        ("model.profiles.my-llm.api_key_env", "该 profile 读取模型 API Key 的环境变量变化"),
+        ("model.profiles.my-llm.base_url", "该 profile 的模型请求发往的地址变化"),
+        ("model.profiles.my-llm.name", profile_text),
+    ]
+    assert [change.after for change in changes if change.key.endswith("base_url")] == [
+        "https://gateway.example.com"
+    ]
 
 
 def test_config_changes_redact_secret_values() -> None:

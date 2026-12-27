@@ -26,7 +26,11 @@ PRIORITY_CONFIG_KEYS: tuple[str, ...] = (
     "model.name",
     "model.base_url",
     "model.api_key_env",
+    "model.profiles",
     "model.supports_vision",
+    "model.context_window",
+    "model.max_output_tokens",
+    "model.temperature",
     "observability.provider",
     "observability.trace_dir",
     "observability.redact",
@@ -111,6 +115,11 @@ _CONFIG_CONSEQUENCES: tuple[tuple[str, str], ...] = (
     ("agent.workspace_extra_dirs", "工作区之外可访问的目录变化"),
     ("tools.enabled", "启用的工具分组变化"),
     ("mcp.servers", "将按项目配置启动 MCP server 子进程或连接远端服务"),
+    ("model.base_url", "模型请求发往的地址变化"),
+    ("model.api_key_env", "读取模型 API Key 的环境变量变化"),
+    ("model.profiles.*.base_url", "该 profile 的模型请求发往的地址变化"),
+    ("model.profiles.*.api_key_env", "该 profile 读取模型 API Key 的环境变量变化"),
+    ("model.profiles", "自定义模型 profile 变化，/model 切换到它时生效"),
     ("model.", "模型调用参数变化"),
     ("observability.provider", "trace 上报后端变化，可能发往外部服务"),
     ("observability.trace_dir", "trace 落盘目录变化"),
@@ -286,16 +295,28 @@ def config_changes(base: Mapping[str, Any], target: Mapping[str, Any]) -> list[C
 
 def _consequence(key: str) -> str:
     for prefix, text in _CONFIG_CONSEQUENCES:
-        if key == prefix or key.startswith(prefix if prefix.endswith(".") else prefix + "."):
+        if _matches_prefix(key, prefix):
             return text
     return ""
 
 
 def _priority(key: str) -> int:
     for index, priority in enumerate(PRIORITY_CONFIG_KEYS):
-        if key == priority or key.startswith(priority + "."):
+        if _matches_prefix(key, priority):
             return index
     return len(PRIORITY_CONFIG_KEYS)
+
+
+def _matches_prefix(key: str, prefix: str) -> bool:
+    # Why: * 匹配任意一段（model.profiles.*.base_url），profile 的地址与 Key 来源要单独说明。
+    expected = prefix.removesuffix(".").split(".")
+    if prefix.endswith("."):
+        expected.append("*")
+    segments = key.split(".")
+    head = segments[: len(expected)]
+    return len(segments) >= len(expected) and all(
+        want == "*" or want == have for want, have in zip(expected, head, strict=True)
+    )
 
 
 def _store_key(config_path: Path) -> str:
