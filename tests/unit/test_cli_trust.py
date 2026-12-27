@@ -79,7 +79,7 @@ def stub_memory(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 def api_key(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
 
 
 def _write(path: Path, text: str) -> Path:

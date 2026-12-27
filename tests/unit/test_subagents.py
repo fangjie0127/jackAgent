@@ -375,12 +375,6 @@ def test_cli_json_stream_includes_nested_subagent_events(
     monkeypatch: pytest.MonkeyPatch, home_dir: Path, workdir: Path
 ) -> None:
     monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
-    config_dir = workdir / ".jackagent"
-    config_dir.mkdir(parents=True, exist_ok=True)
-    (config_dir / "config.toml").write_text(
-        '[agent]\napproval = "auto"\n[memory]\nenabled = false\n',
-        encoding="utf-8",
-    )
     (workdir / "README.md").write_text("hello world\n", encoding="utf-8")
     fake = ScriptedChatModel(
         script=[

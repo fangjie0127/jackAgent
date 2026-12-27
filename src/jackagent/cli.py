@@ -267,14 +267,12 @@ def root(
         overrides["model"] = model_overrides
     if agent_overrides:
         overrides["agent"] = agent_overrides
-    config = load_config(cli_overrides=overrides or None)
-
     trust = _resolve_project_trust(
         trust_project_config=trust_project_config,
         interactive=_is_interactive(output_format),
-        cli_overrides=overrides,
+        cli_overrides=overrides or None,
     )
-    config = load_config(cli_overrides=overrides, project_trust=trust)
+    config = load_config(cli_overrides=overrides or None, project_trust=trust)
     api_key = require_model_api_key(config)
     renderer: Renderer = JsonRenderer() if output_format is OutputFormat.JSON else TextRenderer()
     session = _resolve_session(

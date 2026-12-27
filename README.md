@@ -528,11 +528,9 @@ docker compose up -d
 | 检查项 | 说明 | 处理 |
 | --- | --- | --- |
 | Python | 版本是否 >= 3.11 | 升级 Python，或使用 uv 管理的 Python |
-| 配置 | 当前模型、全局与项目配置路径 | 解析失败时用 `jackagent config path` 找到文件并检查，未知键会被拒绝 |
-| 模型 API Key | `model.api_key_env` 指定的环境变量是否存在；`api_key_env` 为空时显示无需 API Key | 执行 `export <ENV_VAR>=...` |
 | 配置 | 当前模型、全局与项目配置路径及项目配置的信任状态 | 解析失败时用 `jackagent config path` 找到文件并检查，未知键会被拒绝 |
 | 项目配置 | 仅在发现未信任或已变化的项目级配置时出现 | 确认配置内容无误后执行 `jackagent config trust`，或在交互式会话启动时确认 |
-| 模型 API Key | `model.api_key_env` 指定的环境变量是否存在 | 执行 `export <ENV_VAR>=...` |
+| 模型 API Key | `model.api_key_env` 指定的环境变量是否存在；`api_key_env` 为空时显示无需 API Key | 执行 `export <ENV_VAR>=...` |
 | 模型连通性 | 调用模型接口确认可连接 | 检查 Key、`base_url`、网络与账户额度 |
 | 模型工具调用 | 确认模型支持工具调用 | 换用支持 tool calling 的模型 |
 | 长期记忆 | Hindsight 可达性与 Memory Bank 状态，未启用时显示未启用 | 启动 Hindsight 或检查 `memory.base_url`；不需要时设置 `[memory] enabled = false` 或使用 `--no-memory` |

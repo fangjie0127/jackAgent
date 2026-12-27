@@ -15,8 +15,8 @@ from jackagent.config import (
     ModelProfile,
     find_project_config,
     global_config_path,
-    list_model_options,
     inspect_project_trust,
+    list_model_options,
     load_config,
     model_config_for_provider,
     require_model_api_key,
@@ -219,6 +219,7 @@ def test_provider_preset_explicit_fields_override_defaults(home_dir: Path, workd
 def test_provider_preset_defaults_merge_across_layers(home_dir: Path, workdir: Path) -> None:
     _write(global_config_path(), '[model]\nprovider = "openai"\n')
     _write(workdir / ".jackagent" / "config.toml", '[model]\nname = "project-model"\n')
+    _trust_project()
     config = load_config()
     assert config.model.provider == "openai"
     assert config.model.name == "project-model"
@@ -239,6 +240,7 @@ def test_custom_model_profile_resolves_defaults(home_dir: Path, workdir: Path) -
         "supports_vision = true\n"
         "max_output_tokens = 2048\n",
     )
+    _trust_project()
     config = load_config()
     assert config.model.provider == "my-llm"
     assert config.model.adapter == "anthropic"
@@ -261,6 +263,7 @@ def test_custom_profile_defined_in_global_can_be_selected_in_project(
         'base_url = "http://localhost:8000/v1"\n',
     )
     _write(workdir / ".jackagent" / "config.toml", '[model]\nprovider = "my-llm"\n')
+    _trust_project()
     config = load_config()
     assert config.model.provider == "my-llm"
     assert config.model.name == "my-model"
@@ -271,6 +274,7 @@ def test_custom_profile_defined_in_global_can_be_selected_in_project(
 
 def test_unknown_provider_rejected(home_dir: Path, workdir: Path) -> None:
     _write(workdir / ".jackagent" / "config.toml", '[model]\nprovider = "bogus"\n')
+    _trust_project()
     with pytest.raises(ConfigError, match="不支持的模型 provider"):
         load_config()
 
@@ -278,13 +282,13 @@ def test_unknown_provider_rejected(home_dir: Path, workdir: Path) -> None:
 def test_openai_compatible_requires_base_url_and_name(home_dir: Path, workdir: Path) -> None:
     _write(workdir / ".jackagent" / "config.toml", '[model]\nprovider = "openai_compatible"\n')
     with pytest.raises(ConfigError, match=r"model\.name 不能为空"):
-        load_config()
+        load_config(project_trust=_trust_this_run())
     _write(
         workdir / ".jackagent" / "config.toml",
         '[model]\nprovider = "openai_compatible"\nname = "my-model"\n',
     )
     with pytest.raises(ConfigError, match=r"model\.base_url"):
-        load_config()
+        load_config(project_trust=_trust_this_run())
 
 
 def test_profile_name_cannot_shadow_builtin_provider(home_dir: Path, workdir: Path) -> None:
@@ -292,6 +296,7 @@ def test_profile_name_cannot_shadow_builtin_provider(home_dir: Path, workdir: Pa
         workdir / ".jackagent" / "config.toml",
         '[model.profiles.openai]\nname = "shadow"\n',
     )
+    _trust_project()
     with pytest.raises(ConfigError, match="与内置 provider 冲突"):
         load_config()
 

@@ -690,7 +690,7 @@ def test_cli_provider_override_is_temporary(monkeypatch: pytest.MonkeyPatch, wor
 def test_doctor_provider_without_api_key_passes(
     monkeypatch: pytest.MonkeyPatch, workdir: Path
 ) -> None:
-    _write(
+    _write_trusted(
         workdir / ".jackagent" / "config.toml",
         '[model]\nprovider = "ollama"\n\n[memory]\nenabled = false\n',
     )
@@ -1430,8 +1430,6 @@ def test_cli_trace_provider_none_creates_no_trace(
     monkeypatch: pytest.MonkeyPatch, home_dir: Path, workdir: Path
 ) -> None:
     monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
-    _write(workdir / ".jackagent" / "config.toml", '[observability]\nprovider = "none"\n')
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
     _write_trusted(workdir / ".jackagent" / "config.toml", '[observability]\nprovider = "none"\n')
     fake = ScriptedChatModel(script=[AIMessage(content="回答")])
     _patch_model(monkeypatch, fake)

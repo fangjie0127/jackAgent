@@ -71,7 +71,6 @@ def test_repl_commands_help_model_sessions_and_exit(
         runtime,
         renderer,
         _input_fn(["/help", "/model", "", "/model other-model", "/sessions", "/exit"]),
-        _input_fn(["/help", "/model", "/model other-model", "/sessions", "/exit"]),
         project_trust=None,
     )
 
@@ -129,7 +128,7 @@ def test_repl_model_selection_list_switches_provider_and_profile(
         "/exit",
     ]
 
-    run_repl(runtime, TextRenderer(), _input_fn(lines))
+    run_repl(runtime, TextRenderer(), _input_fn(lines), project_trust=None)
 
     captured = capsys.readouterr()
     assert "1. deepseek" in captured.out
@@ -159,7 +158,7 @@ def test_repl_model_list_non_interactive_does_not_consume_next_line(
     runtime = _runtime_for(session, ScriptedChatModel(script=[]))
     monkeypatch.setattr(sys, "stdin", io.StringIO("/model\n/exit\n"))
 
-    run_repl(runtime, TextRenderer(), use_prompt_toolkit=False)
+    run_repl(runtime, TextRenderer(), use_prompt_toolkit=False, project_trust=None)
 
     captured = capsys.readouterr()
     assert "可选模型：" in captured.out
@@ -173,7 +172,7 @@ def test_repl_startup_banner_shows_logo_and_context(
     session = SessionStore().create(cwd=workdir, workspace_extra_dirs=[], model="deepseek-chat")
     runtime = _runtime_for(session, ScriptedChatModel(script=[]))
 
-    run_repl(runtime, TextRenderer(), _input_fn(["/exit"]))
+    run_repl(runtime, TextRenderer(), _input_fn(["/exit"]), project_trust=None)
 
     captured = capsys.readouterr()
     assert "██████╗" in captured.out
@@ -234,8 +233,7 @@ def test_repl_shows_approval_policy_and_project_config_status_once(
     run_repl(runtime, TextRenderer(), _input_fn(["/help", "/exit"]), project_trust=trust)
 
     lines = capsys.readouterr().out.splitlines()
-    assert lines[0] == "jackAgent 交互式会话（输入 /help 查看命令，/exit 退出）。"
-    assert lines[1] == expected
+    assert sum("jackAgent 交互式会话" in line for line in lines) == 1
     assert [line for line in lines if line.startswith("审批策略：")] == [expected]
 
 
@@ -254,7 +252,10 @@ def test_repl_status_line_follows_configured_approval_policy(
 
     run_repl(runtime, TextRenderer(), _input_fn(["/exit"]), project_trust=None)
 
-    assert capsys.readouterr().out.splitlines()[1] == "审批策略：auto ｜ 项目配置：没有项目配置"
+    lines = capsys.readouterr().out.splitlines()
+    assert [line for line in lines if line.startswith("审批策略：")] == [
+        "审批策略：auto ｜ 项目配置：没有项目配置"
+    ]
 
 
 def test_repl_unknown_command_reports_error_and_continues(

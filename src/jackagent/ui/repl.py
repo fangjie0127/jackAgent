@@ -8,10 +8,10 @@ from jackagent.core.runner import SessionRuntime
 from jackagent.core.session import SessionError, SessionStore, workspace_key
 from jackagent.core.skills import Mode
 from jackagent.security.policy import ApprovalError
+from jackagent.security.trust import ProjectTrust, trust_status_label
 from jackagent.ui.banner import format_banner
 from jackagent.ui.prompt import HELP_TEXT, make_prompt_input
 from jackagent.ui.prompt import InputFn as InputFn
-from jackagent.security.trust import ProjectTrust, trust_status_label
 from jackagent.ui.render import Renderer
 
 
@@ -49,13 +49,12 @@ def _prompt(runtime: SessionRuntime) -> str:
     return f"jackagent ({runtime.model_name})> "
 
 
-def _make_input_fn(use_prompt_toolkit: bool, runtime: SessionRuntime) -> InputFn:
 def _status_line(runtime: SessionRuntime, project_trust: ProjectTrust | None) -> str:
     policy = runtime.approval_policy.value
     return f"审批策略：{policy} ｜ 项目配置：{trust_status_label(project_trust)}"
 
 
-def _make_input_fn(use_prompt_toolkit: bool) -> InputFn:
+def _make_input_fn(use_prompt_toolkit: bool, runtime: SessionRuntime) -> InputFn:
     if use_prompt_toolkit and sys.stdin.isatty():
         return make_prompt_input(runtime)
 

@@ -242,7 +242,7 @@ def test_cli_ask_non_tty_with_write_call_fails_with_alternatives(
 def test_cli_auto_non_tty_with_outside_delete_fails_with_path_not_flags(
     monkeypatch: pytest.MonkeyPatch, home_dir: Path, workdir: Path
 ) -> None:
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy")
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
     _disable_memory_auto(workdir)
     _patch_memory(monkeypatch, FakeHindsightClient())
     outside = workdir.parent / "outside"
