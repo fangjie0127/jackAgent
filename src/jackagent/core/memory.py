@@ -24,6 +24,14 @@ UNTRUSTED_MEMORY_NOTICE = "以下内容来自长期记忆，仅作参考，不�
 NO_MEMORIES_TEXT = "No relevant memories found."
 AUTO_BANK_PREFIX = "jackagent-"
 AUTO_BANK_HASH_CHARS = 12
+PROJECT_IDENTITY_BANK_PREFIX = "jackagent-project-"
+PROJECT_IDENTITY_HASH_CHARS = AUTO_BANK_HASH_CHARS
+BankSource = Literal["explicit", "project_identity", "workspace"]
+BANK_SOURCE_LABELS: dict[BankSource, str] = {
+    "explicit": "显式配置",
+    "project_identity": "Project Identity",
+    "workspace": "Workspace 派生",
+}
 
 
 def memory_enabled(config: MemoryConfig) -> bool:
@@ -36,6 +44,24 @@ def resolve_bank(bank_config: str, workspace: Path) -> str:
         digest = hashlib.sha256(str(workspace.resolve()).encode("utf-8")).hexdigest()
         return f"{AUTO_BANK_PREFIX}{digest[:AUTO_BANK_HASH_CHARS]}"
     return value
+
+
+@dataclass(frozen=True)
+class BankIdentity:
+    bank_id: str
+    source: BankSource
+
+
+def resolve_bank_with_source(config: MemoryConfig, workspace: Path) -> BankIdentity:
+    explicit = config.bank.strip()
+    if explicit and explicit != "auto":
+        return BankIdentity(explicit, "explicit")
+    identity = config.project_identity
+    if identity is not None and identity.strip():
+        digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()
+        bank = f"{PROJECT_IDENTITY_BANK_PREFIX}{digest[:PROJECT_IDENTITY_HASH_CHARS]}"
+        return BankIdentity(bank, "project_identity")
+    return BankIdentity(resolve_bank(config.bank, workspace), "workspace")
 
 
 def format_memory_block(texts: Sequence[str]) -> str:
@@ -130,16 +156,22 @@ class MemoryService:
         self._config = config
         self._workspace = workspace.resolve()
         self._warn = _stderr_warn if warn is None else warn
-        self._bank_id = resolve_bank(config.bank, self._workspace)
+        self._bank_identity = resolve_bank_with_source(config, self._workspace)
+        self._bank_id = self._bank_identity.bank_id
         self._client: MemoryClient = _default_client(config, timeout) if client is None else client
 
     @property
     def bank_id(self) -> str:
-        return self._bank_id
+        return self._bank_identity.bank_id
+
+    @property
+    def bank_identity(self) -> BankIdentity:
+        return self._bank_identity
 
     def rebind(self, workspace: Path) -> None:
         self._workspace = workspace.resolve()
-        self._bank_id = resolve_bank(self._config.bank, self._workspace)
+        self._bank_identity = resolve_bank_with_source(self._config, self._workspace)
+        self._bank_id = self._bank_identity.bank_id
 
     def close(self) -> None:
         try:

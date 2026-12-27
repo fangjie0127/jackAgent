@@ -33,7 +33,12 @@ from jackagent.config import (
     require_api_key_for_model,
     require_model_api_key,
 )
-from jackagent.core.memory import MemoryService, memory_enabled, resolve_bank
+from jackagent.core.memory import (
+    BANK_SOURCE_LABELS,
+    MemoryService,
+    memory_enabled,
+    resolve_bank_with_source,
+)
 from jackagent.core.model import (
     ModelError,
     build_chat_model,
@@ -983,7 +988,8 @@ def doctor(ctx: typer.Context) -> None:
 def memory_status(ctx: typer.Context) -> None:
     config = _load_config(ctx).config
     workspace = Path.cwd()
-    bank = resolve_bank(config.memory.bank, workspace)
+    bank_identity = resolve_bank_with_source(config.memory, workspace)
+    bank = bank_identity.bank_id
     enabled = memory_enabled(config.memory)
     if enabled:
         typer.echo(f"长期记忆：已启用（provider = {config.memory.provider}）")
@@ -991,6 +997,7 @@ def memory_status(ctx: typer.Context) -> None:
         typer.echo(f"长期记忆：未启用（provider = {config.memory.provider}）")
     typer.echo(f"服务地址：{config.memory.base_url}")
     typer.echo(f"Memory Bank：{bank}")
+    typer.echo(f"Bank 来源：{BANK_SOURCE_LABELS[bank_identity.source]}")
     if not enabled:
         typer.echo("连接状态：未检查（长期记忆未启用）")
         return

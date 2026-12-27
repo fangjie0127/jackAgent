@@ -20,7 +20,7 @@ from mcp.client.streamable_http import streamable_http_client
 from mcp.shared._httpx_utils import create_mcp_http_client
 
 from jackagent.config import Config, McpServerConfig
-from jackagent.core.memory import resolve_bank
+from jackagent.core.memory import resolve_bank_with_source
 from jackagent.security.env import filter_subprocess_env
 from jackagent.tools.registry import RiskLevel, ToolMeta
 
@@ -271,7 +271,7 @@ class McpManager:
             yield streams
 
     def _resolve_url(self, url: str) -> str:
-        bank = resolve_bank(self._config.memory.bank, self._workspace)
+        bank = resolve_bank_with_source(self._config.memory, self._workspace).bank_id
         return url.replace("{bank_id}", bank)
 
     def _stdio_env(self, server: McpServerConfig) -> dict[str, str]:

@@ -372,6 +372,7 @@ class MemoryConfig(BaseModel):
     base_url: str = "http://localhost:8888"
     api_key_env: str = "HINDSIGHT_API_KEY"
     bank: str = "auto"
+    project_identity: str | None = None
     auto_recall: bool = True
     auto_retain: bool = True
     recall_budget: Literal["low", "mid", "high"] = "mid"
@@ -394,6 +395,17 @@ class MemoryConfig(BaseModel):
             # Why: retain_ai 是 raw_debug 的旧写法别名，只在没有显式选择模式时生效。
             self.retention_mode = "raw_debug"
         return self
+
+    @field_validator("project_identity")
+    @classmethod
+    def _validate_project_identity(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if not value.strip() or value != value.strip():
+            raise ValueError("project_identity 不能为空，且首尾不能有空白字符")
+        if len(value) > 256:
+            raise ValueError("project_identity 最长 256 个字符")
+        return value
 
 
 class ObservabilityConfig(BaseModel):
@@ -524,6 +536,8 @@ provider = "hindsight"                 # none | hindsight
 base_url = "http://localhost:8888"     # Hindsight 服务地址
 api_key_env = "HINDSIGHT_API_KEY"      # 可选，服务端开启鉴权时使用
 bank = "auto"                          # auto（按 Workspace 派生）| 显式 bank id
+                                       # 显式 bank 优先于 project_identity 与 Workspace 派生
+# project_identity = "示例项目"        # 仅项目级可写；同一 identity 移动/克隆后解析到同一 Bank
 auto_recall = true
 auto_retain = true
 recall_budget = "mid"                  # low | mid | high
@@ -624,7 +638,9 @@ def load_config(
 
     global_path = global_config_path()
     if global_path.is_file():
-        merged = _deep_merge(merged, _validate_layer(_read_toml(global_path), str(global_path)))
+        global_layer = _validate_layer(_read_toml(global_path), str(global_path))
+        _check_global_only_memory_identity(global_layer, str(global_path))
+        merged = _deep_merge(merged, global_layer)
 
     trust = inspect_project_trust(base) if project_trust is None else project_trust
     if trust is not None and trust.loads_config:
@@ -644,7 +660,9 @@ def load_config(
             merged = _deep_merge(merged, project_layer)
 
     if cli_overrides:
-        merged = _deep_merge(merged, _validate_layer(cli_overrides, CLI_OVERRIDE_SOURCE))
+        override_layer = _validate_layer(cli_overrides, CLI_OVERRIDE_SOURCE)
+        _check_global_only_memory_identity(override_layer, CLI_OVERRIDE_SOURCE)
+        merged = _deep_merge(merged, override_layer)
 
     try:
         return Config.model_validate(merged, context={"layer": False})
@@ -754,6 +772,17 @@ def _check_project_env_passthrough(project_layer: Mapping[str, Any], source: str
         "它决定哪些凭据环境变量会传给 run_shell 与 officecli 子进程；"
         "项目配置跟随仓库分发，哪些凭据可以进入子进程必须由本机使用者决定，不能由仓库作者决定。"
         "请删除项目配置里的这一行，需要放行时写到全局配置。"
+    )
+
+
+def _check_global_only_memory_identity(layer: Mapping[str, Any], source: str) -> None:
+    if _nested_value(layer, "memory", "project_identity") is None:
+        return
+    raise GlobalOnlyConfigKeyError(
+        f"{source} 不能设置 memory.project_identity：Project Identity 只能写在"
+        "项目级 .jackagent/config.toml（确认信任后生效）。"
+        "它决定 Memory Bank 身份；写在全局或命令行会把所有 Workspace 合并到同一个 Bank，"
+        "破坏 Workspace 隔离。"
     )
 
 
