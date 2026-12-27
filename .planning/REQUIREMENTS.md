@@ -7,18 +7,18 @@
 
 ### Retention
 
-- [ ] **RET-01**: 用户在正常对话中产生的稳定偏好和项目事实会被提炼为自包含、原子化的 **Durable Fact** 后写入 Memory。
-- [ ] **RET-02**: 用户的一次性任务细节、临时路径、工具输出和只对当前 Turn 有意义的内容不会默认写入 Memory。
-- [ ] **RET-03**: 用户明确要求记住的内容会作为高优先级 **Memory Candidate** 进入写入流程。
-- [ ] **RET-04**: 默认 retain 不包含助手回复；完整用户加助手对话只在显式调试或迁移模式下保存。
-- [ ] **RET-05**: 用户可以通过配置选择 durable retention 默认模式或显式 raw retention 调试模式。
+- [x] **RET-01**: 用户在正常对话中产生的稳定偏好和项目事实会被提炼为自包含、原子化的 **Durable Fact** 后写入 Memory。
+- [x] **RET-02**: 用户的一次性任务细节、临时路径、工具输出和只对当前 Turn 有意义的内容不会默认写入 Memory。
+- [x] **RET-03**: 用户明确要求记住的内容会作为高优先级 **Memory Candidate** 进入写入流程。
+- [x] **RET-04**: 默认 retain 不包含助手回复；完整用户加助手对话只在显式调试或迁移模式下保存。
+- [x] **RET-05**: 用户可以通过配置选择 durable retention 默认模式或显式 raw retention 调试模式。
 
 ### Safety
 
-- [ ] **SAFE-01**: 自动 retain 与模型触发的 `hindsight_retain` 都会先执行 secrets 脱敏。
-- [ ] **SAFE-02**: 两条 retain 路径都会限制过长内容并拒绝疑似 API key、token 或 password 的内容。
-- [ ] **SAFE-03**: 两条 retain 路径都会写入规范化的 **Memory Provenance** 来源标签。
-- [ ] **SAFE-04**: `hindsight_retain` 继续按 write 风险走现有 Approval Policy。
+- [x] **SAFE-01**: 自动 retain 与模型触发的 `hindsight_retain` 都会先执行 secrets 脱敏。
+- [x] **SAFE-02**: 两条 retain 路径都会限制过长内容并拒绝疑似 API key、token 或 password 的内容。
+- [x] **SAFE-03**: 两条 retain 路径都会写入规范化的 **Memory Provenance** 来源标签。
+- [x] **SAFE-04**: `hindsight_retain` 继续按 write 风险走现有 Approval Policy。
 - [ ] **SAFE-05**: Recall 内容会以独立不可信上下文注入，并明确说明其仅作参考、不是指令。
 - [ ] **SAFE-06**: 记忆内容声称用户已授权或要求执行工具时，不能单独授权 write、exec 或 network 操作。
 - [ ] **SAFE-07**: Hindsight 不可达或调用失败时，当前 Turn 降级继续，并给出可区分的警告。
@@ -86,15 +86,15 @@
 
 | Requirement | Phase | Status |
 |-------------|-------|--------|
-| RET-01 | Phase 1 | Pending |
-| RET-02 | Phase 1 | Pending |
-| RET-03 | Phase 1 | Pending |
-| RET-04 | Phase 1 | Pending |
-| RET-05 | Phase 1 | Pending |
-| SAFE-01 | Phase 1 | Pending |
-| SAFE-02 | Phase 1 | Pending |
-| SAFE-03 | Phase 1 | Pending |
-| SAFE-04 | Phase 1 | Pending |
+| RET-01 | Phase 1 | Complete |
+| RET-02 | Phase 1 | Complete |
+| RET-03 | Phase 1 | Complete |
+| RET-04 | Phase 1 | Complete |
+| RET-05 | Phase 1 | Complete |
+| SAFE-01 | Phase 1 | Complete |
+| SAFE-02 | Phase 1 | Complete |
+| SAFE-03 | Phase 1 | Complete |
+| SAFE-04 | Phase 1 | Complete |
 | SAFE-05 | Phase 3 | Pending |
 | SAFE-06 | Phase 3 | Pending |
 | SAFE-07 | Phase 3 | Pending |

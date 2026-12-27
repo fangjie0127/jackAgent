@@ -6,7 +6,7 @@ This milestone upgrades the existing Hindsight integration from raw-message rete
 
 ## Phases
 
-- [ ] **Phase 1: Durable Retention & Write Safety** - Retain only sanitized, atomic durable facts through both automatic and model-triggered paths.
+- [x] **Phase 1: Durable Retention & Write Safety** - Retain only sanitized, atomic durable facts through both automatic and model-triggered paths. (completed 2026-12-27)
 - [x] **Phase 2: Stable Memory Identity** - Resolve Memory Banks through explicit config, stable Project Identity, and safe Workspace fallback. (completed 2026-12-27)
 - [ ] **Phase 3: Safe Recall & Memory Governance** - Make recall untrusted and give users explicit, auditable lifecycle control over memories.
 - [ ] **Phase 4: Memory Observability & Behavioral Acceptance** - Expose effective memory state and prove quality, safety, identity, governance, and pollution defenses at the CLI boundary.
@@ -23,7 +23,10 @@ This milestone upgrades the existing Hindsight integration from raw-message rete
   2. A user's explicit "remember this" instruction enters retention with priority and becomes retrievable with normalized provenance.
   3. Durable retention is the configured default, while complete user-plus-assistant raw retention is available only through an explicit debug or migration mode.
   4. Automatic retain and model-triggered `hindsight_retain` both sanitize secrets, enforce length and suspected-credential rejection, normalize source labels, and preserve the model-trigger path's existing write-risk approval behavior.
-**Plans**: TBD
+**Plans**: 1/1 plans complete (executed as quick task `261227-juk`)
+
+Plans:
+- [x] 01-01-PLAN.md — Implement durable, sanitized retention through automatic and model-triggered write paths.
 
 ### Phase 2: Stable Memory Identity
 **Goal**: Memory Bank ownership remains stable and safe across explicit configuration, project movement or cloning, and Workspace-only fallback.
@@ -73,7 +76,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
-| 1. Durable Retention & Write Safety | 0/TBD | Not started | - |
+| 1. Durable Retention & Write Safety | 1/1 | Complete    | 2026-12-27 |
 | 2. Stable Memory Identity | 1/1 | Complete    | 2026-12-27 |
 | 3. Safe Recall & Memory Governance | 0/TBD | Not started | - |
 | 4. Memory Observability & Behavioral Acceptance | 0/TBD | Not started | - |
