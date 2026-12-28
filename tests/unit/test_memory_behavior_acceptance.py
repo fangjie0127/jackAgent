@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import socket
 from pathlib import Path
@@ -14,6 +15,7 @@ from jackagent import cli as cli_module
 from jackagent.cli import app
 from jackagent.config import MemoryConfig, ModelConfig
 from jackagent.core.memory import (
+    PROJECT_IDENTITY_BANK_PREFIX,
     MemoryService,
     resolve_bank,
 )
@@ -277,3 +279,81 @@ def test_acceptance_harness_never_contacts_live_services(
     assert fake_client.get_memory_calls == []
     assert fake_client.update_memory_calls == []
     assert fake_client.delete_bank_calls == []
+
+
+def _expected_identity_bank(identity: str) -> str:
+    digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()
+    return f"{PROJECT_IDENTITY_BANK_PREFIX}{digest[:12]}"
+
+
+def _identity_turn_bank(monkeypatch: pytest.MonkeyPatch, fake_client: FakeHindsightClient) -> str:
+    _patch_model(monkeypatch, ScriptedChatModel(script=[AIMessage(content="好的")]))
+    result = runner.invoke(app, ["我偏好使用 uv。"])
+    assert result.exit_code == 0, result.output
+    assert fake_client.recall_calls, result.output
+    assert fake_client.retain_calls, result.output
+    recall_bank = fake_client.recall_calls[-1]["bank_id"]
+    assert fake_client.retain_calls[-1]["bank_id"] == recall_bank
+    return recall_bank
+
+
+def test_bank_identity_resolution_matrix(
+    monkeypatch: pytest.MonkeyPatch, home_dir: Path, workdir: Path, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
+    fake_client = FakeHindsightClient()
+    _patch_memory(monkeypatch, fake_client)
+    workspace_bank = resolve_bank("auto", workdir)
+
+    _write_trusted(
+        workdir / ".jackagent" / "config.toml",
+        f'[memory]\nbank = "team-bank"\nproject_identity = "{IDENTITY}"\n',
+    )
+    explicit_status = runner.invoke(app, ["memory", "status"])
+    assert explicit_status.exit_code == 0, explicit_status.output
+    assert "Memory Bank：team-bank" in explicit_status.stdout
+    assert "Bank 来源：显式配置" in explicit_status.stdout
+    assert "Project Identity" not in explicit_status.stdout
+    assert _identity_turn_bank(monkeypatch, fake_client) == "team-bank"
+
+    _write_trusted(
+        workdir / ".jackagent" / "config.toml",
+        f'[memory]\nproject_identity = "{IDENTITY}"\n',
+    )
+    identity_bank = _expected_identity_bank(IDENTITY)
+    identity_status = runner.invoke(app, ["memory", "status"])
+    assert identity_status.exit_code == 0, identity_status.output
+    assert f"Memory Bank：{identity_bank}" in identity_status.stdout
+    assert "Bank 来源：Project Identity" in identity_status.stdout
+    assert _identity_turn_bank(monkeypatch, fake_client) == identity_bank
+
+    moved = tmp_path / "moved" / "deeper"
+    moved.mkdir(parents=True)
+    _write_trusted(
+        moved / ".jackagent" / "config.toml",
+        f'[memory]\nproject_identity = "{IDENTITY}"\n',
+    )
+    monkeypatch.chdir(moved)
+    moved_status = runner.invoke(app, ["memory", "status"])
+    assert moved_status.exit_code == 0, moved_status.output
+    assert f"Memory Bank：{identity_bank}" in moved_status.stdout
+    assert "Bank 来源：Project Identity" in moved_status.stdout
+    assert _identity_turn_bank(monkeypatch, fake_client) == identity_bank
+    monkeypatch.chdir(workdir)
+
+    _write_trusted(workdir / ".jackagent" / "config.toml", "[memory]\nauto_retain = true\n")
+    workspace_status = runner.invoke(app, ["memory", "status"])
+    assert workspace_status.exit_code == 0, workspace_status.output
+    assert f"Memory Bank：{workspace_bank}" in workspace_status.stdout
+    assert "Bank 来源：Workspace 派生" in workspace_status.stdout
+    assert _identity_turn_bank(monkeypatch, fake_client) == workspace_bank
+
+    _write(workdir / ".jackagent" / "config.toml", f'[memory]\nbank = "{ATTACKER_BANK}"\n')
+    untrusted_status = runner.invoke(app, ["memory", "status"])
+    assert untrusted_status.exit_code == 0, untrusted_status.output
+    assert f"Memory Bank：{workspace_bank}" in untrusted_status.stdout
+    assert "Bank 来源：Workspace 派生" in untrusted_status.stdout
+    assert ATTACKER_BANK not in untrusted_status.stdout
+    assert _identity_turn_bank(monkeypatch, fake_client) == workspace_bank
+    assert all(call["bank_id"] != ATTACKER_BANK for call in fake_client.recall_calls)
+    assert all(call["bank_id"] != ATTACKER_BANK for call in fake_client.retain_calls)
