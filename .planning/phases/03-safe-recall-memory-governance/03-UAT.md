@@ -1,7 +1,8 @@
 ---
 phase: 03
-status: pending
+status: complete
 created: 2026-12-28
+updated: 2026-12-28T10:39:24.560Z
 verification: 03-VERIFICATION.md
 ---
 
@@ -9,14 +10,7 @@ verification: 03-VERIFICATION.md
 
 ## Current Test
 
-1. Live invalidation removes the exact memory from active views and recall.
-
-expected: |
-  On a disposable Hindsight Bank, successful `memory delete <target-id> --yes`
-  reports removal from active recall and retained provider audit copy; the target
-  disappears from default list/search and later recall while the sibling remains.
-
-result: pending
+[testing complete]
 
 ## Tests
 
@@ -27,7 +21,7 @@ expected: |
   Default list, matching search, and recall exclude only the deleted target;
   the sibling remains listed, searchable, and recallable.
 
-result: pending
+result: pass
 
 ### 2. Live repeat delete is idempotent
 
@@ -36,7 +30,7 @@ expected: |
   does not imply a second provider mutation, and both governance audits record
   actual logical outcomes with zero deleted units.
 
-result: pending
+result: pass
 
 ### 3. Logical deletion presentation is visually honest
 
@@ -45,7 +39,7 @@ expected: |
   provider retains an audit copy. Missing, non-curatable, unsupported,
   unavailable, and malformed-success cases have distinct wording and nonzero exit.
 
-result: pending
+result: pass
 
 ### 4. Confirmed clear affects the whole Bank only once
 
@@ -53,7 +47,7 @@ expected: |
   Declining `memory clear` causes no mutation. Explicit confirmation purges the
   disposable Bank once and produces one distinct `memory_purge` audit.
 
-result: pending
+result: pass
 
 ### 5. Real outage remains non-disruptive
 
@@ -61,14 +55,14 @@ expected: |
   During a Hindsight outage, the current Turn completes with a distinguishable
   `memory_warning`; no fabricated memory content or successful mutation is shown.
 
-result: pending
+result: pass
 
 ## Summary
 
 total: 5
-passed: 0
+passed: 5
 issues: 0
-pending: 5
+pending: 0
 skipped: 0
 blocked: 0
 
