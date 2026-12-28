@@ -22,6 +22,12 @@ class FakeNotFoundError(Exception):
         self.status = 404
 
 
+class FakeProviderError(Exception):
+    def __init__(self, message: str, *, status: int) -> None:
+        super().__init__(message)
+        self.status = status
+
+
 class FakeHindsightClient:
     def __init__(self) -> None:
         self.results: list[str] = []
@@ -43,6 +49,15 @@ class FakeHindsightClient:
         self.memory_units: list[Any] = []
         self.list_memories_calls: list[dict[str, Any]] = []
         self.fail_list_memories: Exception | None = None
+        self.memories: dict[str, Any] = {}
+        self.documents: dict[str, Any] = {}
+        self.delete_document_response: Any = None
+        self.get_memory_calls: list[dict[str, str]] = []
+        self.get_document_calls: list[dict[str, str]] = []
+        self.delete_document_calls: list[dict[str, str]] = []
+        self.fail_get_memory: Exception | None = None
+        self.fail_get_document: Exception | None = None
+        self.fail_delete_document: Exception | None = None
         self.closed: bool = False
 
     def close(self) -> None:
@@ -157,6 +172,30 @@ class FakeHindsightClient:
             limit=limit,
             offset=offset,
         )
+
+    def get_memory(self, *, bank_id: str, memory_id: str) -> Any:
+        self.get_memory_calls.append({"bank_id": bank_id, "memory_id": memory_id})
+        if self.fail_get_memory is not None:
+            raise self.fail_get_memory
+        memory = self.memories.get(memory_id)
+        if memory is None:
+            raise FakeNotFoundError(f"memory {memory_id} not found")
+        return memory
+
+    def get_document(self, *, bank_id: str, document_id: str) -> Any:
+        self.get_document_calls.append({"bank_id": bank_id, "document_id": document_id})
+        if self.fail_get_document is not None:
+            raise self.fail_get_document
+        document = self.documents.get(document_id)
+        if document is None:
+            raise FakeNotFoundError(f"document {document_id} not found")
+        return document
+
+    def delete_document(self, *, bank_id: str, document_id: str) -> Any:
+        self.delete_document_calls.append({"bank_id": bank_id, "document_id": document_id})
+        if self.fail_delete_document is not None:
+            raise self.fail_delete_document
+        return self.delete_document_response
 
 
 class ScriptedChatModel(BaseChatModel):

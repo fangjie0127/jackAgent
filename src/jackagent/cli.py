@@ -40,8 +40,10 @@ from jackagent.core.memory import (
     memory_enabled,
     resolve_bank_with_source,
     sanitize_memory_value,
+    validate_memory_id,
 )
 from jackagent.core.memory_governance import (
+    MemoryDeleteResult,
     MemoryGovernanceValidationError,
     MemoryListResult,
 )
@@ -634,6 +636,31 @@ def _echo_memory_list(result: MemoryListResult, *, search: bool) -> None:
         typer.echo(f"   {preview}")
 
 
+def _confirm_memory_mutation(*, yes: bool, detail: str, prompt: str) -> bool:
+    typer.echo(detail)
+    if yes:
+        return True
+    if not sys.stdin.isatty():
+        raise typer.Exit(int(ExitCode.USAGE))
+    return typer.confirm(prompt, default=False, abort=False)
+
+
+def _echo_memory_delete(result: MemoryDeleteResult) -> None:
+    reason = f"（{result.reason}）" if result.reason is not None else ""
+    memory_id = sanitize_memory_value(result.memory_id)
+    if result.result == "deleted":
+        typer.echo(f"已删除 1 条记忆（{result.memory_units_deleted} units）。")
+        return
+    if result.result == "not_found":
+        typer.echo(f"未找到要删除的记忆：{memory_id}。")
+    elif result.result == "unsupported":
+        typer.echo(f"删除不支持：{memory_id}{reason}。")
+    elif result.result == "unavailable":
+        typer.echo(f"删除不可用：{memory_id}{reason}。")
+    else:
+        typer.echo(f"删除结果不一致：{memory_id}{reason}。")
+
+
 @sessions_app.command("delete")
 @_handle_errors
 def sessions_delete(
@@ -1112,4 +1139,42 @@ def memory_list(
         service.close()
     _echo_memory_list(result, search=False)
     if result.state != "available":
+        raise typer.Exit(int(ExitCode.ERROR))
+
+
+@memory_app.command("delete")
+@_handle_errors
+def memory_delete(
+    ctx: typer.Context,
+    memory_id: Annotated[str, typer.Argument(help="要删除的 Memory ID。")],
+    yes: Annotated[bool, typer.Option("--yes", help="跳过交互确认。")] = False,
+) -> None:
+    config = _load_config(ctx).config
+    if not memory_enabled(config.memory):
+        typer.echo("长期记忆未启用，无法删除。", err=True)
+        raise typer.Exit(int(ExitCode.ERROR))
+    try:
+        resolved_id = validate_memory_id(memory_id)
+    except MemoryGovernanceValidationError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(int(ExitCode.USAGE)) from None
+
+    service = MemoryService(config.memory, Path.cwd(), warn=_warn_stderr)
+    try:
+        confirmed = _confirm_memory_mutation(
+            yes=yes,
+            detail=(
+                f"Memory Bank：{service.bank_id}\n"
+                f"删除目标 Memory ID：{sanitize_memory_value(resolved_id)}"
+            ),
+            prompt=f"确认删除 Memory {sanitize_memory_value(resolved_id)}？",
+        )
+        if not confirmed:
+            typer.echo("已取消。")
+            return
+        result = service.delete_memory(resolved_id)
+    finally:
+        service.close()
+    _echo_memory_delete(result)
+    if result.result != "deleted":
         raise typer.Exit(int(ExitCode.ERROR))

@@ -6,8 +6,23 @@ from typing import TYPE_CHECKING, Literal
 if TYPE_CHECKING:
     from jackagent.core.memory import MemoryEntry
 
-MemoryGovernanceState = Literal["available", "not_found", "unsupported", "unavailable"]
+MemoryGovernanceState = Literal[
+    "available",
+    "not_found",
+    "unsupported",
+    "unavailable",
+    "failed",
+]
+GovernanceFailureState = Literal["unsupported", "unavailable"]
+TargetFailureState = Literal["not_found", "unsupported", "unavailable"]
 MemoryListState = Literal["available", "unsupported", "unavailable"]
+MemoryDeleteState = Literal[
+    "deleted",
+    "not_found",
+    "unsupported",
+    "unavailable",
+    "failed",
+]
 
 
 class MemoryGovernanceValidationError(ValueError):
@@ -22,6 +37,16 @@ class MemoryListResult:
     limit: int
     offset: int
     state: MemoryListState
+    reason: str | None = None
+
+
+@dataclass(frozen=True)
+class MemoryDeleteResult:
+    bank: str
+    memory_id: str
+    document_id: str | None
+    result: MemoryDeleteState
+    memory_units_deleted: int = 0
     reason: str | None = None
 
 
@@ -51,7 +76,18 @@ def is_not_implemented(exc: BaseException) -> bool:
     return False
 
 
-def classify_provider_failure(exc: BaseException) -> tuple[MemoryGovernanceState, str]:
+def classify_provider_failure(exc: BaseException) -> tuple[GovernanceFailureState, str]:
     if is_not_implemented(exc) or has_status(exc, 405, 501):
         return "unsupported", "provider_capability_unsupported"
     return "unavailable", "provider_unavailable"
+
+
+def classify_target_failure(exc: BaseException) -> tuple[TargetFailureState, str]:
+    current: BaseException | None = exc
+    seen: set[int] = set()
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if getattr(current, "status", None) == 404 or "NotFound" in type(current).__name__:
+            return "not_found", "target_not_found"
+        current = current.__cause__ or current.__context__
+    return classify_provider_failure(exc)

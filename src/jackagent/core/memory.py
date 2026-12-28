@@ -14,9 +14,11 @@ from hindsight_client import Hindsight
 
 from jackagent.config import MemoryConfig
 from jackagent.core.memory_governance import (
+    MemoryDeleteResult,
     MemoryGovernanceValidationError,
     MemoryListResult,
     classify_provider_failure,
+    classify_target_failure,
 )
 from jackagent.core.memory_retention import (
     SOURCE_TAGS,
@@ -32,6 +34,7 @@ NO_MEMORIES_TEXT = "No relevant memories found."
 MEMORY_PREVIEW_CHARS = 512
 GOVERNANCE_PREVIEW_CHARS = 120
 MAX_GOVERNANCE_LIMIT = 200
+MAX_MEMORY_ID_CHARS = 256
 AUTO_BANK_PREFIX = "jackagent-"
 AUTO_BANK_HASH_CHARS = 12
 PROJECT_IDENTITY_BANK_PREFIX = "jackagent-project-"
@@ -162,6 +165,13 @@ def compose_user_content(user_text: str, memory_block: str) -> str:
     return f"{memory_block}\n\n{user_text}"
 
 
+def validate_memory_id(memory_id: str) -> str:
+    resolved = memory_id.strip()
+    if not resolved or _CONTROL_CHARS.search(resolved) or len(resolved) > MAX_MEMORY_ID_CHARS:
+        raise MemoryGovernanceValidationError("Memory ID 无效。")
+    return resolved
+
+
 class MemoryClient(Protocol):
     def recall(self, *, bank_id: str, query: str, budget: str, max_tokens: int) -> Any: ...
 
@@ -190,6 +200,12 @@ class MemoryClient(Protocol):
         limit: int,
         offset: int,
     ) -> Any: ...
+
+    def get_memory(self, *, bank_id: str, memory_id: str) -> Any: ...
+
+    def get_document(self, *, bank_id: str, document_id: str) -> Any: ...
+
+    def delete_document(self, *, bank_id: str, document_id: str) -> Any: ...
 
     def close(self) -> Any: ...
 
@@ -389,6 +405,92 @@ class MemoryService:
             state="available",
         )
 
+    def delete_memory(self, memory_id: str) -> MemoryDeleteResult:
+        resolved_id = validate_memory_id(memory_id)
+
+        get_memory_method = getattr(self._client, "get_memory", None)
+        if not callable(get_memory_method):
+            return _memory_capability_unsupported(self._bank_id, resolved_id, None)
+        try:
+            memory_response = get_memory_method(bank_id=self._bank_id, memory_id=resolved_id)
+        except Exception as exc:
+            state, reason = classify_target_failure(exc)
+            return MemoryDeleteResult(self._bank_id, resolved_id, None, state, reason=reason)
+
+        document_id = _string_attr(memory_response, "document_id")
+        if document_id is None or not document_id.strip():
+            return MemoryDeleteResult(
+                self._bank_id,
+                resolved_id,
+                None,
+                "unsupported",
+                reason="memory_document_id_missing",
+            )
+
+        get_document_method = getattr(self._client, "get_document", None)
+        if not callable(get_document_method):
+            return _memory_capability_unsupported(self._bank_id, resolved_id, document_id)
+        try:
+            document_response = get_document_method(
+                bank_id=self._bank_id,
+                document_id=document_id,
+            )
+        except Exception as exc:
+            state, reason = classify_target_failure(exc)
+            return MemoryDeleteResult(self._bank_id, resolved_id, document_id, state, reason=reason)
+
+        memory_unit_count = _integer_attr(document_response, "memory_unit_count")
+        if memory_unit_count is None:
+            return MemoryDeleteResult(
+                self._bank_id,
+                resolved_id,
+                document_id,
+                "unavailable",
+                reason="document_response_malformed",
+            )
+        if memory_unit_count != 1:
+            return MemoryDeleteResult(
+                self._bank_id,
+                resolved_id,
+                document_id,
+                "unsupported",
+                reason="document_contains_multiple_units",
+            )
+
+        delete_method = getattr(self._client, "delete_document", None)
+        if not callable(delete_method):
+            return _memory_capability_unsupported(self._bank_id, resolved_id, document_id)
+        try:
+            delete_response = delete_method(bank_id=self._bank_id, document_id=document_id)
+        except Exception as exc:
+            state, reason = classify_target_failure(exc)
+            return MemoryDeleteResult(self._bank_id, resolved_id, document_id, state, reason=reason)
+
+        if getattr(delete_response, "success", None) is not True:
+            return MemoryDeleteResult(
+                self._bank_id,
+                resolved_id,
+                document_id,
+                "failed",
+                reason="provider_delete_unsuccessful",
+            )
+        deleted_units = _integer_attr(delete_response, "memory_units_deleted")
+        if deleted_units != 1:
+            return MemoryDeleteResult(
+                self._bank_id,
+                resolved_id,
+                document_id,
+                "failed",
+                reason="deleted_unit_count_mismatch",
+            )
+        return MemoryDeleteResult(
+            self._bank_id,
+            resolved_id,
+            document_id,
+            "deleted",
+            memory_units_deleted=1,
+        )
+
     def reflect(self, query: str) -> str | None:
         try:
             response = self._client.reflect(
@@ -575,8 +677,28 @@ class _DefaultMemoryClient:
             offset=offset,
         )
 
+    def get_memory(self, *, bank_id: str, memory_id: str) -> Any:
+        return self._client.get_memory(bank_id=bank_id, memory_id=memory_id)
+
+    def get_document(self, *, bank_id: str, document_id: str) -> Any:
+        documents = getattr(self._client, "documents", None)
+        if documents is None:
+            raise NotImplementedError("documents API unavailable")
+        return _run_low_level_coroutine(
+            documents.get_document(bank_id=bank_id, document_id=document_id)
+        )
+
+    def delete_document(self, *, bank_id: str, document_id: str) -> Any:
+        documents = getattr(self._client, "documents", None)
+        if documents is None:
+            raise NotImplementedError("documents API unavailable")
+        return _run_low_level_coroutine(
+            documents.delete_document(bank_id=bank_id, document_id=document_id)
+        )
+
     def close(self) -> Any:
-        return self._client.close()
+        client: Any = self._client
+        return client.close()
 
 
 def _error_text(exc: BaseException) -> str:
@@ -589,6 +711,25 @@ def _string_attr(response: Any, name: str) -> str | None:
     if isinstance(value, str) and value:
         return value
     return None
+
+
+def _integer_attr(response: Any, name: str) -> int | None:
+    value = getattr(response, name, None)
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    return None
+
+
+def _memory_capability_unsupported(
+    bank: str, memory_id: str, document_id: str | None
+) -> MemoryDeleteResult:
+    return MemoryDeleteResult(
+        bank,
+        memory_id,
+        document_id,
+        "unsupported",
+        reason="provider_capability_unsupported",
+    )
 
 
 def _result_texts(response: Any) -> tuple[str, ...]:
