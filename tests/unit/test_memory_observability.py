@@ -784,3 +784,117 @@ def test_doctor_memory_disabled_rows_are_unchecked(
     assert rows[4] == "[OK] 治理能力：未启用（未检查）"
     assert rows[5] == "[OK] Memory 降级：未启用（未检查）"
     assert fake_client.list_memories_calls == []
+
+
+def _patch_counting_memory(
+    monkeypatch: pytest.MonkeyPatch,
+    fake_client: FakeHindsightClient,
+) -> list[MemoryService]:
+    constructed: list[MemoryService] = []
+
+    def factory(
+        config: MemoryConfig,
+        workspace: Path,
+        *,
+        client: Any = None,
+        warn: Any = None,
+        timeout: float = 10.0,
+    ) -> MemoryService:
+        service = MemoryService(config, workspace, client=fake_client, warn=warn, timeout=timeout)
+        constructed.append(service)
+        return service
+
+    monkeypatch.setattr(cli_module, "MemoryService", factory)
+    return constructed
+
+
+def _all_session_records(home_dir: Path) -> list[dict[str, Any]]:
+    return [record for path in _session_files(home_dir) for record in _session_lines(path)]
+
+
+def test_memory_cli_surface_remains_backward_compatible(
+    monkeypatch: pytest.MonkeyPatch, home_dir: Path, workdir: Path
+) -> None:
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
+    fake_client = FakeHindsightClient()
+    _patch_memory(monkeypatch, fake_client)
+    _patch_doctor_probes(monkeypatch)
+    bank = resolve_bank("auto", workdir)
+    base_url = MemoryConfig().base_url
+
+    status = runner.invoke(app, ["memory", "status"])
+
+    assert status.exit_code == 0, status.output
+    assert "长期记忆：已启用（provider = hindsight）" in status.stdout
+    assert f"服务地址：{base_url}" in status.stdout
+    assert f"Memory Bank：{bank}" in status.stdout
+    assert "Bank 来源：Workspace 派生" in status.stdout
+    assert "连接状态：已连接（API 1.0.0）" in status.stdout
+    assert f"Bank 状态：正常（{bank}）" in status.stdout
+
+    fake_client.memory_units = [
+        SimpleNamespace(
+            id="memory-1",
+            text="用户偏好使用 uv 管理依赖",
+            tags=["source:chat"],
+            mentioned_at="2026-01-01T00:00:00+00:00",
+            document_id="document-1",
+            state="valid",
+        )
+    ]
+    search_hit = runner.invoke(app, ["memory", "search", "uv"])
+
+    assert search_hit.exit_code == 0, search_hit.output
+    assert "找到 1 条相关记忆：" in search_hit.stdout
+    assert (
+        "[memory id=memory-1 source=chat time=2026-01-01T00:00:00+00:00] 用户偏好使用 uv 管理依赖"
+        in search_hit.stdout
+    )
+
+    fake_client.memory_units = []
+    search_zero = runner.invoke(app, ["memory", "search", "uv"])
+
+    assert search_zero.exit_code == 0, search_zero.output
+    assert f"Memory Bank：{bank}" in search_zero.stdout
+    assert "未找到相关记忆。" in search_zero.stdout
+
+    _patch_model(monkeypatch, ScriptedChatModel(script=[AIMessage(content="已完成")]))
+    one_shot = runner.invoke(app, ["我偏好使用 uv。", "--no-memory"])
+
+    assert one_shot.exit_code == 0, one_shot.output
+    assert fake_client.recall_calls == []
+    assert fake_client.retain_calls == []
+    assert all(
+        record["type"] not in {"memory_recall", "memory_retain"}
+        for record in _all_session_records(home_dir)
+    )
+
+    doctor = runner.invoke(app, ["doctor"])
+
+    assert doctor.exit_code == 0, doctor.output
+    rows = _memory_doctor_lines(doctor.stdout)
+    assert len(rows) == 6
+    assert rows[0].startswith("[OK] 长期记忆：Hindsight 已连接（API 1.0.0），Memory Bank ")
+    assert rows[0].endswith("正常")
+    assert rows[1] == f"[OK] Bank 身份：{bank}（Workspace 派生）"
+
+
+def test_no_memory_flag_skips_memory_service_construction(
+    monkeypatch: pytest.MonkeyPatch, home_dir: Path, workdir: Path
+) -> None:
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
+    fake_client = FakeHindsightClient()
+    constructed = _patch_counting_memory(monkeypatch, fake_client)
+    _patch_model(monkeypatch, ScriptedChatModel(script=[AIMessage(content="已完成")]))
+
+    result = runner.invoke(app, ["我偏好使用 uv。", "--no-memory"])
+
+    assert result.exit_code == 0, result.output
+    assert constructed == []
+    assert fake_client.recall_calls == []
+    assert fake_client.retain_calls == []
+    assert all(
+        record["type"] not in {"memory_recall", "memory_retain"}
+        for record in _all_session_records(home_dir)
+    )
+    assert resolve_bank("auto", workdir)
