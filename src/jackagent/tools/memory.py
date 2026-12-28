@@ -101,16 +101,36 @@ def create_memory_tools(service: MemoryService) -> list[BaseTool]:
         )
         if retained.state == "rejected":
             return json.dumps(
-                {"ok": False, "error": "content_rejected", "reason": retained.reason},
+                {
+                    "ok": False,
+                    "error": "content_rejected",
+                    "reason": retained.reason,
+                    "candidate_count": retained.candidate_count,
+                    "retained_count": retained.retained_count,
+                    "discarded_count": retained.discarded_count,
+                },
                 ensure_ascii=False,
             )
         if retained.state == "unavailable":
             return json.dumps(
-                {"ok": False, "error": MEMORY_UNAVAILABLE_ERROR},
+                {
+                    "ok": False,
+                    "error": MEMORY_UNAVAILABLE_ERROR,
+                    "candidate_count": retained.candidate_count,
+                    "retained_count": retained.retained_count,
+                    "discarded_count": retained.discarded_count,
+                },
                 ensure_ascii=False,
             )
         return json.dumps(
-            {"ok": True, "operation_id": retained.operation_id},
+            {
+                "ok": True,
+                "operation_id": retained.operation_id,
+                "chars": retained.chars,
+                "candidate_count": retained.candidate_count,
+                "retained_count": retained.retained_count,
+                "discarded_count": retained.discarded_count,
+            },
             ensure_ascii=False,
         )
 

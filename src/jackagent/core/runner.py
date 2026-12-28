@@ -843,6 +843,15 @@ class SessionRuntime:
         outcome = self._memory.retain_turn(user_text, assistant_text)
         duration_ms = _elapsed_ms(started)
         if outcome.state == "unavailable":
+            self._session.append_memory_retain(
+                bank=outcome.bank,
+                chars=outcome.chars,
+                operation_id=None,
+                candidate_count=outcome.candidate_count,
+                retained_count=outcome.retained_count,
+                discarded_count=outcome.discarded_count,
+                outcome="unavailable",
+            )
             self._tracer.record(
                 "memory",
                 name="retain",
@@ -850,12 +859,25 @@ class SessionRuntime:
                 ok=False,
                 duration_ms=duration_ms,
                 outcome="unavailable",
+                candidate_count=outcome.candidate_count,
+                retained_count=outcome.retained_count,
+                discarded_count=outcome.discarded_count,
             )
             return self._events.memory_warning(
                 MEMORY_RETAIN_DEGRADED,
                 MEMORY_UNAVAILABLE_MESSAGE,
             )
         if outcome.state == "rejected":
+            self._session.append_memory_retain(
+                bank=outcome.bank,
+                chars=0,
+                operation_id=None,
+                candidate_count=outcome.candidate_count,
+                retained_count=0,
+                discarded_count=outcome.discarded_count,
+                outcome="rejected",
+                reason=outcome.reason,
+            )
             self._tracer.record(
                 "memory",
                 name="retain",
@@ -864,6 +886,9 @@ class SessionRuntime:
                 duration_ms=duration_ms,
                 outcome="rejected",
                 reason=outcome.reason,
+                candidate_count=outcome.candidate_count,
+                retained_count=outcome.retained_count,
+                discarded_count=outcome.discarded_count,
             )
             return None
         self._session.append_memory_retain(

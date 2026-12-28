@@ -606,7 +606,14 @@ def test_run_turn_retain_failure_does_not_block_turn(workdir: Path) -> None:
     assert [type(record).__name__ for record in session.records] == [
         "UserMessageRecord",
         "AssistantMessageRecord",
+        "MemoryRetainRecord",
     ]
+    retain_record = session.records[-1]
+    assert isinstance(retain_record, MemoryRetainRecord)
+    assert retain_record.outcome == "unavailable"
+    assert retain_record.candidate_count == 1
+    assert retain_record.retained_count == 0
+    assert retain_record.discarded_count == 1
     assert any("长期记忆写入失败" in message for message in warnings)
 
 
@@ -630,7 +637,14 @@ def test_run_turn_retain_failure_yields_memory_warning_after_turn_end(workdir: P
     assert [type(record).__name__ for record in session.records] == [
         "UserMessageRecord",
         "AssistantMessageRecord",
+        "MemoryRetainRecord",
     ]
+    retain_record = session.records[-1]
+    assert isinstance(retain_record, MemoryRetainRecord)
+    assert retain_record.outcome == "unavailable"
+    assert retain_record.candidate_count == 1
+    assert retain_record.retained_count == 0
+    assert retain_record.discarded_count == 1
 
 
 def test_run_turn_recall_failure_does_not_block_turn(workdir: Path) -> None:

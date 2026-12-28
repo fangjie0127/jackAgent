@@ -21,12 +21,14 @@ from jackagent.core.memory_retention import (
     plan_retention,
 )
 from jackagent.core.session import MemoryRecallRecord, MemoryRetainRecord, SessionStore
+from jackagent.security.policy import ApprovalChoice, ApprovalRequest
+from jackagent.security.trust import remember_project_trust
 from tests.unit.fakes import FakeHindsightClient, ScriptedChatModel
 
 runner = CliRunner()
 
 
-def _patch_memory(monkeypatch: pytest.MonkeyPatch, fake_client: FakeHindsightClient) -> None:
+def _patch_memory(monkeypatch: pytest.MonkeyPatch, fake_client: Any) -> None:
     def factory(
         config: MemoryConfig,
         workspace: Path,
@@ -284,6 +286,8 @@ def test_recall_metrics_and_provenance_are_audited(
     ]
     complete = runner.invoke(app, ["第一个问题"])
     assert complete.exit_code == 0
+    files_after_complete = _session_files(home_dir)
+    assert len(files_after_complete) == 1
 
     fake_client.recall_items = [
         _recall_item(memory_id="m2", text="项目测试用 pytest", tags=None, mentioned_at=None)
@@ -294,13 +298,15 @@ def test_recall_metrics_and_provenance_are_audited(
 
     session_paths = _session_files(home_dir)
     assert len(session_paths) == 2
-    complete_records = _session_lines(session_paths[0])
+    partial_path = next(path for path in session_paths if path not in files_after_complete)
+    complete_path = files_after_complete[0]
+    complete_records = _session_lines(complete_path)
     full_recall = next(record for record in complete_records if record["type"] == "memory_recall")
     assert full_recall["hits"] == 1
     assert full_recall["provenance_available"] is True
     assert full_recall["provenance_missing"] == 0
 
-    partial_records = _session_lines(session_paths[1])
+    partial_records = _session_lines(partial_path)
     partial_recall = next(record for record in partial_records if record["type"] == "memory_recall")
     assert partial_recall["hits"] == 1
     assert partial_recall["provenance_available"] is False
@@ -391,3 +397,206 @@ def test_memory_recall_record_round_trips_old_and_new_lines(home_dir: Path, work
     serialized = _session_lines(reloaded.path)[-1]
     assert serialized["provenance_available"] is False
     assert serialized["provenance_missing"] == 1
+
+
+class _FailOnNthRetain:
+    def __init__(self, inner: FakeHindsightClient, fail_on: int) -> None:
+        self._inner = inner
+        self._fail_on = fail_on
+        self._calls = 0
+
+    def retain(self, **kwargs: Any) -> Any:
+        self._calls += 1
+        if self._calls == self._fail_on:
+            raise RuntimeError("第二次写入失败")
+        return self._inner.retain(**kwargs)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+
+def _disable_memory_auto(workdir: Path) -> None:
+    _write_trusted(
+        workdir / ".jackagent" / "config.toml",
+        "[memory]\nauto_recall = false\nauto_retain = false\n",
+    )
+
+
+def _write(path: Path, text: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def _write_trusted(path: Path, text: str) -> Path:
+    written = _write(path, text)
+    remember_project_trust(written)
+    return written
+
+
+def _retain_tool_call(call_id: str, content: str) -> AIMessage:
+    return AIMessage(
+        content="",
+        tool_calls=[
+            {
+                "name": "hindsight_retain",
+                "args": {"content": content},
+                "id": call_id,
+                "type": "tool_call",
+            }
+        ],
+    )
+
+
+def _patch_approval(
+    monkeypatch: pytest.MonkeyPatch,
+    choices: list[ApprovalChoice],
+) -> list[ApprovalRequest]:
+    asked: list[ApprovalRequest] = []
+    remaining = iter(choices)
+
+    def make_callback() -> Any:
+        def approve(request: ApprovalRequest) -> ApprovalChoice:
+            asked.append(request)
+            return next(remaining)
+
+        return approve
+
+    monkeypatch.setattr(cli_module, "_make_approval_callback", make_callback)
+    return asked
+
+
+def test_rejected_retention_is_audited_without_content(
+    monkeypatch: pytest.MonkeyPatch, home_dir: Path, workdir: Path
+) -> None:
+    turn_text = "帮我在 /tmp/demo 修一下这个 bug。"
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
+    fake_client = FakeHindsightClient()
+    _patch_memory(monkeypatch, fake_client)
+    _patch_model(monkeypatch, ScriptedChatModel(script=[AIMessage(content="好的")]))
+
+    result = runner.invoke(app, [turn_text])
+
+    assert result.exit_code == 0
+    assert fake_client.stored == []
+    records = _session_lines(_session_files(home_dir)[0])
+    retain = next(record for record in records if record["type"] == "memory_retain")
+    assert retain["outcome"] == "rejected"
+    assert retain["reason"] == REASON_NO_DURABLE_CONTENT
+    assert retain["candidate_count"] == 1
+    assert retain["retained_count"] == 0
+    assert retain["discarded_count"] == 1
+    assert retain["chars"] == 0
+    assert "operation_id" not in retain
+    assert all(turn_text not in str(value) for value in retain.values())
+
+    spans = _memory_spans(home_dir, "retain")
+    assert len(spans) == 1
+    assert spans[0]["outcome"] == "rejected"
+    assert spans[0]["reason"] == REASON_NO_DURABLE_CONTENT
+    assert spans[0]["candidate_count"] == 1
+    assert spans[0]["retained_count"] == 0
+    assert spans[0]["discarded_count"] == 1
+
+
+def test_unavailable_retention_is_audited_with_partial_counts(
+    monkeypatch: pytest.MonkeyPatch, home_dir: Path, workdir: Path
+) -> None:
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
+    fake_client = FakeHindsightClient()
+    _patch_memory(monkeypatch, _FailOnNthRetain(fake_client, fail_on=2))
+    _patch_model(monkeypatch, ScriptedChatModel(script=[AIMessage(content="已完成")]))
+
+    result = runner.invoke(app, ["我偏好使用 uv。项目测试用 pytest。", "--output-format", "json"])
+
+    assert result.exit_code == 0
+    first_fact = "用户偏好使用 uv"
+    assert fake_client.stored == [first_fact]
+    events = [json.loads(line) for line in result.stdout.splitlines()]
+    warning_index = next(
+        index for index, event in enumerate(events) if event["type"] == "memory_warning"
+    )
+    turn_end_index = next(
+        index for index, event in enumerate(events) if event["type"] == "turn_end"
+    )
+    assert warning_index > turn_end_index
+
+    records = _session_lines(_session_files(home_dir)[0])
+    retain = next(record for record in records if record["type"] == "memory_retain")
+    assert retain["outcome"] == "unavailable"
+    assert retain["candidate_count"] == 2
+    assert retain["retained_count"] == 1
+    assert retain["discarded_count"] == 1
+    assert retain["chars"] == len(first_fact)
+    assert "operation_id" not in retain
+    assert "reason" not in retain
+
+    spans = _memory_spans(home_dir, "retain")
+    assert len(spans) == 1
+    assert spans[0]["ok"] is False
+    assert spans[0]["outcome"] == "unavailable"
+    assert spans[0]["candidate_count"] == 2
+    assert spans[0]["retained_count"] == 1
+    assert spans[0]["discarded_count"] == 1
+
+
+def test_hindsight_retain_payload_exposes_retention_counts(
+    monkeypatch: pytest.MonkeyPatch, home_dir: Path, workdir: Path
+) -> None:
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
+    _disable_memory_auto(workdir)
+    fake_client = FakeHindsightClient()
+    _patch_memory(monkeypatch, fake_client)
+    _patch_model(
+        monkeypatch,
+        ScriptedChatModel(
+            script=[_retain_tool_call("c1", "用户偏好 uv"), AIMessage(content="已记录")]
+        ),
+    )
+    _patch_approval(monkeypatch, [ApprovalChoice.ALLOW])
+
+    accepted = runner.invoke(app, ["记住我偏好 uv", "--output-format", "json"])
+
+    assert accepted.exit_code == 0
+    files_after_accepted = _session_files(home_dir)
+    assert len(files_after_accepted) == 1
+    accepted_records = _session_lines(files_after_accepted[0])
+    accepted_payload = json.loads(
+        next(record for record in accepted_records if record["type"] == "tool_result")["content"]
+    )
+    assert accepted_payload["ok"] is True
+    assert accepted_payload["operation_id"] == "op-1"
+    assert accepted_payload["chars"] == len("用户偏好 uv")
+    assert accepted_payload["candidate_count"] == 1
+    assert accepted_payload["retained_count"] == 1
+    assert accepted_payload["discarded_count"] == 0
+
+    _patch_model(
+        monkeypatch,
+        ScriptedChatModel(
+            script=[
+                _retain_tool_call("c2", "我的数据库密码是 hunter2"),
+                AIMessage(content="未记录"),
+            ]
+        ),
+    )
+    _patch_approval(monkeypatch, [ApprovalChoice.ALLOW])
+
+    rejected = runner.invoke(app, ["帮我记住凭据", "--output-format", "json"])
+
+    assert rejected.exit_code == 0
+    files_after_rejected = _session_files(home_dir)
+    assert len(files_after_rejected) == 2
+    rejected_path = next(path for path in files_after_rejected if path not in files_after_accepted)
+    rejected_records = _session_lines(rejected_path)
+    rejected_payload = json.loads(
+        next(record for record in rejected_records if record["type"] == "tool_result")["content"]
+    )
+    assert rejected_payload["ok"] is False
+    assert rejected_payload["error"] == "content_rejected"
+    assert rejected_payload["reason"] == REASON_CREDENTIAL
+    assert rejected_payload["candidate_count"] == 1
+    assert rejected_payload["retained_count"] == 0
+    assert rejected_payload["discarded_count"] == 1
+    assert fake_client.stored == ["用户偏好 uv"]
+    assert "hunter2" not in json.dumps(rejected_payload, ensure_ascii=False)

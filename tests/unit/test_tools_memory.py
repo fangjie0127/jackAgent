@@ -159,7 +159,14 @@ def test_hindsight_retain_tool_writes_content_and_returns_operation_id(workdir: 
     result = tools["hindsight_retain"].invoke(
         {"content": "用户偏好 uv", "context": "偏好", "tags": ["topic:tooling"]}
     )
-    assert json.loads(result) == {"ok": True, "operation_id": "op-42"}
+    assert json.loads(result) == {
+        "ok": True,
+        "operation_id": "op-42",
+        "chars": len("用户偏好 uv"),
+        "candidate_count": 1,
+        "retained_count": 1,
+        "discarded_count": 0,
+    }
     call = client.retain_calls[-1]
     assert call["content"] == "用户偏好 uv"
     assert call["context"] == "偏好"
@@ -189,7 +196,14 @@ def test_hindsight_retain_tool_rejects_oversized_content_without_backend_call(
     tools = _tools(_service(workdir, client))
 
     result = tools["hindsight_retain"].invoke({"content": "项目使用 uv。" + "细节" * 4096})
-    assert json.loads(result) == {"ok": False, "error": "content_rejected", "reason": "too_long"}
+    assert json.loads(result) == {
+        "ok": False,
+        "error": "content_rejected",
+        "reason": "too_long",
+        "candidate_count": 1,
+        "retained_count": 0,
+        "discarded_count": 1,
+    }
     assert client.retain_calls == []
 
 
@@ -215,7 +229,13 @@ def test_hindsight_retain_tool_reports_unavailable_service(workdir: Path) -> Non
     tools = _tools(_service(workdir, client, warnings=warnings))
 
     result = tools["hindsight_retain"].invoke({"content": "用户偏好 uv"})
-    assert json.loads(result) == {"ok": False, "error": "长期记忆服务不可用"}
+    assert json.loads(result) == {
+        "ok": False,
+        "error": "长期记忆服务不可用",
+        "candidate_count": 1,
+        "retained_count": 0,
+        "discarded_count": 1,
+    }
     assert any("长期记忆写入失败" in message for message in warnings)
 
 
