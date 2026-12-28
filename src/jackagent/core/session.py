@@ -368,7 +368,11 @@ class Session:
     ) -> MemoryDeleteRecord:
         if result not in MEMORY_DELETE_RESULTS:
             raise ValueError("memory_delete result is not a logical outcome")
-        if memory_units_deleted != 0:
+        if (
+            isinstance(memory_units_deleted, bool)
+            or not isinstance(memory_units_deleted, int)
+            or memory_units_deleted != 0
+        ):
             raise ValueError("memory_units_deleted must be zero for logical deletion")
         record = MemoryDeleteRecord(
             bank=bank,

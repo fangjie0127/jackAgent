@@ -486,6 +486,51 @@ def test_memory_list_and_search_exclude_invalidated_entries_by_default(
     ]
 
 
+def test_memory_list_rejects_nonvalid_provider_filter_response(
+    monkeypatch: pytest.MonkeyPatch,
+    workdir: Path,
+) -> None:
+    client = FakeHindsightClient()
+    client.memory_units = [
+        _memory_unit("memory-1", "secret", document_id="document-1", state="invalidated")
+    ]
+    client.list_memories_response = SimpleNamespace(
+        items=client.memory_units,
+        total=1,
+        limit=10,
+        offset=0,
+    )
+    _patch_memory(monkeypatch, client)
+
+    result = runner.invoke(app, ["memory", "list"])
+
+    assert result.exit_code == ExitCode.ERROR
+    assert "provider_response_malformed" in result.stdout
+
+
+def test_memory_list_rejects_pagination_bound_violation(
+    monkeypatch: pytest.MonkeyPatch,
+    workdir: Path,
+) -> None:
+    client = FakeHindsightClient()
+    client.memory_units = [
+        _memory_unit("memory-1", "first", document_id="document-1"),
+        _memory_unit("memory-2", "second", document_id="document-2"),
+    ]
+    client.list_memories_response = SimpleNamespace(
+        items=client.memory_units,
+        total=1,
+        limit=1,
+        offset=0,
+    )
+    _patch_memory(monkeypatch, client)
+
+    result = runner.invoke(app, ["memory", "list", "--limit", "1"])
+
+    assert result.exit_code == ExitCode.ERROR
+    assert "provider_response_malformed" in result.stdout
+
+
 def test_memory_delete_success_reports_recall_removal_and_provider_audit_copy(
     monkeypatch: pytest.MonkeyPatch,
     workdir: Path,

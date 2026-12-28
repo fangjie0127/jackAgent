@@ -378,11 +378,14 @@ def test_memory_delete_and_purge_records_round_trip(home_dir: Path, workdir: Pat
     assert isinstance(loaded.records[0], MemoryDeleteRecord)
     assert isinstance(loaded.records[1], MemoryPurgeRecord)
 
-    for result, memory_units_deleted in (
+    invalid_deletes: list[tuple[str, Any]] = [
         ("deleted", 0),
         ("invalidated", 1),
         ("physically-removed", 0),
-    ):
+        ("invalidated", False),
+        ("invalidated", 0.0),
+    ]
+    for result, memory_units_deleted in invalid_deletes:
         with pytest.raises(ValueError, match=r"memory_delete|memory_units_deleted"):
             session.append_memory_delete(
                 bank="jackagent-abc",

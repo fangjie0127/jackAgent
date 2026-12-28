@@ -15,7 +15,6 @@ from hindsight_client_api.models.update_memory_request import UpdateMemoryReques
 
 from jackagent.config import MemoryConfig
 from jackagent.core.memory_governance import (
-    MEMORY_INVALIDATION_REASON,
     MemoryDeleteResult,
     MemoryGovernanceValidationError,
     MemoryInvalidationRequest,
@@ -465,6 +464,12 @@ class MemoryService:
                 raise MemoryProviderResponseError("list response total is negative")
             if response_limit != limit or response_offset != offset:
                 raise MemoryProviderResponseError("list response pagination is inconsistent")
+            for item in items:
+                item_state = getattr(item, "state", "valid") or "valid"
+                if item_state != "valid":
+                    raise MemoryProviderResponseError("list response contains non-valid memory")
+            if len(items) > limit or len(items) > total:
+                raise MemoryProviderResponseError("list response violates pagination bounds")
             entries = tuple(memory_entry_from_item(item) for item in items)
         except Exception as exc:
             state, reason = classify_provider_failure(exc)
@@ -808,7 +813,7 @@ class _DefaultMemoryClient:
     ) -> Any:
         provider_request = UpdateMemoryRequest(
             state=request.state,
-            reason=MEMORY_INVALIDATION_REASON,
+            reason=request.reason,
         )
         return _run_low_level_coroutine(
             self._client.memory.update_memory(
