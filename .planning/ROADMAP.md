@@ -54,7 +54,17 @@ Plans:
   3. When the backend does not support a governance operation, the CLI reports it as unsupported and does not pretend that deletion or clearing succeeded.
   4. Recall is injected as separately marked untrusted context with provenance, and a memory claiming prior authorization or user intent cannot by itself authorize write, exec, or network operations.
   5. When Hindsight is unavailable or fails, the current turn continues with a distinguishable memory-degradation warning.
-**Plans**: TBD
+**Plans**: 3 plans
+
+Plans:
+**Wave 1**
+- [ ] 03-01-PLAN.md — Safe untrusted recall provenance and authorization isolation
+
+**Wave 2** *(blocked on Wave 1 completion)*
+- [ ] 03-02-PLAN.md — Observable Hindsight degradation without failing the Turn
+
+**Wave 3** *(blocked on Wave 2 completion)*
+- [ ] 03-03-PLAN.md — Memory governance CLI, safe deletion, clear confirmation, and distinct audits
 
 ### Phase 4: Memory Observability & Behavioral Acceptance
 **Goal**: Users can diagnose effective memory behavior, and the milestone passes deterministic CLI-bound acceptance for retention quality, identity, governance, safety, and pollution defense.
@@ -78,5 +88,5 @@ Phases execute in numeric order: 1 → 2 → 3 → 4
 |-------|----------------|--------|-----------|
 | 1. Durable Retention & Write Safety | 1/1 | Complete    | 2026-12-27 |
 | 2. Stable Memory Identity | 1/1 | Complete    | 2026-12-27 |
-| 3. Safe Recall & Memory Governance | 0/TBD | Not started | - |
+| 3. Safe Recall & Memory Governance | 0/3 | Not started | - |
 | 4. Memory Observability & Behavioral Acceptance | 0/TBD | Not started | - |

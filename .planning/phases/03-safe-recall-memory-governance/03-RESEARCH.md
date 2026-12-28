@@ -570,12 +570,14 @@ This is not a rename/refactor/migration phase. No stored key rename or service r
 | A4 | Audit-only governance sessions appearing in `sessions list` is acceptable unless filtered | Governance Audit | Could surprise session-list users; exact UX can be adjusted without changing audit contract. |
 | A5 | A single stable `HumanMessage` sub-boundary satisfies “separately marked” if sanitized and explicitly labeled | Untrusted Recall | A stricter interpretation may require a separate message object; policy isolation remains the actual security control. |
 
-## Open Questions
+## Open Questions (RESOLVED)
 
-1. **Should `memory search` remain semantic or become inspectable substring search?**
+1. RESOLVED: `memory search` uses governance-oriented `list_memories(search_query=query)` inspection; `recall` remains semantic agent retrieval.
+   - **Should `memory search` remain semantic or become inspectable substring search?**
    - What we know: GOV-02 asks to search the current Bank; Hindsight identifies list/search as inspection and recall as semantic retrieval.
    - Recommendation: use `list_memories(search_query=query)` for governance; keep `recall` for agent context.
-2. **Should governance audit sessions be hidden from normal `sessions list`?**
+2. RESOLVED: Governance audit sessions remain visible in normal session listing during Phase 3; filtering / doctor treatment is explicitly deferred to Phase 4.
+   - **Should governance audit sessions be hidden from normal `sessions list`?**
    - Recommendation: leave them visible in Phase 3 and defer filtering/doctor treatment to Phase 4 unless the user objects.
 
 ## Sources
