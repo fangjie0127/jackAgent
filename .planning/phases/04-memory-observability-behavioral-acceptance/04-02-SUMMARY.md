@@ -174,3 +174,7 @@ None - no external service configuration required.
 ---
 *Phase: 04-memory-observability-behavioral-acceptance*
 *Completed: 2026-12-28*
+
+## Self-Check: PASSED
+
+All 4 modified files exist; task commits e7857a7 / 85a3a5f / 5dfa04a and metadata commits 546b3b0 / 6636569 are ancestors of HEAD; all 8 named tests collected in tests/unit/test_memory_observability.py; coverage block validated by uat.classify-coverage (missing_block: false, all_auto_covered: true).
