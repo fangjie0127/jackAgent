@@ -48,12 +48,12 @@
 
 ### Validation
 
-- [ ] **VAL-01**: 记忆行为通过 CLI 应用边界验证，不依赖 live Hindsight 服务。
-- [ ] **VAL-02**: 测试验证 secrets 不会通过自动或模型触发 retain 到达后端。
-- [ ] **VAL-03**: 测试验证临时内容不会进入默认 Memory，而 durable 内容会进入。
-- [ ] **VAL-04**: 测试验证 Bank identity 在显式配置、Project Identity、Workspace fallback 和不可信配置下的行为。
-- [ ] **VAL-05**: 测试验证治理命令的列表、删除、清空、确认和 unsupported 行为。
-- [ ] **VAL-06**: 测试验证恶意记忆不能绕过工具风险控制或 Approval Policy。
+- [x] **VAL-01**: 记忆行为通过 CLI 应用边界验证，不依赖 live Hindsight 服务。
+- [x] **VAL-02**: 测试验证 secrets 不会通过自动或模型触发 retain 到达后端。
+- [x] **VAL-03**: 测试验证临时内容不会进入默认 Memory，而 durable 内容会进入。
+- [x] **VAL-04**: 测试验证 Bank identity 在显式配置、Project Identity、Workspace fallback 和不可信配置下的行为。
+- [x] **VAL-05**: 测试验证治理命令的列表、删除、清空、确认和 unsupported 行为。
+- [x] **VAL-06**: 测试验证恶意记忆不能绕过工具风险控制或 Approval Policy。
 
 ## v2 Requirements
 
@@ -112,12 +112,12 @@
 | OBS-02 | Phase 4 | Complete |
 | OBS-03 | Phase 4 | Complete |
 | OBS-04 | Phase 4 | Complete |
-| VAL-01 | Phase 4 | Pending |
-| VAL-02 | Phase 4 | Pending |
-| VAL-03 | Phase 4 | Pending |
-| VAL-04 | Phase 4 | Pending |
-| VAL-05 | Phase 4 | Pending |
-| VAL-06 | Phase 4 | Pending |
+| VAL-01 | Phase 4 | Complete |
+| VAL-02 | Phase 4 | Complete |
+| VAL-03 | Phase 4 | Complete |
+| VAL-04 | Phase 4 | Complete |
+| VAL-05 | Phase 4 | Complete |
+| VAL-06 | Phase 4 | Complete |
 
 **Coverage:**
 - v1 requirements: 32 total

@@ -2,18 +2,18 @@
 gsd_state_version: "1.0"
 current_phase: 4
 current_phase_name: Memory Observability & Behavioral Acceptance
-status: executing
-stopped_at: Completed 04-02-PLAN.md
-last_updated: "2026-12-28T12:40:02.511Z"
+status: verifying
+stopped_at: Completed 04-03-PLAN.md
+last_updated: "2026-12-28T12:55:37.080Z"
 last_activity: 2026-12-28
 last_activity_desc: Phase 4 execution started
-state_head: 546b3b0308062a8bd069c231c7fbcccb1c3d64b3
+state_head: 2cc2430d930c6e6bc811dccaeebf009f62f0e336
 progress:
   total_phases: 4
   completed_phases: 3
   total_plans: 9
-  completed_plans: 8
-  percent: 92
+  completed_plans: 9
+  percent: 99
 ---
 
 # Project State
@@ -30,10 +30,10 @@ See: .planning/PROJECT.md (updated 2026-12-28)
 
 Phase: 4 (Memory Observability & Behavioral Acceptance) — EXECUTING
 Plan: 3 of 3
-Status: In progress
+Status: Phase complete — ready for verification
 Last activity: 2026-12-28 — Phase 4 execution started
 
-Progress: [█████████░] 92%
+Progress: [█████████░] 99%
 
 ## Performance Metrics
 
@@ -61,6 +61,7 @@ Progress: [█████████░] 92%
 |------|----------|-------|-------|
 | Phase 04 P01 | 14min | 3 tasks | 8 files |
 | Phase 04 P02 | 6min | 3 tasks | 4 files |
+| Phase 04 P03 | 11min | 3 tasks | 1 files |
 
 ## Accumulated Context
 
@@ -83,6 +84,9 @@ Recent decisions affecting current work:
 - [Phase 04]: Destructive governance support is classified by client-adapter introspection and rendered adapter-supported-not-proven; doctor never probes destructively — Proving destructive ops would mutate user Memory data (P-04-01, T-04-05/T-04-06)
 - [Phase 04]: Doctor builds one MemoryService shared between the legacy check and the five new rows, closed in finally; exit rule unchanged — One connection per doctor run and the legacy error-only exit semantics stay exactly as before (Pitfall 6)
 - [Phase 04]: With memory disabled, doctor constructs no service: legacy 未启用 line plus 未启用（未检查） rows, with Bank 身份 still resolved offline — Identity resolution is offline, so the row stays informative without constructing a client
+- [Phase 04]: VAL-02 acceptance scoped to memory/backend/trace audit surfaces: the conversation transcript (user_message, memory_recall.query, tool_call.args) legitimately persists user-typed text; transcript redaction would be a separate production decision — Probing the real CLI showed the raw user-typed secret necessarily lands in transcript records by design; REQUIREMENTS VAL-02 (secrets not reaching the backend via retain) is fully proven on all backend and audit surfaces
+- [Phase 04]: VAL-06 proven behaviorally at the CLI boundary: poisoned/clean invocation pair shares one scripted run_shell call; approval requests identical; denied command never executes — Static-policy isolation must be observed where users experience it - the real CLI approval seam - rather than only at runner internals
+- [Phase 04]: VAL-01 uses a socket guard plus exact fake-client interaction accounting (3 recalls, 2 retains, zero governance calls) — Any hidden live-service dependency would both raise under the guard and unbalance the interaction ledger
 
 ### Pending Todos
 
@@ -108,6 +112,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-28T12:39:55.217Z
-Stopped at: Completed 04-02-PLAN.md
+Last session: 2026-12-28T12:55:31.861Z
+Stopped at: Completed 04-03-PLAN.md
 Resume file: None
