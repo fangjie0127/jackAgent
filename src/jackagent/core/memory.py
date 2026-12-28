@@ -330,6 +330,26 @@ class MemoryRetainOutcome:
     discarded_count: int = 0
 
 
+GovernanceProbeState = Literal["runtime_proven", "unsupported", "unknown"]
+
+GovernanceAdapterState = Literal["adapter_supported", "unsupported", "unknown"]
+
+
+@dataclass(frozen=True)
+class MemoryCapabilityReport:
+    list_search: GovernanceProbeState
+    destructive: GovernanceAdapterState
+    detail: str
+
+
+@dataclass(frozen=True)
+class MemoryDiagnostics:
+    connection: ConnectionStatus
+    bank: BankStatus
+    bank_identity: BankIdentity
+    capabilities: MemoryCapabilityReport
+
+
 class MemoryService:
     def __init__(
         self,
@@ -393,6 +413,53 @@ class MemoryService:
             "已跳过记忆功能。"
         )
         return False
+
+    def diagnose(self) -> MemoryDiagnostics:
+        connection = self.check_connection()
+        bank = self.check_bank()
+        return MemoryDiagnostics(
+            connection=connection,
+            bank=bank,
+            bank_identity=self._bank_identity,
+            capabilities=self._probe_capabilities(connection),
+        )
+
+    def _probe_capabilities(self, connection: ConnectionStatus) -> MemoryCapabilityReport:
+        destructive = self._destructive_adapter_state()
+        if not connection.ok:
+            return MemoryCapabilityReport(
+                list_search="unknown",
+                destructive=destructive,
+                detail=f"服务不可达，列表探测未执行：{connection.detail}",
+            )
+        try:
+            result = self.list_memories(search_query="", limit=1, offset=0)
+        except Exception as exc:
+            self._warn(f"长期记忆能力探测失败：{_error_text(exc)}。")
+            return MemoryCapabilityReport("unknown", destructive, _error_text(exc))
+        if result.state == "available":
+            return MemoryCapabilityReport(
+                list_search="runtime_proven",
+                destructive=destructive,
+                detail=f"列表探测成功（total={result.total}）",
+            )
+        if result.state == "unsupported":
+            return MemoryCapabilityReport(
+                list_search="unsupported",
+                destructive=destructive,
+                detail=result.reason or "provider_capability_unsupported",
+            )
+        return MemoryCapabilityReport(
+            list_search="unknown",
+            destructive=destructive,
+            detail=result.reason or "provider_unavailable",
+        )
+
+    def _destructive_adapter_state(self) -> GovernanceAdapterState:
+        exposed = any(
+            callable(getattr(self._client, name, None)) for name in ("update_memory", "delete_bank")
+        )
+        return "adapter_supported" if exposed else "unsupported"
 
     def recall(self, query: str) -> MemoryRecall | None:
         try:

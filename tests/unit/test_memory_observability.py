@@ -13,7 +13,13 @@ from typer.testing import CliRunner
 from jackagent import cli as cli_module
 from jackagent.cli import app
 from jackagent.config import MemoryConfig, ModelConfig
-from jackagent.core.memory import MemoryService
+from jackagent.core.memory import (
+    BANK_SOURCE_LABELS,
+    MemoryCapabilityReport,
+    MemoryDiagnostics,
+    MemoryService,
+    resolve_bank,
+)
 from jackagent.core.memory_retention import (
     REASON_CREDENTIAL,
     REASON_NO_DURABLE_CONTENT,
@@ -23,7 +29,7 @@ from jackagent.core.memory_retention import (
 from jackagent.core.session import MemoryRecallRecord, MemoryRetainRecord, SessionStore
 from jackagent.security.policy import ApprovalChoice, ApprovalRequest
 from jackagent.security.trust import remember_project_trust
-from tests.unit.fakes import FakeHindsightClient, ScriptedChatModel
+from tests.unit.fakes import FakeHindsightClient, FakeProviderError, ScriptedChatModel
 
 runner = CliRunner()
 
@@ -600,3 +606,75 @@ def test_hindsight_retain_payload_exposes_retention_counts(
     assert rejected_payload["discarded_count"] == 1
     assert fake_client.stored == ["用户偏好 uv"]
     assert "hunter2" not in json.dumps(rejected_payload, ensure_ascii=False)
+
+
+def _diagnose_service(client: FakeHindsightClient, workdir: Path) -> MemoryService:
+    return MemoryService(MemoryConfig(), workdir, client=client, warn=lambda _message: None)
+
+
+def test_diagnose_reports_connection_bank_identity_and_capabilities(workdir: Path) -> None:
+    fake_client = FakeHindsightClient()
+    service = _diagnose_service(fake_client, workdir)
+
+    report = service.diagnose()
+
+    assert isinstance(report, MemoryDiagnostics)
+    assert isinstance(report.capabilities, MemoryCapabilityReport)
+    assert report.connection.ok is True
+    assert report.connection.version == "1.0.0"
+    assert report.bank_identity.bank_id == resolve_bank("auto", workdir)
+    assert report.bank_identity.source == "workspace"
+    assert BANK_SOURCE_LABELS[report.bank_identity.source] == "Workspace 派生"
+    assert report.bank.exists is True
+    assert report.capabilities.list_search == "runtime_proven"
+    assert report.capabilities.destructive == "adapter_supported"
+    assert len(fake_client.list_memories_calls) == 1
+    probe = fake_client.list_memories_calls[0]
+    assert probe["limit"] == 1
+    assert probe["offset"] == 0
+    assert probe["state"] == "valid"
+    assert fake_client.update_memory_calls == []
+    assert fake_client.delete_bank_calls == []
+
+
+def test_diagnose_classifies_unsupported_and_unknown_capabilities(workdir: Path) -> None:
+    unsupported_client = FakeHindsightClient()
+    unsupported_client.fail_list_memories = FakeProviderError("method not allowed", status=405)
+    unsupported = _diagnose_service(unsupported_client, workdir).diagnose()
+    assert unsupported.connection.ok is True
+    assert unsupported.capabilities.list_search == "unsupported"
+    assert unsupported.capabilities.destructive == "adapter_supported"
+
+    not_impl_client = FakeHindsightClient()
+    not_impl_client.fail_list_memories = NotImplementedError("list not implemented")
+    not_impl = _diagnose_service(not_impl_client, workdir).diagnose()
+    assert not_impl.capabilities.list_search == "unsupported"
+
+    unknown_client = FakeHindsightClient()
+    unknown_client.fail_list_memories = RuntimeError("connection refused")
+    unknown = _diagnose_service(unknown_client, workdir).diagnose()
+    assert unknown.capabilities.list_search == "unknown"
+    assert unknown.capabilities.detail == "provider_unavailable"
+
+    for client in (unsupported_client, not_impl_client, unknown_client):
+        assert client.list_memories_calls[-1]["limit"] == 1
+        assert client.get_memory_calls == []
+        assert client.update_memory_calls == []
+        assert client.delete_bank_calls == []
+
+
+def test_diagnose_survives_unreachable_service(workdir: Path) -> None:
+    unreachable_client = FakeHindsightClient()
+    unreachable_client.fail_version = RuntimeError("connection refused")
+    service = _diagnose_service(unreachable_client, workdir)
+
+    report = service.diagnose()
+
+    assert report.connection.ok is False
+    assert report.connection.version is None
+    assert report.bank_identity.bank_id == resolve_bank("auto", workdir)
+    assert report.capabilities.list_search == "unknown"
+    assert report.capabilities.destructive == "adapter_supported"
+    assert unreachable_client.list_memories_calls == []
+    assert unreachable_client.update_memory_calls == []
+    assert unreachable_client.delete_bank_calls == []
