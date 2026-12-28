@@ -17,7 +17,17 @@ from jackagent.core.observability import default_trace_dir, trace_file_path
 SESSION_ID_PATTERN = re.compile(r"^\d{8}-\d{6}-[0-9a-f]{6}$")
 
 WorkspaceKey = tuple[str, frozenset[str]]
-MEMORY_DELETE_RESULTS = frozenset({"deleted", "not_found", "unsupported", "unavailable", "failed"})
+MEMORY_DELETE_RESULTS = frozenset(
+    {
+        "invalidated",
+        "already_invalidated",
+        "not_found",
+        "not_curatable",
+        "unsupported",
+        "unavailable",
+        "failed",
+    }
+)
 MEMORY_PURGE_RESULTS = frozenset({"purged", "unsupported", "unavailable"})
 
 
@@ -356,6 +366,10 @@ class Session:
         memory_units_deleted: int,
         detail: str | None,
     ) -> MemoryDeleteRecord:
+        if result not in MEMORY_DELETE_RESULTS:
+            raise ValueError("memory_delete result is not a logical outcome")
+        if memory_units_deleted != 0:
+            raise ValueError("memory_units_deleted must be zero for logical deletion")
         record = MemoryDeleteRecord(
             bank=bank,
             memory_id=memory_id,
@@ -597,8 +611,7 @@ def _parse_record_line(line: str, session_id: str, line_number: int) -> SessionR
             session_id,
             line_number,
         )
-        expected_units = 1 if result == "deleted" else 0
-        if memory_units_deleted != expected_units:
+        if memory_units_deleted != 0:
             raise SessionError(f"会话 {session_id} 第 {line_number} 行 memory_delete 状态不一致。")
         return MemoryDeleteRecord(
             bank=_require_str(data, "bank"),

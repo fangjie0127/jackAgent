@@ -689,19 +689,25 @@ def _confirm_memory_mutation(*, yes: bool, detail: str, prompt: str) -> bool:
 
 
 def _echo_memory_delete(result: MemoryDeleteResult) -> None:
-    reason = f"（{result.reason}）" if result.reason is not None else ""
     memory_id = _format_governance_value(result.memory_id)
-    if result.result == "deleted":
-        typer.echo(f"已删除 1 条记忆（{result.memory_units_deleted} units）。")
+    if result.result in {"invalidated", "already_invalidated"}:
+        if result.result == "invalidated":
+            typer.echo(f"已从活跃召回移除 1 条记忆：{memory_id}。")
+        else:
+            typer.echo(f"该记忆此前已从活跃召回移除：{memory_id}。")
+        typer.echo("提供方保留审计副本。")
         return
+    reason_value = _format_governance_value(result.reason or "unknown")
     if result.result == "not_found":
-        typer.echo(f"未找到要删除的记忆：{memory_id}。")
+        typer.echo(f"未找到要删除的记忆：{memory_id}（{reason_value}）。")
+    elif result.result == "not_curatable":
+        typer.echo(f"记忆不可整理：{memory_id}（{reason_value}）。")
     elif result.result == "unsupported":
-        typer.echo(f"删除不支持：{memory_id}{reason}。")
+        typer.echo(f"删除不支持：{memory_id}（{reason_value}）。")
     elif result.result == "unavailable":
-        typer.echo(f"删除不可用：{memory_id}{reason}。")
+        typer.echo(f"删除不可用：{memory_id}（{reason_value}）。")
     else:
-        typer.echo(f"删除结果不一致：{memory_id}{reason}。")
+        typer.echo(f"删除结果不一致：{memory_id}（{reason_value}）。")
 
 
 def _create_governance_session(config: Config) -> Session:
@@ -1277,7 +1283,7 @@ def memory_delete(
         service.close()
     _echo_memory_delete(result)
     _audit_memory_delete(audit_session, result)
-    if result.result != "deleted":
+    if result.result not in {"invalidated", "already_invalidated"}:
         raise typer.Exit(int(ExitCode.ERROR))
 
 

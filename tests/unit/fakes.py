@@ -175,7 +175,7 @@ class FakeHindsightClient:
             raise self.fail_list_memories
         matches = list(self.memory_units)
         if state == "valid":
-            matches = [item for item in matches if getattr(item, "state", None) == "valid"]
+            matches = [item for item in matches if getattr(item, "state", "valid") == "valid"]
         if search_query:
             matches = [
                 item

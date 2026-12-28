@@ -63,9 +63,7 @@ def _delete_client(
     client = FakeHindsightClient()
     client.memories = {
         memory_id: _memory_unit(memory_id, "first fact", document_id=document_id),
-        "memory-sibling": _memory_unit(
-            "memory-sibling", "sibling fact", document_id=document_id
-        ),
+        "memory-sibling": _memory_unit("memory-sibling", "sibling fact", document_id=document_id),
     }
     client.documents = {
         document_id: SimpleNamespace(id=document_id, memory_unit_count=memory_unit_count)
@@ -194,7 +192,8 @@ def test_memory_delete_audit_failure_reports_backend_result_and_exits_error(
     result = runner.invoke(app, ["memory", "delete", "memory-1", "--yes"])
 
     assert result.exit_code == ExitCode.ERROR
-    assert "删除不支持" in result.stdout
+    assert "已从活跃召回移除" in result.stdout
+    assert "提供方保留审计副本" in result.stdout
     assert "审计写入失败" in result.stderr
     assert "已删除 1 条记忆" not in result.stdout
     assert client.delete_document_calls == []
@@ -487,24 +486,92 @@ def test_memory_list_and_search_exclude_invalidated_entries_by_default(
     ]
 
 
-def test_delete_memory_reports_unsupported_without_success(
+def test_memory_delete_success_reports_recall_removal_and_provider_audit_copy(
     monkeypatch: pytest.MonkeyPatch,
     workdir: Path,
 ) -> None:
     client = _delete_client()
-    client.fail_get_memory = FakeProviderError("not implemented", status=405)
     _patch_memory(monkeypatch, client)
 
     result = runner.invoke(app, ["memory", "delete", "memory-1", "--yes"])
 
-    assert result.exit_code == ExitCode.ERROR
-    assert "不支持" in result.stdout
+    assert result.exit_code == ExitCode.OK
+    assert "已从活跃召回移除 1 条记忆：memory-1。" in result.stdout
+    assert "提供方保留审计副本" in result.stdout
     assert "已删除" not in result.stdout
-    assert "success" not in result.stdout.lower()
+    assert client.update_memory_calls != []
     assert client.delete_document_calls == []
+    assert client.delete_bank_calls == []
+
+    metas = SessionStore().list_sessions()
+    assert len(metas) == 1
+    audit = SessionStore().load(metas[0].id)
+    assert len(audit.records) == 1
+    delete_record = audit.records[0]
+    assert isinstance(delete_record, MemoryDeleteRecord)
+    assert delete_record.result == "invalidated"
+    assert delete_record.memory_units_deleted == 0
 
 
-def test_memory_delete_confirmation_gates_backend_call(
+def test_memory_delete_failure_states_audit_without_physical_success(
+    monkeypatch: pytest.MonkeyPatch,
+    workdir: Path,
+) -> None:
+    not_found = _delete_client()
+    not_found.fail_get_memory = FakeNotFoundError()
+    _patch_memory(monkeypatch, not_found)
+    not_found_result = runner.invoke(app, ["memory", "delete", "memory-1", "--yes"])
+    assert not_found_result.exit_code == ExitCode.ERROR
+    assert "未找到要删除的记忆" in not_found_result.stdout
+    assert not_found.delete_document_calls == []
+
+    not_curatable = _delete_client()
+    not_curatable.fail_update_memory = FakeProviderError("derived observation", status=422)
+    _patch_memory(monkeypatch, not_curatable)
+    not_curatable_result = runner.invoke(app, ["memory", "delete", "memory-1", "--yes"])
+    assert not_curatable_result.exit_code == ExitCode.ERROR
+    assert "记忆不可整理" in not_curatable_result.stdout
+    assert "memory_not_curatable" in not_curatable_result.stdout
+
+    unsupported = _delete_client()
+    unsupported.fail_update_memory = FakeProviderError("not implemented", status=405)
+    _patch_memory(monkeypatch, unsupported)
+    unsupported_result = runner.invoke(app, ["memory", "delete", "memory-1", "--yes"])
+    assert unsupported_result.exit_code == ExitCode.ERROR
+    assert "删除不支持" in unsupported_result.stdout
+
+    unavailable = _delete_client()
+    unavailable.fail_update_memory = RuntimeError("connection refused")
+    _patch_memory(monkeypatch, unavailable)
+    unavailable_result = runner.invoke(app, ["memory", "delete", "memory-1", "--yes"])
+    assert unavailable_result.exit_code == ExitCode.ERROR
+    assert "删除不可用" in unavailable_result.stdout
+
+    failed = _delete_client()
+    failed.update_memory_response = SimpleNamespace(
+        id="memory-other",
+        state="invalidated",
+        document_id="document-1",
+    )
+    _patch_memory(monkeypatch, failed)
+    failed_result = runner.invoke(app, ["memory", "delete", "memory-1", "--yes"])
+    assert failed_result.exit_code == ExitCode.ERROR
+    assert "删除结果不一致" in failed_result.stdout
+
+    metas = SessionStore().list_sessions()
+    assert len(metas) == 5
+    audited_results: set[str] = set()
+    for meta in metas:
+        audit = SessionStore().load(meta.id)
+        assert len(audit.records) == 1
+        record = audit.records[0]
+        assert isinstance(record, MemoryDeleteRecord)
+        assert record.memory_units_deleted == 0
+        audited_results.add(record.result)
+    assert audited_results == {"not_found", "not_curatable", "unsupported", "unavailable", "failed"}
+
+
+def test_memory_delete_confirmation_gates_logical_invalidation(
     monkeypatch: pytest.MonkeyPatch,
     workdir: Path,
 ) -> None:
@@ -514,7 +581,10 @@ def test_memory_delete_confirmation_gates_backend_call(
     assert missing_confirmation.exit_code == ExitCode.USAGE
     assert noninteractive_client.get_memory_calls == []
     assert noninteractive_client.get_document_calls == []
+    assert noninteractive_client.update_memory_calls == []
     assert noninteractive_client.delete_document_calls == []
+    assert noninteractive_client.delete_bank_calls == []
+    assert SessionStore().list_sessions() == []
 
     declined_client = _delete_client()
     _patch_memory(monkeypatch, declined_client)
@@ -523,17 +593,22 @@ def test_memory_delete_confirmation_gates_backend_call(
     assert declined.exit_code == ExitCode.OK
     assert "已取消。" in declined.stdout
     assert declined_client.get_memory_calls == []
+    assert declined_client.update_memory_calls == []
     assert declined_client.delete_document_calls == []
+    assert declined_client.delete_bank_calls == []
+    assert SessionStore().list_sessions() == []
 
     confirmed_client = _delete_client()
     _patch_memory(monkeypatch, confirmed_client)
     monkeypatch.setattr(cli_module, "_confirm_memory_mutation", lambda **_kwargs: True)
     confirmed = runner.invoke(app, ["memory", "delete", "memory-1", "--yes"])
-    assert confirmed.exit_code == ExitCode.ERROR
-    assert "删除不支持" in confirmed.stdout
+    assert confirmed.exit_code == ExitCode.OK
+    assert "已从活跃召回移除" in confirmed.stdout
     assert "已删除" not in confirmed.stdout
     assert confirmed_client.get_memory_calls != []
+    assert len(confirmed_client.update_memory_calls) == 1
     assert confirmed_client.delete_document_calls == []
+    assert confirmed_client.delete_bank_calls == []
 
 
 def test_delete_memory_rejects_unsafe_id_without_backend_call(
@@ -638,7 +713,8 @@ def test_delete_and_purge_audits_are_distinct_round_trips(
     delete_client = _delete_client()
     _patch_memory(monkeypatch, delete_client)
     delete_result = runner.invoke(app, ["memory", "delete", "memory-1", "--yes"])
-    assert delete_result.exit_code == ExitCode.ERROR
+    assert delete_result.exit_code == ExitCode.OK
+    assert "提供方保留审计副本" in delete_result.stdout
     assert delete_client.delete_document_calls == []
 
     purge_client = FakeHindsightClient()
@@ -659,6 +735,14 @@ def test_delete_and_purge_audits_are_distinct_round_trips(
         isinstance(record, MemoryPurgeRecord) for audit in audits for record in audit.records
     )
     assert all(len(audit.records) == 1 for audit in audits)
+    delete_audits = [
+        record
+        for audit in audits
+        for record in audit.records
+        if isinstance(record, MemoryDeleteRecord)
+    ]
+    assert all(record.result == "invalidated" for record in delete_audits)
+    assert all(record.memory_units_deleted == 0 for record in delete_audits)
     for audit in audits:
         reloaded = SessionStore().load(audit.meta.id)
         assert reloaded.records == audit.records

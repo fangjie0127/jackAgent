@@ -339,8 +339,8 @@ def test_memory_delete_and_purge_records_round_trip(home_dir: Path, workdir: Pat
         bank="jackagent-abc",
         memory_id="memory-1",
         document_id="document-1",
-        result="deleted",
-        memory_units_deleted=1,
+        result="invalidated",
+        memory_units_deleted=0,
         detail=None,
     )
     purge_record = session.append_memory_purge(
@@ -361,8 +361,8 @@ def test_memory_delete_and_purge_records_round_trip(home_dir: Path, workdir: Pat
         "bank": "jackagent-abc",
         "memory_id": "memory-1",
         "document_id": "document-1",
-        "result": "deleted",
-        "memory_units_deleted": 1,
+        "result": "invalidated",
+        "memory_units_deleted": 0,
         "ts": delete_record.ts,
     }
     assert records[2] == {
@@ -378,6 +378,21 @@ def test_memory_delete_and_purge_records_round_trip(home_dir: Path, workdir: Pat
     assert isinstance(loaded.records[0], MemoryDeleteRecord)
     assert isinstance(loaded.records[1], MemoryPurgeRecord)
 
+    for result, memory_units_deleted in (
+        ("deleted", 0),
+        ("invalidated", 1),
+        ("physically-removed", 0),
+    ):
+        with pytest.raises(ValueError, match=r"memory_delete|memory_units_deleted"):
+            session.append_memory_delete(
+                bank="jackagent-abc",
+                memory_id="memory-1",
+                document_id=None,
+                result=result,
+                memory_units_deleted=memory_units_deleted,
+                detail=None,
+            )
+
 
 def test_memory_governance_records_reject_invalid_fields(home_dir: Path, workdir: Path) -> None:
     store = SessionStore()
@@ -391,22 +406,25 @@ def test_memory_governance_records_reject_invalid_fields(home_dir: Path, workdir
         "type": "memory_delete",
         "bank": "b",
         "memory_id": "m",
-        "result": "deleted",
-        "memory_units_deleted": 1,
+        "result": "invalidated",
+        "memory_units_deleted": 0,
         "ts": "t",
     }
     invalid_deletes = [
         {**delete_base, "bank": 4},
         {**delete_base, "memory_id": None},
         {**delete_base, "document_id": 5},
+        {**delete_base, "result": "deleted"},
         {**delete_base, "result": "ok"},
         {**delete_base, "result": 7},
         {**delete_base, "memory_units_deleted": True},
         {**delete_base, "memory_units_deleted": "1"},
-        {**delete_base, "memory_units_deleted": 0},
+        {**delete_base, "memory_units_deleted": 1},
         {**delete_base, "memory_units_deleted": 2},
         {**delete_base, "memory_units_deleted": -1},
+        {**delete_base, "result": "already_invalidated", "memory_units_deleted": 1},
         {**delete_base, "result": "not_found", "memory_units_deleted": 1},
+        {**delete_base, "result": "not_curatable", "memory_units_deleted": 1},
         {**delete_base, "result": "unsupported", "memory_units_deleted": 1},
         {**delete_base, "result": "unavailable", "memory_units_deleted": 1},
         {**delete_base, "result": "failed", "memory_units_deleted": 1},
