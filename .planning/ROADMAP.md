@@ -83,7 +83,10 @@ Plans:
 **Plans**: 3 plans
 
 Plans:
+**Wave 1**
 - [ ] 04-01-PLAN.md — Retention candidate/retained/discarded metrics and recall provenance metrics across Session JSONL and trace audits (OBS-02, OBS-03)
+
+**Wave 2** *(blocked on Wave 1 completion)*
 - [ ] 04-02-PLAN.md — Decomposed doctor memory diagnostics and backward-compatible CLI surface (OBS-01, OBS-04)
 - [ ] 04-03-PLAN.md — Deterministic CLI-bound acceptance suites for retention quality, identity, governance, and approval isolation (VAL-01..VAL-06)
 
