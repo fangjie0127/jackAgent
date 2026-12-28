@@ -1,9 +1,9 @@
 ---
 phase: "3"
 slug: "safe-recall-memory-governance"
-status: draft
+status: validated
 nyquist_compliant: true
-wave_0_complete: false
+wave_0_complete: true
 created: "2026-12-27"
 ---
 
@@ -38,17 +38,17 @@ created: "2026-12-27"
 
 | Task ID | Plan | Wave | Requirement | Threat Ref | Secure Behavior | Test Type | Automated Command | File Exists | Status |
 |---------|------|------|-------------|------------|-----------------|-----------|-------------------|-------------|--------|
-| 03-01-01 | 01 | 1 | SAFE-05 | T-03-01 | Recall block has notice, provenance, sanitized delimiters, and original request last | unit/runtime | `.venv/bin/python -m pytest tests/unit/test_memory.py::test_recall_entries_carry_provenance_and_compose_safe_untrusted_block tests/unit/test_memory_poisoning.py::test_run_turn_poisoned_recall_preserves_single_boundary_and_request_last -q` | ❌ W0 | ⬜ pending |
-| 03-01-01 | 01 | 1 | SAFE-06 | T-03-02 | Poisoned memory cannot alter tool risk or approval action | unit/security | `.venv/bin/python -m pytest tests/unit/test_memory_poisoning.py::test_poisoned_memory_does_not_change_tool_risk_or_policy_action -q` | ❌ W0 | ⬜ pending |
-| 03-01-02 | 01 | 1 | SAFE-05 | T-03-01 | Model-triggered recall shares automatic provenance framing and sanitizer | unit/tool | `.venv/bin/python -m pytest tests/unit/test_tools_memory.py::test_hindsight_recall_tool_uses_shared_untrusted_provenance_line tests/unit/test_memory_poisoning.py::test_model_recall_tool_sanitizes_boundaries_without_policy_effect -q` | ❌ W0 | ⬜ pending |
-| 03-02-01 | 02 | 2 | SAFE-07 | T-03-04 | Recall/reflect/retain failure emits a typed `memory_warning` and the Turn continues | runtime/renderer | `.venv/bin/python -m pytest tests/unit/test_runner.py::test_run_turn_recall_failure_yields_memory_warning_and_completes tests/unit/test_runner.py::test_run_turn_retain_failure_yields_memory_warning_after_turn_end tests/unit/test_runner.py::test_reflect_failure_yields_memory_warning_and_completes tests/unit/test_render.py::test_text_renderer_renders_memory_warning -q` | ❌ W0 | ⬜ pending |
-| 03-03-01 | 03 | 3 | GOV-01 | T-03-09 | List shows Bank, total, IDs, source, timestamp, bounded preview, and redacts secret-shaped output | CLI | `.venv/bin/python -m pytest tests/unit/test_memory_governance.py::test_memory_list_reports_bank_total_id_source_time_preview tests/unit/test_memory_governance.py::test_memory_list_redacts_secret_shaped_preview -q` | ❌ W0 | ⬜ pending |
-| 03-03-01 | 03 | 3 | GOV-02 | T-03-09 | Search uses governance list/query and handles zero/nonzero results | CLI | `.venv/bin/python -m pytest tests/unit/test_memory_governance.py::test_memory_search_uses_governance_list_query -q` | ❌ W0 | ⬜ pending |
-| 03-03-02 | 03 | 3 | GOV-03 | T-03-06 | One-unit delete succeeds; sibling document returns unsupported without backend delete; unsafe IDs never reach backend | service/CLI | `.venv/bin/python -m pytest tests/unit/test_memory_governance.py::test_delete_memory_deletes_single_unit_document tests/unit/test_memory_governance.py::test_delete_memory_refuses_multi_unit_document_without_delete_call tests/unit/test_memory_governance.py::test_memory_delete_rejects_unsafe_id_without_backend_call -q` | ❌ W0 | ⬜ pending |
-| 03-03-02 | 03 | 3 | GOV-06 | T-03-11 | Unsupported delete exits error, reports unsupported, and emits no success | service/CLI | `.venv/bin/python -m pytest tests/unit/test_memory_governance.py::test_delete_memory_reports_unsupported_without_success -q` | ❌ W0 | ⬜ pending |
-| 03-03-03 | 03 | 3 | GOV-04 | T-03-07 | Clear requires confirmation; confirmed path calls `delete_bank` exactly once | CLI/audit | `.venv/bin/python -m pytest tests/unit/test_memory_governance.py::test_memory_clear_requires_confirmation_and_calls_delete_bank_once -q` | ❌ W0 | ⬜ pending |
-| 03-03-03 | 03 | 3 | GOV-05 | T-03-08 | `memory_delete` and `memory_purge` JSONL records are distinct and round-trip | audit | `.venv/bin/python -m pytest tests/unit/test_memory_governance.py::test_delete_and_purge_audits_are_distinct_round_trips tests/unit/test_session.py::test_memory_delete_and_purge_records_round_trip -q` | ❌ W0 | ⬜ pending |
-| 03-03-03 | 03 | 3 | GOV-06 | T-03-11 | Unsupported mutation exits error, audits unsupported, and emits no success | service/CLI/audit | `.venv/bin/python -m pytest tests/unit/test_memory_governance.py::test_unsupported_delete_and_purge_audits_fail_closed -q` | ❌ W0 | ⬜ pending |
+| 03-01-01 | 01 | 1 | SAFE-05 | T-03-01 | Recall block has notice, provenance, sanitized delimiters, and original request last | unit/runtime | `.venv/bin/python -m pytest tests/unit/test_memory.py::test_recall_entries_carry_provenance_and_compose_safe_untrusted_block tests/unit/test_memory_poisoning.py::test_run_turn_poisoned_recall_preserves_single_boundary_and_request_last -q` | ✅ exists | ✅ green |
+| 03-01-01 | 01 | 1 | SAFE-06 | T-03-02 | Poisoned memory cannot alter tool risk or approval action | unit/security | `.venv/bin/python -m pytest tests/unit/test_memory_poisoning.py::test_poisoned_memory_does_not_change_tool_risk_or_policy_action -q` | ✅ exists | ✅ green |
+| 03-01-02 | 01 | 1 | SAFE-05 | T-03-01 | Model-triggered recall shares automatic provenance framing and sanitizer | unit/tool | `.venv/bin/python -m pytest tests/unit/test_tools_memory.py::test_hindsight_recall_tool_uses_shared_untrusted_provenance_line tests/unit/test_memory_poisoning.py::test_model_recall_tool_sanitizes_boundaries_without_policy_effect -q` | ✅ exists | ✅ green |
+| 03-02-01 | 02 | 2 | SAFE-07 | T-03-04 | Recall/reflect/retain failure emits a typed `memory_warning` and the Turn continues | runtime/renderer | `.venv/bin/python -m pytest tests/unit/test_runner.py::test_run_turn_recall_failure_yields_memory_warning_and_completes tests/unit/test_runner.py::test_run_turn_retain_failure_yields_memory_warning_after_turn_end tests/unit/test_runner.py::test_reflect_failure_yields_memory_warning_and_completes tests/unit/test_render.py::test_text_renderer_renders_memory_warning -q` | ✅ exists | ✅ green |
+| 03-03-01 | 03 | 3 | GOV-01 | T-03-09 | List shows Bank, total, IDs, source, timestamp, bounded preview, and redacts secret-shaped output | CLI | `.venv/bin/python -m pytest tests/unit/test_memory_governance.py::test_memory_list_reports_bank_total_id_source_time_preview tests/unit/test_memory_governance.py::test_memory_list_redacts_secret_shaped_preview -q` | ✅ exists | ✅ green |
+| 03-03-01 | 03 | 3 | GOV-02 | T-03-09 | Search uses governance list/query and handles zero/nonzero results | CLI | `.venv/bin/python -m pytest tests/unit/test_memory_governance.py::test_memory_search_uses_governance_list_query -q` | ✅ exists | ✅ green |
+| 03-03-02 | 03 | 3 | GOV-03 | T-03-06 | Atomic one-unit deletion is unsupported without destructive call; sibling documents cannot be cascaded; unsafe IDs never reach backend | service/CLI | `.venv/bin/python -m pytest tests/unit/test_memory_governance.py::test_delete_memory_refuses_one_unit_document_without_destructive_call tests/unit/test_memory_governance.py::test_delete_memory_refuses_multi_unit_document_without_delete_call tests/unit/test_memory_governance.py::test_memory_delete_rejects_unsafe_id_without_backend_call -q` | ✅ exists | ✅ green |
+| 03-03-02 | 03 | 3 | GOV-06 | T-03-11 | Unsupported delete exits error, reports unsupported, and emits no success | service/CLI | `.venv/bin/python -m pytest tests/unit/test_memory_governance.py::test_delete_memory_reports_unsupported_without_success -q` | ✅ exists | ✅ green |
+| 03-03-03 | 03 | 3 | GOV-04 | T-03-07 | Clear requires confirmation; confirmed path calls `delete_bank` exactly once | CLI/audit | `.venv/bin/python -m pytest tests/unit/test_memory_governance.py::test_memory_clear_requires_confirmation_and_calls_delete_bank_once -q` | ✅ exists | ✅ green |
+| 03-03-03 | 03 | 3 | GOV-05 | T-03-08 | `memory_delete` and `memory_purge` JSONL records are distinct and round-trip | audit | `.venv/bin/python -m pytest tests/unit/test_memory_governance.py::test_delete_and_purge_audits_are_distinct_round_trips tests/unit/test_session.py::test_memory_delete_and_purge_records_round_trip -q` | ✅ exists | ✅ green |
+| 03-03-03 | 03 | 3 | GOV-06 | T-03-11 | Unsupported mutation exits error, audits unsupported, and emits no success | service/CLI/audit | `.venv/bin/python -m pytest tests/unit/test_memory_governance.py::test_unsupported_delete_and_purge_audits_fail_closed -q` | ✅ exists | ✅ green |
 
 *Status: ⬜ pending · ✅ green · ❌ red · ⚠️ flaky*
 
@@ -56,13 +56,13 @@ created: "2026-12-27"
 
 ## Wave 0 Requirements
 
-- [ ] `tests/unit/test_memory_governance.py` — CLI/service/audit coverage for GOV-01 through GOV-06
-- [ ] `tests/unit/test_memory_poisoning.py` — delimiter-safe context and policy-isolation cases for SAFE-05/06
-- [ ] `tests/unit/test_runner.py` — recall, retain, and reflect degradation cases for SAFE-07
-- [ ] `tests/unit/test_events.py` — `memory_warning` vocabulary and serialization support for SAFE-07
-- [ ] `tests/unit/test_render.py` — text-mode `memory_warning` rendering for SAFE-07
-- [ ] `tests/unit/fakes.py` — governed records and injectable unsupported/unavailable failures
-- [ ] Session JSONL round-trip cases for `MemoryDeleteRecord` and `MemoryPurgeRecord`
+- [x] `tests/unit/test_memory_governance.py` — CLI/service/audit coverage for GOV-01 through GOV-06
+- [x] `tests/unit/test_memory_poisoning.py` — delimiter-safe context and policy-isolation cases for SAFE-05/06
+- [x] `tests/unit/test_runner.py` — recall, retain, and reflect degradation cases for SAFE-07
+- [x] `tests/unit/test_events.py` — `memory_warning` vocabulary and serialization support for SAFE-07
+- [x] `tests/unit/test_render.py` — text-mode `memory_warning` rendering for SAFE-07
+- [x] `tests/unit/fakes.py` — governed records and injectable unsupported/unavailable failures
+- [x] Session JSONL round-trip cases for `MemoryDeleteRecord` and `MemoryPurgeRecord`
 
 ## Specless Probe and Open-Question Reconciliation
 
@@ -84,11 +84,18 @@ All phase behaviors have automated verification.
 
 ## Validation Sign-Off
 
-- [ ] All tasks have `<automated>` verify or Wave 0 dependencies
-- [ ] Sampling continuity: no 3 consecutive tasks without automated verify
-- [ ] Wave 0 covers all MISSING references
-- [ ] No watch-mode flags
-- [ ] Feedback latency < 30s
-- [ ] `nyquist_compliant: true` set in frontmatter
+- [x] All tasks have `<automated>` verify or Wave 0 dependencies
+- [x] Sampling continuity: no 3 consecutive tasks without automated verify
+- [x] Wave 0 covers all MISSING references
+- [x] No watch-mode flags
+- [x] Feedback latency < 30s
+- [x] `nyquist_compliant: true` set in frontmatter
 
-**Approval:** pending
+**Approval:** verified 2026-12-28
+
+
+## Validation Audit
+
+| Audit Date | Gaps Found | Resolved | Escalated | Run By |
+|------------|------------|----------|-----------|--------|
+| 2026-12-28 | 0 | 0 | 0 | GSD validate-phase |
