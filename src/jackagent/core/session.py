@@ -29,6 +29,7 @@ MEMORY_DELETE_RESULTS = frozenset(
     }
 )
 MEMORY_PURGE_RESULTS = frozenset({"purged", "unsupported", "unavailable"})
+MEMORY_RETAIN_OUTCOMES = frozenset({"accepted", "rejected", "unavailable"})
 
 
 class SessionError(Exception):
@@ -174,6 +175,11 @@ class MemoryRetainRecord:
     chars: int
     operation_id: str | None
     ts: str
+    candidate_count: int = 0
+    retained_count: int = 0
+    discarded_count: int = 0
+    outcome: str = "accepted"
+    reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -346,12 +352,33 @@ class Session:
         bank: str,
         chars: int,
         operation_id: str | None,
+        candidate_count: int = 0,
+        retained_count: int = 0,
+        discarded_count: int = 0,
+        outcome: str = "accepted",
+        reason: str | None = None,
     ) -> MemoryRetainRecord:
+        if outcome not in MEMORY_RETAIN_OUTCOMES:
+            raise ValueError("memory_retain outcome is not a logical outcome")
+        counts = (candidate_count, retained_count, discarded_count)
+        if any(
+            isinstance(value, bool) or not isinstance(value, int) or value < 0 for value in counts
+        ):
+            raise ValueError("memory_retain counts must be non-negative integers")
+        if retained_count > candidate_count:
+            raise ValueError("retained_count must not exceed candidate_count")
+        if discarded_count != candidate_count - retained_count:
+            raise ValueError("discarded_count must equal candidate_count - retained_count")
         record = MemoryRetainRecord(
             bank=bank,
             chars=chars,
             operation_id=operation_id,
             ts=utc_now_iso(),
+            candidate_count=candidate_count,
+            retained_count=retained_count,
+            discarded_count=discarded_count,
+            outcome=outcome,
+            reason=reason,
         )
         self._append(record)
         return record
@@ -516,6 +543,29 @@ def _optional_str(value: Any, key: str, session_id: str, line_number: int) -> st
     return value
 
 
+def _optional_int(
+    value: Any,
+    key: str,
+    session_id: str,
+    line_number: int,
+    *,
+    default: int,
+) -> int:
+    if value is None:
+        return default
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise SessionError(f"会话 {session_id} 第 {line_number} 行 {key} 字段类型错误。")
+    return value
+
+
+def _optional_retain_outcome(value: Any, session_id: str, line_number: int) -> str:
+    if value is None:
+        return "accepted"
+    if not isinstance(value, str) or value not in MEMORY_RETAIN_OUTCOMES:
+        raise SessionError(f"会话 {session_id} 第 {line_number} 行 outcome 字段无效。")
+    return value
+
+
 def _require_result(
     data: Mapping[str, Any],
     key: str,
@@ -600,6 +650,29 @@ def _parse_record_line(line: str, session_id: str, line_number: int) -> SessionR
                 line_number,
             ),
             ts=ts,
+            candidate_count=_optional_int(
+                data.get("candidate_count"),
+                "candidate_count",
+                session_id,
+                line_number,
+                default=0,
+            ),
+            retained_count=_optional_int(
+                data.get("retained_count"),
+                "retained_count",
+                session_id,
+                line_number,
+                default=0,
+            ),
+            discarded_count=_optional_int(
+                data.get("discarded_count"),
+                "discarded_count",
+                session_id,
+                line_number,
+                default=0,
+            ),
+            outcome=_optional_retain_outcome(data.get("outcome"), session_id, line_number),
+            reason=_optional_str(data.get("reason"), "reason", session_id, line_number),
         )
     if record_type == "memory_delete":
         result = _require_result(
@@ -712,9 +785,15 @@ def _record_to_dict(record: SessionRecord) -> dict[str, Any]:
             "bank": record.bank,
             "chars": record.chars,
             "ts": record.ts,
+            "candidate_count": record.candidate_count,
+            "retained_count": record.retained_count,
+            "discarded_count": record.discarded_count,
+            "outcome": record.outcome,
         }
         if record.operation_id is not None:
             data["operation_id"] = record.operation_id
+        if record.reason is not None:
+            data["reason"] = record.reason
         return data
     if isinstance(record, MemoryDeleteRecord):
         delete_data: dict[str, Any] = {

@@ -54,6 +54,15 @@ class RetentionDecision:
     source: RetentionSource
     facts: tuple[str, ...]
     reason: str | None
+    candidate_count: int = 0
+
+    @property
+    def retained_count(self) -> int:
+        return len(self.facts) if self.outcome == "accepted" else 0
+
+    @property
+    def discarded_count(self) -> int:
+        return self.candidate_count - self.retained_count
 
 
 def plan_retention(
@@ -73,9 +82,15 @@ def plan_retention(
     if _CREDENTIAL_LABEL_RE.search(redacted):
         return _rejected(REASON_CREDENTIAL, source)
     if mode == "raw_debug":
-        return RetentionDecision("accepted", "raw_debug", (redacted,), None)
+        return RetentionDecision("accepted", "raw_debug", (redacted,), None, candidate_count=1)
     if source == "model":
-        return RetentionDecision("accepted", "model", (_truncate(redacted, max_fact_chars),), None)
+        return RetentionDecision(
+            "accepted",
+            "model",
+            (_truncate(redacted, max_fact_chars),),
+            None,
+            candidate_count=1,
+        )
     return _plan_durable_turn(redacted, max_fact_chars=max_fact_chars)
 
 
@@ -86,10 +101,14 @@ def _plan_durable_turn(redacted: str, *, max_fact_chars: int) -> RetentionDecisi
         fact = _frame_fact(_truncate(remember_text, max_fact_chars))
         if not fact:
             return _rejected(REASON_NO_DURABLE_CONTENT, "user")
-        return RetentionDecision("accepted", "user", (fact,), None)
+        return RetentionDecision("accepted", "user", (fact,), None, candidate_count=1)
     facts: list[str] = []
+    candidate_count = 0
     for candidate in _SENTENCE_BOUNDARY_RE.split(redacted):
         stripped = candidate.strip()
+        if not stripped:
+            continue
+        candidate_count += 1
         chunk = stripped.rstrip("。！？!?；;")
         if not chunk or len(chunk) > max_fact_chars:
             continue
@@ -99,12 +118,16 @@ def _plan_durable_turn(redacted: str, *, max_fact_chars: int) -> RetentionDecisi
         if fact and fact not in facts:
             facts.append(fact)
     if not facts:
-        return _rejected(REASON_NO_DURABLE_CONTENT, "chat")
-    return RetentionDecision("accepted", "chat", tuple(facts), None)
+        return _rejected(REASON_NO_DURABLE_CONTENT, "chat", candidate_count)
+    return RetentionDecision("accepted", "chat", tuple(facts), None, candidate_count)
 
 
-def _rejected(reason: str, source: RetentionSource) -> RetentionDecision:
-    return RetentionDecision("rejected", source, (), reason)
+def _rejected(
+    reason: str,
+    source: RetentionSource,
+    candidate_count: int = 1,
+) -> RetentionDecision:
+    return RetentionDecision("rejected", source, (), reason, candidate_count)
 
 
 def _normalize_text(text: str) -> str:

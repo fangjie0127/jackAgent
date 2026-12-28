@@ -27,8 +27,8 @@ from jackagent.core.memory_governance import (
 )
 from jackagent.core.memory_retention import (
     SOURCE_TAGS,
+    RetentionDecision,
     RetentionMode,
-    RetentionSource,
     plan_retention,
 )
 
@@ -311,6 +311,9 @@ class MemoryRetainOutcome:
     chars: int = 0
     operation_id: str | None = None
     reason: str | None = None
+    candidate_count: int = 0
+    retained_count: int = 0
+    discarded_count: int = 0
 
 
 class MemoryService:
@@ -642,8 +645,15 @@ class MemoryService:
             max_fact_chars=self._config.max_fact_chars,
         )
         if decision.outcome == "rejected":
-            return MemoryRetainOutcome("rejected", self._bank_id, reason=decision.reason)
-        return self._retain_facts(decision.facts, decision.source)
+            return MemoryRetainOutcome(
+                "rejected",
+                self._bank_id,
+                reason=decision.reason,
+                candidate_count=decision.candidate_count,
+                retained_count=decision.retained_count,
+                discarded_count=decision.discarded_count,
+            )
+        return self._retain_facts(decision)
 
     def retain_memory(
         self,
@@ -661,7 +671,14 @@ class MemoryService:
             max_fact_chars=self._config.max_fact_chars,
         )
         if decision.outcome == "rejected":
-            return MemoryRetainOutcome("rejected", self._bank_id, reason=decision.reason)
+            return MemoryRetainOutcome(
+                "rejected",
+                self._bank_id,
+                reason=decision.reason,
+                candidate_count=decision.candidate_count,
+                retained_count=decision.retained_count,
+                discarded_count=decision.discarded_count,
+            )
         resolved_tags = self._normalize_model_tags(tags)
         try:
             response = self._client.retain(
@@ -674,18 +691,29 @@ class MemoryService:
             )
         except Exception as exc:
             self._warn(f"长期记忆写入失败：{_error_text(exc)}。已跳过本次 retain。")
-            return MemoryRetainOutcome("unavailable", self._bank_id)
+            return MemoryRetainOutcome(
+                "unavailable",
+                self._bank_id,
+                candidate_count=decision.candidate_count,
+                retained_count=0,
+                discarded_count=decision.candidate_count,
+            )
         return MemoryRetainOutcome(
             "accepted",
             self._bank_id,
             len(decision.facts[0]),
             _operation_id(response),
+            candidate_count=decision.candidate_count,
+            retained_count=len(decision.facts),
+            discarded_count=decision.candidate_count - len(decision.facts),
         )
 
-    def _retain_facts(self, facts: tuple[str, ...], source: RetentionSource) -> MemoryRetainOutcome:
-        tags = [SOURCE_TAGS[source], f"workspace:{self._workspace.name or 'root'}"]
+    def _retain_facts(self, decision: RetentionDecision) -> MemoryRetainOutcome:
+        facts = decision.facts
+        tags = [SOURCE_TAGS[decision.source], f"workspace:{self._workspace.name or 'root'}"]
         total_chars = 0
         operation_id: str | None = None
+        written = 0
         for fact in facts:
             try:
                 response = self._client.retain(
@@ -696,10 +724,26 @@ class MemoryService:
                 )
             except Exception as exc:
                 self._warn(f"长期记忆写入失败：{_error_text(exc)}。已跳过本次 retain。")
-                return MemoryRetainOutcome("unavailable", self._bank_id)
+                return MemoryRetainOutcome(
+                    "unavailable",
+                    self._bank_id,
+                    total_chars,
+                    candidate_count=decision.candidate_count,
+                    retained_count=written,
+                    discarded_count=decision.candidate_count - written,
+                )
             total_chars += len(fact)
             operation_id = _operation_id(response)
-        return MemoryRetainOutcome("accepted", self._bank_id, total_chars, operation_id)
+            written += 1
+        return MemoryRetainOutcome(
+            "accepted",
+            self._bank_id,
+            total_chars,
+            operation_id,
+            candidate_count=decision.candidate_count,
+            retained_count=written,
+            discarded_count=decision.candidate_count - written,
+        )
 
     def _normalize_model_tags(self, tags: list[str] | None) -> list[str]:
         resolved = ["source:model", f"workspace:{self._workspace.name or 'root'}"]

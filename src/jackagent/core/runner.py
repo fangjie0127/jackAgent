@@ -866,6 +866,10 @@ class SessionRuntime:
             bank=outcome.bank,
             chars=outcome.chars,
             operation_id=outcome.operation_id,
+            candidate_count=outcome.candidate_count,
+            retained_count=outcome.retained_count,
+            discarded_count=outcome.discarded_count,
+            outcome="accepted",
         )
         fields: dict[str, Any] = {
             "name": "retain",
@@ -874,6 +878,9 @@ class SessionRuntime:
             "ok": True,
             "duration_ms": duration_ms,
             "outcome": "accepted",
+            "candidate_count": outcome.candidate_count,
+            "retained_count": outcome.retained_count,
+            "discarded_count": outcome.discarded_count,
         }
         if outcome.operation_id is not None:
             fields["operation_id"] = outcome.operation_id
