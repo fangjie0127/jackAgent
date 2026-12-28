@@ -12,6 +12,7 @@ EventType = Literal[
     "approval_required",
     "turn_end",
     "error",
+    "memory_warning",
 ]
 
 
@@ -124,6 +125,9 @@ class EventFactory:
 
     def error(self, code: str, message: str) -> Event:
         return self._next("error", code=code, message=message)
+
+    def memory_warning(self, code: str, message: str) -> Event:
+        return self._next("memory_warning", code=code, message=message)
 
     def _next(self, type_: EventType, **fields: Any) -> Event:
         self._seq += 1

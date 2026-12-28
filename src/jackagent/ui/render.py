@@ -41,6 +41,15 @@ class TextRenderer:
         elif event.type == "error":
             self._finish_text()
             self.error(event.message or "未知错误")
+        elif event.type == "memory_warning":
+            self._finish_text()
+            self._out.print(
+                f"警告：长期记忆降级 [{event.code}] {event.message}",
+                style="yellow",
+                markup=False,
+                highlight=False,
+                soft_wrap=True,
+            )
 
     def human(self, text: str) -> None:
         self._finish_text()

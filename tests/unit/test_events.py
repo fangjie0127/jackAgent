@@ -45,13 +45,14 @@ def test_event_factory_builds_all_event_types_with_monotonic_seq() -> None:
         ),
         factory.turn_end({"input": 10, "output": 4}),
         factory.error("auth", "鉴权失败"),
+        factory.memory_warning("memory_recall_degraded", "长期记忆服务不可用"),
     ]
-    assert [event.seq for event in events] == [1, 2, 3, 4, 5]
+    assert [event.seq for event in events] == [1, 2, 3, 4, 5, 6]
     assert all(event.session_id == "sess-1" for event in events)
     assert all(event.ts == "2026-01-01T00:00:00+00:00" for event in events)
     assert factory.session_id == "sess-1"
 
-    text_event, start_event, end_event, end_turn, error_event = events
+    text_event, start_event, end_event, end_turn, error_event, warning_event = events
     assert text_event.type == "text_delta"
     assert text_event.text == "增量"
     assert start_event.type == "tool_call_start"
@@ -68,6 +69,9 @@ def test_event_factory_builds_all_event_types_with_monotonic_seq() -> None:
     assert error_event.type == "error"
     assert error_event.code == "auth"
     assert error_event.message == "鉴权失败"
+    assert warning_event.type == "memory_warning"
+    assert warning_event.code == "memory_recall_degraded"
+    assert warning_event.message == "长期记忆服务不可用"
 
 
 def test_event_factory_default_timestamp_is_utc_iso8601() -> None:

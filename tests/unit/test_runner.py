@@ -599,7 +599,7 @@ def test_run_turn_retain_failure_does_not_block_turn(workdir: Path) -> None:
     )
 
     events = list(runtime.run_turn("我偏好使用 uv 管理依赖"))
-    assert events[-1].type == "turn_end"
+    assert any(event.type == "turn_end" for event in events)
     deltas = "".join(event.text or "" for event in events if event.type == "text_delta")
     assert deltas == "已收到"
     assert [type(record).__name__ for record in session.records] == [
@@ -607,6 +607,29 @@ def test_run_turn_retain_failure_does_not_block_turn(workdir: Path) -> None:
         "AssistantMessageRecord",
     ]
     assert any("长期记忆写入失败" in message for message in warnings)
+
+
+def test_run_turn_retain_failure_yields_memory_warning_after_turn_end(workdir: Path) -> None:
+    fake_client = FakeHindsightClient()
+    fake_client.fail_retain = RuntimeError("hindsight down")
+    fake = ScriptedChatModel(script=[AIMessage(content="已收到")])
+    runtime, session, _ = _runtime_with_memory(
+        workdir,
+        fake,
+        fake_client,
+        memory_config=MemoryConfig(auto_recall=False),
+    )
+
+    events = list(runtime.run_turn("我偏好使用 uv 管理依赖"))
+    warning = events[-1]
+    assert warning.type == "memory_warning"
+    assert warning.code == "memory_retain_degraded"
+    assert warning.message == "长期记忆服务不可用"
+    assert events[-2].type == "turn_end"
+    assert [type(record).__name__ for record in session.records] == [
+        "UserMessageRecord",
+        "AssistantMessageRecord",
+    ]
 
 
 def test_run_turn_recall_failure_does_not_block_turn(workdir: Path) -> None:
@@ -632,6 +655,75 @@ def test_run_turn_recall_failure_does_not_block_turn(workdir: Path) -> None:
     assert isinstance(human, HumanMessage)
     assert human.content == "你好"
     assert any("长期记忆检索失败" in message for message in warnings)
+
+
+def test_run_turn_recall_failure_yields_memory_warning_and_completes(workdir: Path) -> None:
+    fake_client = FakeHindsightClient()
+    fake_client.fail_recall = RuntimeError("hindsight down")
+    fake = ScriptedChatModel(script=[AIMessage(content="已收到")])
+    runtime, session, _ = _runtime_with_memory(
+        workdir,
+        fake,
+        fake_client,
+        memory_config=MemoryConfig(auto_retain=False),
+    )
+
+    events = list(runtime.run_turn("你好"))
+    warning = events[0]
+    assert warning.type == "memory_warning"
+    assert warning.code == "memory_recall_degraded"
+    assert warning.message == "长期记忆服务不可用"
+    assert events[-1].type == "turn_end"
+    human = fake.seen_messages[0][-1]
+    assert isinstance(human, HumanMessage)
+    assert human.content == "你好"
+    assert [type(record).__name__ for record in session.records] == [
+        "UserMessageRecord",
+        "AssistantMessageRecord",
+    ]
+
+
+def test_reflect_failure_yields_memory_warning_and_completes(workdir: Path) -> None:
+    fake_client = FakeHindsightClient()
+    fake_client.fail_reflect = RuntimeError("hindsight down")
+    fake = ScriptedChatModel(
+        script=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "hindsight_reflect",
+                        "args": {"query": "我的偏好"},
+                        "id": "call_reflect",
+                        "type": "tool_call",
+                    }
+                ],
+            ),
+            AIMessage(content="无法归纳长期记忆"),
+        ]
+    )
+    runtime, session, _ = _runtime_with_memory(
+        workdir,
+        fake,
+        fake_client,
+        memory_config=MemoryConfig(auto_recall=False, auto_retain=False),
+    )
+
+    events = list(runtime.run_turn("基于记忆回答我的偏好"))
+    end_index = next(index for index, event in enumerate(events) if event.type == "tool_call_end")
+    end_event = events[end_index]
+    assert end_event.tool == "hindsight_reflect"
+    assert end_event.ok is False
+    assert json.loads(end_event.text or "") == {"ok": False, "error": "长期记忆服务不可用"}
+    warning = events[end_index + 1]
+    assert warning.type == "memory_warning"
+    assert warning.code == "memory_reflect_degraded"
+    assert warning.message == "长期记忆服务不可用"
+    assert events[-1].type == "turn_end"
+    result = session.records[2]
+    assert isinstance(result, ToolResultRecord)
+    assert result.ok is False
+    assert json.loads(result.content) == {"ok": False, "error": "长期记忆服务不可用"}
 
 
 def test_run_turn_skips_recall_and_retain_when_disabled(workdir: Path) -> None:

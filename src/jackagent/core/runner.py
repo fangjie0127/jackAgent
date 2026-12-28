@@ -96,7 +96,7 @@ from jackagent.security.policy import (
 from jackagent.tools import office as office_tools_module
 from jackagent.tools.ask_user import create_ask_user_tool
 from jackagent.tools.image import ImageSettings, create_image_tools
-from jackagent.tools.memory import create_memory_tools
+from jackagent.tools.memory import MEMORY_UNAVAILABLE_ERROR, create_memory_tools
 from jackagent.tools.registry import RiskLevel, ToolRegistry
 from jackagent.tools.shell import ShellSettings, create_run_shell_tool
 from jackagent.tools.web import (
@@ -104,6 +104,11 @@ from jackagent.tools.web import (
     web_settings_from_config,
     web_tools_available,
 )
+
+MEMORY_RECALL_DEGRADED = "memory_recall_degraded"
+MEMORY_REFLECT_DEGRADED = "memory_reflect_degraded"
+MEMORY_RETAIN_DEGRADED = "memory_retain_degraded"
+MEMORY_UNAVAILABLE_MESSAGE = MEMORY_UNAVAILABLE_ERROR
 
 
 def history_from_records(records: Sequence[SessionRecord]) -> list[AnyMessage]:
@@ -461,7 +466,9 @@ class SessionRuntime:
             self._apply_skill_for_text(user_text)
             self._checkpointer.delete_thread(thread_id)
             self._auto_compact(user_text)
-            memory_block = self._recall_block(user_text)
+            memory_block, recall_warning = self._recall_block(user_text)
+            if recall_warning is not None:
+                yield recall_warning
             stream = self._agent.stream(
                 {"messages": self._messages_for_model(user_text, memory_block)},
                 stream_mode=["messages", "updates"],
@@ -494,7 +501,9 @@ class SessionRuntime:
         self._session.append_assistant_message(assistant_text, usage)
         self._record_turn_span(state, started, ok=True, error_code=None)
         yield self._events.turn_end(usage)
-        self._retain_turn(user_text, assistant_text)
+        retain_warning = self._retain_turn(user_text, assistant_text)
+        if retain_warning is not None:
+            yield retain_warning
 
     def _record_turn_span(
         self,
@@ -777,9 +786,9 @@ class SessionRuntime:
         state.call_counter += 1
         return f"call-{state.call_counter}"
 
-    def _recall_block(self, user_text: str) -> str:
+    def _recall_block(self, user_text: str) -> tuple[str, Event | None]:
         if self._memory is None or not self._config.memory.auto_recall:
-            return ""
+            return "", None
         started = time.monotonic()
         recall = self._memory.recall(user_text)
         duration_ms = _elapsed_ms(started)
@@ -791,7 +800,10 @@ class SessionRuntime:
                 ok=False,
                 duration_ms=duration_ms,
             )
-            return ""
+            return "", self._events.memory_warning(
+                MEMORY_RECALL_DEGRADED,
+                MEMORY_UNAVAILABLE_MESSAGE,
+            )
         self._session.append_memory_recall(
             bank=recall.bank,
             query=user_text,
@@ -807,7 +819,7 @@ class SessionRuntime:
             ok=True,
             duration_ms=duration_ms,
         )
-        return recall.block
+        return recall.block, None
 
     def _messages_for_model(self, user_text: str, memory_block: str) -> list[AnyMessage]:
         messages = list(self._history)
@@ -815,9 +827,9 @@ class SessionRuntime:
             messages[-1] = HumanMessage(content=compose_user_content(user_text, memory_block))
         return messages
 
-    def _retain_turn(self, user_text: str, assistant_text: str) -> None:
+    def _retain_turn(self, user_text: str, assistant_text: str) -> Event | None:
         if self._memory is None or not self._config.memory.auto_retain:
-            return
+            return None
         started = time.monotonic()
         outcome = self._memory.retain_turn(user_text, assistant_text)
         duration_ms = _elapsed_ms(started)
@@ -830,7 +842,10 @@ class SessionRuntime:
                 duration_ms=duration_ms,
                 outcome="unavailable",
             )
-            return
+            return self._events.memory_warning(
+                MEMORY_RETAIN_DEGRADED,
+                MEMORY_UNAVAILABLE_MESSAGE,
+            )
         if outcome.state == "rejected":
             self._tracer.record(
                 "memory",
@@ -841,7 +856,7 @@ class SessionRuntime:
                 outcome="rejected",
                 reason=outcome.reason,
             )
-            return
+            return None
         self._session.append_memory_retain(
             bank=outcome.bank,
             chars=outcome.chars,
@@ -858,6 +873,12 @@ class SessionRuntime:
         if outcome.operation_id is not None:
             fields["operation_id"] = outcome.operation_id
         self._tracer.record("memory", **fields)
+        return None
+
+    def _is_unavailable_reflect(self, tool: str | None, content: str | None) -> bool:
+        return tool == "hindsight_reflect" and (
+            _memory_unavailable_payload(tool, content) is not None
+        )
 
     def _create_model(self, model_config: ModelConfig, model_name: str) -> BaseChatModel:
         if self._model_builder is not None:
@@ -1063,7 +1084,13 @@ class SessionRuntime:
                 continue
             if not nested:
                 state.messages.append(message)
-            yield self._finish_tool_call(message, state, nested=nested)
+            tool_end = self._finish_tool_call(message, state, nested=nested)
+            yield tool_end
+            if self._is_unavailable_reflect(tool_end.tool, tool_end.text):
+                yield self._events.memory_warning(
+                    MEMORY_REFLECT_DEGRADED,
+                    MEMORY_UNAVAILABLE_MESSAGE,
+                )
 
     def _start_tool_call(
         self,
@@ -1134,7 +1161,14 @@ class SessionRuntime:
         ]
         tool = message.name or ""
         content = _extract_text(message.content)
-        ok = message.status != "error"
+        ok = (
+            message.status != "error"
+            and _memory_unavailable_payload(
+                message.name or "",
+                content,
+            )
+            is None
+        )
         risk = self._registry.risk(tool)
         meta = self._registry.meta(tool)
         decision = state.decisions.pop(call_id, "allow" if ok else "deny")
@@ -1186,6 +1220,20 @@ def _active_task_call_id(state: _TurnState) -> str | None:
     for pending in reversed(state.pending_calls):
         if pending.tool == "task" and pending.agent is None:
             return pending.call_id
+    return None
+
+
+def _memory_unavailable_payload(tool: str, content: str | None) -> dict[str, Any] | None:
+    if tool != "hindsight_reflect" or content is None:
+        return None
+    try:
+        payload = json.loads(content)
+    except (json.JSONDecodeError, TypeError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    if payload == {"ok": False, "error": MEMORY_UNAVAILABLE_ERROR}:
+        return {"ok": False, "error": MEMORY_UNAVAILABLE_ERROR}
     return None
 
 

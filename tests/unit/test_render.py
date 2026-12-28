@@ -90,6 +90,19 @@ def test_text_renderer_prefixes_nested_subagent_tool_lines(
     assert captured.err == ""
 
 
+def test_text_renderer_renders_memory_warning(capsys: pytest.CaptureFixture[str]) -> None:
+    renderer = TextRenderer()
+    event = EventFactory("s1").memory_warning("memory_recall_degraded", "长期记忆服务不可用")
+
+    renderer.on_event(event)
+
+    captured = capsys.readouterr()
+    assert "警告：长期记忆降级" in captured.out
+    assert "memory_recall_degraded" in captured.out
+    assert "长期记忆服务不可用" in captured.out
+    assert captured.err == ""
+
+
 def test_text_renderer_separates_error_and_human_output(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -148,3 +161,16 @@ def test_json_renderer_error_event_also_writes_human_error_to_stderr(
     assert parsed["type"] == "error"
     assert parsed["code"] == "network"
     assert "网络错误：无法连接" in captured.err
+
+
+def test_json_renderer_serializes_memory_warning(capsys: pytest.CaptureFixture[str]) -> None:
+    renderer = JsonRenderer()
+    event = EventFactory("s1").memory_warning("memory_retain_degraded", "长期记忆服务不可用")
+
+    renderer.on_event(event)
+
+    captured = capsys.readouterr()
+    parsed = json.loads(captured.out)
+    assert parsed == event.to_dict()
+    assert parsed["type"] == "memory_warning"
+    assert parsed["code"] == "memory_retain_degraded"
