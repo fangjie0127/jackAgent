@@ -139,7 +139,7 @@ Six named CLI-bound acceptance tests now prove the milestone's VAL contract end 
 2. **Task 2: Bank identity resolution acceptance matrix at the CLI boundary** - `efec63d` (test)
 3. **Task 3: Governance and approval-isolation acceptance at the CLI boundary** - `2cc2430` (test)
 
-**Plan metadata:** pending (docs commit follows this SUMMARY)
+**Plan metadata:** `8590722` (docs commit with SUMMARY/STATE/ROADMAP/REQUIREMENTS)
 
 ## Files Created/Modified
 - `tests/unit/test_memory_behavior_acceptance.py` (new, 615 lines) — the six named acceptance tests over the existing `FakeHindsightClient`/`ScriptedChatModel`/CliRunner seams; no production symbols added or changed.
@@ -195,3 +195,7 @@ None - no external service configuration required. Environment note: the local `
 ---
 *Phase: 04-memory-observability-behavioral-acceptance*
 *Completed: 2026-12-28*
+
+## Self-Check: PASSED
+
+`tests/unit/test_memory_behavior_acceptance.py` exists (615 lines); task commits `679d183` / `efec63d` / `2cc2430` and metadata commit `8590722` are ancestors of HEAD (4 commits measured from the plan ledger base `645bd02`); all 6 named acceptance tests collect and pass; coverage block validated by `uat.classify-coverage` (total 6, missing_block: false, all_auto_covered: true, errors: []).
