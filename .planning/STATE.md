@@ -2,18 +2,18 @@
 gsd_state_version: "1.0"
 current_phase: 4
 current_phase_name: Memory Observability & Behavioral Acceptance
-status: planned
-stopped_at: Phase 3 complete, ready to plan Phase 4
-last_updated: "2026-12-28T12:08:45.916Z"
+status: executing
+stopped_at: Completed 04-01-PLAN.md
+last_updated: "2026-12-28T12:28:43.551Z"
 last_activity: 2026-12-28
-last_activity_desc: Phase 3 complete, transitioned to Phase 4
-state_head: 2e555f28bd89869acb0448f07d5e3f903f6ced34
+last_activity_desc: Phase 4 execution started
+state_head: 3cd7d04d8436db62d50761ebc2b404a3b7d7d6b1
 progress:
   total_phases: 4
   completed_phases: 3
   total_plans: 9
-  completed_plans: 6
-  percent: 75
+  completed_plans: 7
+  percent: 83
 ---
 
 # Project State
@@ -28,12 +28,12 @@ See: .planning/PROJECT.md (updated 2026-12-28)
 
 ## Current Position
 
-Phase: 4 (Memory Observability & Behavioral Acceptance) — READY TO EXECUTE
-Plan: Not started
-Status: Ready to execute
-Last activity: 2026-12-28 — Phase 3 complete, transitioned to Phase 4
+Phase: 4 (Memory Observability & Behavioral Acceptance) — EXECUTING
+Plan: 2 of 3
+Status: In progress
+Last activity: 2026-12-28 — Phase 4 execution started
 
-Progress: [████████░░] 75%
+Progress: [████████░░] 83%
 
 ## Performance Metrics
 
@@ -55,6 +55,11 @@ Progress: [████████░░] 75%
 - Trend: —
 
 *Updated after each plan completion*
+**Per-Plan Metrics:**
+
+| Plan | Duration | Tasks | Files |
+|------|----------|-------|-------|
+| Phase 04 P01 | 14min | 3 tasks | 8 files |
 
 ## Accumulated Context
 
@@ -69,6 +74,9 @@ Recent decisions affecting current work:
 - Recall is untrusted context and cannot independently authorize high-risk tools.
 - Bank resolution is explicit config > trusted Project Identity > Workspace path.
 - Single-memory deletion uses Hindsight logical invalidation, not destructive document cascade.
+- [Phase 04]: Retention candidate counting is defined once in plan_retention: whole input counts 1 on empty/too_long/credential/remember/model/raw_debug paths; durable path counts each non-empty sentence chunk entering evaluation — Single decision point keeps counts consistent across all retention paths (OBS-02)
+- [Phase 04]: Rejected and unavailable retention now append Session memory_retain records with additive outcome fields; trace spans carry the same partial counts (A-OBS-02B adopted) — Makes pollution defense and provider failures auditable per OBS-02 while keeping old parsers compatible via defaulted fields
+- [Phase 04]: Zero-hit recall reports provenance_available true / provenance_missing 0 and never emits a memory_warning (P-04-05) — No hits is a normal recall outcome, not a memory degradation signal (OBS-03)
 
 ### Pending Todos
 
@@ -94,6 +102,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-28
-Stopped at: Phase 3 complete, ready to plan Phase 4
+Last session: 2026-12-28T12:28:43.467Z
+Stopped at: Completed 04-01-PLAN.md
 Resume file: None

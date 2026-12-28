@@ -80,11 +80,11 @@ Plans:
   3. Existing `--no-memory`, Memory status, Memory search, and doctor CLI behavior remains backward compatible.
   4. Deterministic CLI-bound acceptance tests run without a live Hindsight service and prove that secrets and temporary content do not enter default Memory while durable content does.
   5. Acceptance tests prove explicit-config, Project-Identity, Workspace-fallback, and untrusted-config identity behavior; governance list/delete/clear/confirmation/unsupported behavior; and that malicious recall cannot bypass Approval Policy or high-risk tool controls.
-**Plans**: 3 plans
+**Plans**: 1/3 plans executed
 
 Plans:
 **Wave 1**
-- [ ] 04-01-PLAN.md — Retention candidate/retained/discarded metrics and recall provenance metrics across Session JSONL and trace audits (OBS-02, OBS-03)
+- [x] 04-01-PLAN.md — Retention candidate/retained/discarded metrics and recall provenance metrics across Session JSONL and trace audits (OBS-02, OBS-03)
 
 **Wave 2** *(blocked on Wave 1 completion)*
 - [ ] 04-02-PLAN.md — Decomposed doctor memory diagnostics and backward-compatible CLI surface (OBS-01, OBS-04)
@@ -100,4 +100,4 @@ Phases execute in numeric order: 1 → 2 → 3 → 4
 | 1. Durable Retention & Write Safety | 1/1 | Complete    | 2026-12-27 |
 | 2. Stable Memory Identity | 1/1 | Complete    | 2026-12-27 |
 | 3. Safe Recall & Memory Governance | 4/4 | Complete    | 2026-12-28 |
-| 4. Memory Observability & Behavioral Acceptance | 0/3 | Not started | - |
+| 4. Memory Observability & Behavioral Acceptance | 1/3 | In Progress | - |
