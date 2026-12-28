@@ -19,8 +19,11 @@ from jackagent import cli as cli_module
 from jackagent.cli import app
 from jackagent.config import Config, MemoryConfig, ModelConfig, global_config_path, load_config
 from jackagent.core.memory import (
+    BankIdentity,
     BankStatus,
     ConnectionStatus,
+    MemoryCapabilityReport,
+    MemoryDiagnostics,
     MemoryRecall,
     MemoryService,
     resolve_bank,
@@ -50,6 +53,7 @@ class _StubMemoryService:
         self.warn = warn
         self.timeout = timeout
         self.bank_id = resolve_bank(config.bank, workspace)
+        self.bank_identity = BankIdentity(self.bank_id, "workspace")
 
     def probe(self) -> bool:
         return False
@@ -59,6 +63,18 @@ class _StubMemoryService:
 
     def check_bank(self) -> BankStatus:
         return BankStatus(None, "")
+
+    def diagnose(self) -> MemoryDiagnostics:
+        return MemoryDiagnostics(
+            connection=self.check_connection(),
+            bank=self.check_bank(),
+            bank_identity=self.bank_identity,
+            capabilities=MemoryCapabilityReport(
+                list_search="unknown",
+                destructive="adapter_supported",
+                detail="未连接",
+            ),
+        )
 
     def recall(self, query: str) -> MemoryRecall | None:
         return None

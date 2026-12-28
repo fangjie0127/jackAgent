@@ -678,3 +678,109 @@ def test_diagnose_survives_unreachable_service(workdir: Path) -> None:
     assert unreachable_client.list_memories_calls == []
     assert unreachable_client.update_memory_calls == []
     assert unreachable_client.delete_bank_calls == []
+
+
+def _patch_doctor_probes(monkeypatch: pytest.MonkeyPatch) -> None:
+    def ok_probe(model: BaseChatModel, env_var: str) -> None:
+        return None
+
+    monkeypatch.setattr(cli_module, "probe_connectivity", ok_probe)
+    monkeypatch.setattr(cli_module, "probe_tool_calling", ok_probe)
+
+
+def _memory_doctor_lines(stdout: str) -> list[str]:
+    keys = ("长期记忆", "Bank 身份", "Hindsight 服务", "Bank 状态", "治理能力", "Memory 降级")
+    statuses = ("[OK]", "[WARN]", "[FAIL]")
+    return [
+        line
+        for line in stdout.splitlines()
+        if any(line.startswith(f"{status} {key}") for status in statuses for key in keys)
+    ]
+
+
+def test_doctor_reports_separate_memory_states(
+    monkeypatch: pytest.MonkeyPatch, workdir: Path
+) -> None:
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
+    fake_client = FakeHindsightClient()
+    _patch_memory(monkeypatch, fake_client)
+    _patch_model(monkeypatch, ScriptedChatModel(script=[]))
+    _patch_doctor_probes(monkeypatch)
+
+    result = runner.invoke(app, ["doctor"])
+
+    assert result.exit_code == 0, result.output
+    assert "[FAIL]" not in result.stdout
+    rows = _memory_doctor_lines(result.stdout)
+    assert len(rows) == 6
+    bank = resolve_bank("auto", workdir)
+    assert rows[0].startswith("[OK] 长期记忆：Hindsight 已连接（API 1.0.0），Memory Bank ")
+    assert rows[0].endswith("正常")
+    assert rows[1] == f"[OK] Bank 身份：{bank}（Workspace 派生）"
+    assert rows[2] == "[OK] Hindsight 服务：可达（API 1.0.0）"
+    assert rows[3] == "[OK] Bank 状态：正常"
+    assert rows[4] == "[OK] 治理能力：列表/搜索已在线验证；删除/清空为适配器支持，未在线验证"
+    assert rows[5] == "[OK] Memory 降级：未触发"
+    assert fake_client.list_memories_calls[0]["limit"] == 1
+    assert fake_client.get_memory_calls == []
+    assert fake_client.update_memory_calls == []
+    assert fake_client.delete_bank_calls == []
+
+
+def test_doctor_memory_degradation_is_warn_only(
+    monkeypatch: pytest.MonkeyPatch, workdir: Path
+) -> None:
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
+    fake_client = FakeHindsightClient()
+    fake_client.fail_version = RuntimeError("connection refused")
+    fake_client.bank_error = RuntimeError("connection refused")
+    _patch_memory(monkeypatch, fake_client)
+    _patch_model(monkeypatch, ScriptedChatModel(script=[]))
+    _patch_doctor_probes(monkeypatch)
+
+    result = runner.invoke(app, ["doctor"])
+
+    assert result.exit_code == 0, result.output
+    assert "[FAIL]" not in result.stdout
+    rows = _memory_doctor_lines(result.stdout)
+    assert len(rows) == 6
+    bank = resolve_bank("auto", workdir)
+    base_url = MemoryConfig().base_url
+    assert rows[0] == (
+        f"[WARN] 长期记忆：Hindsight 不可达（{base_url}）：connection refused；不影响对话"
+    )
+    assert rows[1] == f"[OK] Bank 身份：{bank}（Workspace 派生）"
+    assert rows[2] == f"[WARN] Hindsight 服务：不可达（{base_url}）：connection refused；不影响对话"
+    assert rows[3] == "[WARN] Bank 状态：未知：connection refused"
+    assert (
+        rows[4]
+        == "[WARN] 治理能力：列表/搜索支持未确认：服务不可达，列表探测未执行：connection refused"
+    )
+    assert rows[5] == "[WARN] Memory 降级：Hindsight 不可达，recall/retain 将降级跳过，对话继续"
+    assert fake_client.list_memories_calls == []
+
+
+def test_doctor_memory_disabled_rows_are_unchecked(
+    monkeypatch: pytest.MonkeyPatch, workdir: Path
+) -> None:
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
+    fake_client = FakeHindsightClient()
+    _patch_memory(monkeypatch, fake_client)
+    _patch_model(monkeypatch, ScriptedChatModel(script=[]))
+    _patch_doctor_probes(monkeypatch)
+    _write_trusted(workdir / ".jackagent" / "config.toml", "[memory]\nenabled = false\n")
+
+    result = runner.invoke(app, ["doctor"])
+
+    assert result.exit_code == 0, result.output
+    assert "[FAIL]" not in result.stdout
+    rows = _memory_doctor_lines(result.stdout)
+    assert len(rows) == 6
+    bank = resolve_bank("auto", workdir)
+    assert rows[0] == "[OK] 长期记忆：未启用"
+    assert rows[1] == f"[OK] Bank 身份：{bank}（Workspace 派生）"
+    assert rows[2] == "[OK] Hindsight 服务：未启用（未检查）"
+    assert rows[3] == "[OK] Bank 状态：未启用（未检查）"
+    assert rows[4] == "[OK] 治理能力：未启用（未检查）"
+    assert rows[5] == "[OK] Memory 降级：未启用（未检查）"
+    assert fake_client.list_memories_calls == []

@@ -37,6 +37,9 @@ from jackagent.core.memory import (
     BANK_SOURCE_LABELS,
     GOVERNANCE_PREVIEW_CHARS,
     MAX_GOVERNANCE_LIMIT,
+    GovernanceAdapterState,
+    MemoryCapabilityReport,
+    MemoryDiagnostics,
     MemoryService,
     memory_enabled,
     resolve_bank_with_source,
@@ -1029,40 +1032,141 @@ def _check_web(config: Config) -> _Check | None:
     )
 
 
-def _check_memory(config: Config) -> _Check:
+def _check_memory(config: Config, service: MemoryService | None = None) -> _Check:
     if not memory_enabled(config.memory):
         return _Check("长期记忆", True, "未启用")
-    service = MemoryService(config.memory, Path.cwd(), timeout=3.0)
-    try:
-        conn = service.check_connection()
-        if not conn.ok:
-            return _Check(
-                "长期记忆",
-                False,
-                f"Hindsight 不可达（{config.memory.base_url}）：{conn.detail}；不影响对话",
-                warn=True,
-            )
-        version = conn.version or "未知"
-        bank = service.check_bank()
-        if bank.exists is True:
-            return _Check(
-                "长期记忆",
-                True,
-                f"Hindsight 已连接（API {version}），Memory Bank {service.bank_id} 正常",
-            )
-        if bank.exists is False:
-            return _Check(
-                "长期记忆",
-                True,
-                f"Hindsight 已连接（API {version}），Memory Bank {service.bank_id} 尚未创建",
-            )
+    if service is None:
+        owned = MemoryService(config.memory, Path.cwd(), timeout=3.0)
+        try:
+            return _check_memory(config, owned)
+        finally:
+            owned.close()
+    conn = service.check_connection()
+    if not conn.ok:
         return _Check(
             "长期记忆",
             False,
-            f"Hindsight 已连接（API {version}），Memory Bank {service.bank_id} 状态未知："
-            f"{bank.detail}",
+            f"Hindsight 不可达（{config.memory.base_url}）：{conn.detail}；不影响对话",
             warn=True,
         )
+    version = conn.version or "未知"
+    bank = service.check_bank()
+    if bank.exists is True:
+        return _Check(
+            "长期记忆",
+            True,
+            f"Hindsight 已连接（API {version}），Memory Bank {service.bank_id} 正常",
+        )
+    if bank.exists is False:
+        return _Check(
+            "长期记忆",
+            True,
+            f"Hindsight 已连接（API {version}），Memory Bank {service.bank_id} 尚未创建",
+        )
+    return _Check(
+        "长期记忆",
+        False,
+        f"Hindsight 已连接（API {version}），Memory Bank {service.bank_id} 状态未知：{bank.detail}",
+        warn=True,
+    )
+
+
+def _governance_capability_check(capabilities: MemoryCapabilityReport) -> _Check:
+    if capabilities.list_search == "runtime_proven":
+        destructive_detail: dict[GovernanceAdapterState, str] = {
+            "adapter_supported": "删除/清空为适配器支持，未在线验证",
+            "unsupported": "删除/清空不受适配器支持",
+            "unknown": "删除/清空支持未确认",
+        }
+        return _Check(
+            "治理能力",
+            True,
+            f"列表/搜索已在线验证；{destructive_detail[capabilities.destructive]}",
+        )
+    if capabilities.list_search == "unsupported":
+        return _Check(
+            "治理能力",
+            False,
+            f"当前 provider 不支持列表/搜索（{capabilities.detail}）",
+            warn=True,
+        )
+    return _Check(
+        "治理能力",
+        False,
+        f"列表/搜索支持未确认：{capabilities.detail}",
+        warn=True,
+    )
+
+
+def _memory_diagnostic_checks(config: Config, service: MemoryService) -> list[_Check]:
+    report: MemoryDiagnostics = service.diagnose()
+    identity = report.bank_identity
+    connection = report.connection
+    bank = report.bank
+    checks = [
+        _Check(
+            "Bank 身份",
+            True,
+            f"{identity.bank_id}（{BANK_SOURCE_LABELS[identity.source]}）",
+        ),
+    ]
+    if connection.ok:
+        version = connection.version or "未知"
+        checks.append(_Check("Hindsight 服务", True, f"可达（API {version}）"))
+    else:
+        checks.append(
+            _Check(
+                "Hindsight 服务",
+                False,
+                f"不可达（{config.memory.base_url}）：{connection.detail}；不影响对话",
+                warn=True,
+            )
+        )
+    if bank.exists is True:
+        checks.append(_Check("Bank 状态", True, "正常"))
+    elif bank.exists is False:
+        checks.append(_Check("Bank 状态", True, "尚未创建"))
+    else:
+        checks.append(_Check("Bank 状态", False, f"未知：{bank.detail}", warn=True))
+    checks.append(_governance_capability_check(report.capabilities))
+    if connection.ok:
+        checks.append(_Check("Memory 降级", True, "未触发"))
+    else:
+        checks.append(
+            _Check(
+                "Memory 降级",
+                False,
+                "Hindsight 不可达，recall/retain 将降级跳过，对话继续",
+                warn=True,
+            )
+        )
+    return checks
+
+
+def _memory_section_checks(config: Config) -> list[_Check]:
+    if not memory_enabled(config.memory):
+        identity = resolve_bank_with_source(config.memory, Path.cwd())
+        unchecked = [
+            _Check("Hindsight 服务", True, "未启用（未检查）"),
+            _Check("Bank 状态", True, "未启用（未检查）"),
+            _Check("治理能力", True, "未启用（未检查）"),
+            _Check("Memory 降级", True, "未启用（未检查）"),
+        ]
+        return [
+            _Check("长期记忆", True, "未启用"),
+            _Check(
+                "Bank 身份",
+                True,
+                f"{identity.bank_id}（{BANK_SOURCE_LABELS[identity.source]}）",
+            ),
+            *unchecked,
+        ]
+    service = MemoryService(config.memory, Path.cwd(), timeout=3.0)
+    try:
+        return [
+            _check_memory(config, service),
+            *_memory_diagnostic_checks(config, service),
+        ]
     finally:
         service.close()
 
@@ -1130,7 +1234,11 @@ def doctor(ctx: typer.Context) -> None:
             _check_api_key(config),
             _check_model_connectivity(config),
             _check_model_tool_calling(config),
-            _check_memory(config),
+        ]
+    )
+    checks.extend(_memory_section_checks(config))
+    checks.extend(
+        [
             _check_officecli(config),
             _check_headless_browser(),
             _check_git(),
