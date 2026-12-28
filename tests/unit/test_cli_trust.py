@@ -23,8 +23,11 @@ from jackagent.config import (
 )
 from jackagent.core.memory import (
     PROJECT_IDENTITY_BANK_PREFIX,
+    BankIdentity,
     BankStatus,
     ConnectionStatus,
+    MemoryCapabilityReport,
+    MemoryDiagnostics,
     MemoryRecall,
     resolve_bank,
     resolve_bank_with_source,
@@ -70,6 +73,18 @@ class _StubMemoryService:
 
     def check_bank(self) -> BankStatus:
         return BankStatus(None, "")
+
+    def diagnose(self) -> MemoryDiagnostics:
+        return MemoryDiagnostics(
+            connection=self.check_connection(),
+            bank=self.check_bank(),
+            bank_identity=BankIdentity(self.bank_id, "workspace"),
+            capabilities=MemoryCapabilityReport(
+                list_search="unknown",
+                destructive="adapter_supported",
+                detail="未连接",
+            ),
+        )
 
     def recall(self, query: str) -> MemoryRecall | None:
         return None
