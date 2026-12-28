@@ -40,6 +40,9 @@ class FakeHindsightClient:
         self.recall_calls: list[dict[str, Any]] = []
         self.retain_calls: list[dict[str, Any]] = []
         self.reflect_calls: list[dict[str, Any]] = []
+        self.memory_units: list[Any] = []
+        self.list_memories_calls: list[dict[str, Any]] = []
+        self.fail_list_memories: Exception | None = None
         self.closed: bool = False
 
     def close(self) -> None:
@@ -121,6 +124,39 @@ class FakeHindsightClient:
         if self.bank_config is None:
             raise FakeNotFoundError(f"bank {bank_id} not found")
         return self.bank_config
+
+    def list_memories(
+        self,
+        *,
+        bank_id: str,
+        search_query: str | None = None,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> Any:
+        self.list_memories_calls.append(
+            {
+                "bank_id": bank_id,
+                "search_query": search_query,
+                "limit": limit,
+                "offset": offset,
+            }
+        )
+        if self.fail_list_memories is not None:
+            raise self.fail_list_memories
+        matches = list(self.memory_units)
+        if search_query:
+            matches = [
+                item
+                for item in matches
+                if search_query.lower() in str(getattr(item, "text", "")).lower()
+            ]
+        page = matches[offset : offset + limit]
+        return SimpleNamespace(
+            items=page,
+            total=len(matches),
+            limit=limit,
+            offset=offset,
+        )
 
 
 class ScriptedChatModel(BaseChatModel):

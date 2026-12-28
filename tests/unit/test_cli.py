@@ -5,6 +5,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -1393,12 +1394,29 @@ def test_memory_search_prints_numbered_results(
 ) -> None:
     fake_client = FakeHindsightClient()
     fake_client.results = ["事实 A", "事实 B"]
+    fake_client.memory_units = [
+        SimpleNamespace(
+            id="test-memory-1",
+            text="事实 A",
+            tags=["source:chat"],
+            mentioned_at="2026-01-01T00:00:01+00:00",
+            document_id="test-document-1",
+        ),
+        SimpleNamespace(
+            id="test-memory-2",
+            text="事实 B",
+            tags=["source:chat"],
+            mentioned_at="2026-01-01T00:00:02+00:00",
+            document_id="test-document-2",
+        ),
+    ]
     _patch_memory(monkeypatch, fake_client)
     result = runner.invoke(app, ["memory", "search", "事实"])
     assert result.exit_code == 0
     assert "找到 2 条相关记忆：" in result.stdout
-    assert "1. 事实 A" in result.stdout
-    assert "2. 事实 B" in result.stdout
+    assert "1. [memory id=test-memory-1 source=chat" in result.stdout
+    assert "2. [memory id=test-memory-2 source=chat" in result.stdout
+    assert fake_client.list_memories_calls[0]["search_query"] == "事实"
     assert fake_client.closed is True
 
 
@@ -1412,12 +1430,12 @@ def test_memory_search_reports_no_memories(monkeypatch: pytest.MonkeyPatch, work
 
 def test_memory_search_failure_exits_1(monkeypatch: pytest.MonkeyPatch, workdir: Path) -> None:
     fake_client = FakeHindsightClient()
-    fake_client.fail_recall = RuntimeError("boom")
+    fake_client.fail_list_memories = RuntimeError("boom")
     _patch_memory(monkeypatch, fake_client)
     result = runner.invoke(app, ["memory", "search", "事实"])
     assert result.exit_code == 1
-    assert "长期记忆检索失败" in result.stderr
-    assert "boom" in result.stderr
+    assert "长期记忆查询失败" in result.stdout
+    assert "provider_unavailable" in result.stdout
     assert fake_client.closed is True
 
 

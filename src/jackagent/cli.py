@@ -35,9 +35,15 @@ from jackagent.config import (
 )
 from jackagent.core.memory import (
     BANK_SOURCE_LABELS,
+    GOVERNANCE_PREVIEW_CHARS,
     MemoryService,
     memory_enabled,
     resolve_bank_with_source,
+    sanitize_memory_value,
+)
+from jackagent.core.memory_governance import (
+    MemoryGovernanceValidationError,
+    MemoryListResult,
 )
 from jackagent.core.model import (
     ModelError,
@@ -70,7 +76,7 @@ from jackagent.core.session import (
 from jackagent.core.skills import Mode
 from jackagent.mcp import McpManager, McpServerStatus
 from jackagent.security.policy import ApprovalCallback, ApprovalError, ApprovalPolicy
-from jackagent.security.redact import redact_mapping
+from jackagent.security.redact import redact_mapping, redact_string
 from jackagent.security.trust import (
     ProjectTrust,
     TrustChoice,
@@ -594,6 +600,40 @@ def _format_session_record(record: SessionRecord) -> str:
     return f"{record.ts} [记忆写入] bank={record.bank} chars={record.chars}{operation}"
 
 
+def _echo_memory_list(result: MemoryListResult, *, search: bool) -> None:
+    if result.state != "available":
+        reason = result.reason or "unknown"
+        state = "不支持" if result.state == "unsupported" else "不可用"
+        typer.echo(f"长期记忆查询失败：{state}（{reason}）。")
+        return
+    shown = len(result.entries)
+    if search:
+        if shown == 0:
+            typer.echo(f"Memory Bank：{result.bank}")
+            typer.echo("未找到相关记忆。")
+            return
+        typer.echo(f"找到 {shown} 条相关记忆：")
+        for index, entry in enumerate(result.entries, start=1):
+            source = entry.source or "unknown"
+            timestamp = entry.timestamp or "unknown"
+            preview = redact_string(
+                sanitize_memory_value(entry.text, limit=GOVERNANCE_PREVIEW_CHARS)
+            )
+            typer.echo(
+                f"{index}. [memory id={entry.id} source={source} time={timestamp}] {preview}"
+            )
+        return
+    typer.echo(f"Memory Bank：{result.bank}")
+    typer.echo(f"共 {result.total} 条记忆（显示 {shown} 条）：")
+    for index, entry in enumerate(result.entries, start=1):
+        source = entry.source or "unknown"
+        timestamp = entry.timestamp or "unknown"
+        document = entry.document_id or "unknown"
+        preview = redact_string(sanitize_memory_value(entry.text, limit=GOVERNANCE_PREVIEW_CHARS))
+        typer.echo(f"{index}. [id={entry.id} source={source} time={timestamp} document={document}]")
+        typer.echo(f"   {preview}")
+
+
 @sessions_app.command("delete")
 @_handle_errors
 def sessions_delete(
@@ -1026,21 +1066,50 @@ def memory_status(ctx: typer.Context) -> None:
 def memory_search(
     ctx: typer.Context,
     query: Annotated[str, typer.Argument(help="查询内容。")],
+    limit: Annotated[int, typer.Option("--limit", help="返回条数上限。")] = 100,
 ) -> None:
     config = _load_config(ctx).config
     if not memory_enabled(config.memory):
         typer.echo("长期记忆未启用，无法查询。", err=True)
         raise typer.Exit(int(ExitCode.ERROR))
+    if not query.strip():
+        typer.echo("查询不能为空。", err=True)
+        raise typer.Exit(int(ExitCode.USAGE))
+    if limit < 1 or limit > 200:
+        typer.echo("limit 必须在 1 到 200 之间。", err=True)
+        raise typer.Exit(int(ExitCode.USAGE))
     service = MemoryService(config.memory, Path.cwd(), warn=_warn_stderr)
     try:
-        result = service.recall(query)
+        result = service.list_memories(search_query=query, limit=limit, offset=0)
     finally:
         service.close()
-    if result is None:
+    _echo_memory_list(result, search=True)
+    if result.state != "available":
         raise typer.Exit(int(ExitCode.ERROR))
-    if not result.texts:
-        typer.echo("未找到相关记忆。")
-        return
-    typer.echo(f"找到 {result.hits} 条相关记忆：")
-    for index, text in enumerate(result.texts, start=1):
-        typer.echo(f"{index}. {text}")
+
+
+@memory_app.command("list")
+@_handle_errors
+def memory_list(
+    ctx: typer.Context,
+    limit: Annotated[int, typer.Option("--limit", help="返回条数上限。")] = 100,
+    offset: Annotated[int, typer.Option("--offset", help="返回起始偏移。")] = 0,
+) -> None:
+    config = _load_config(ctx).config
+    if not memory_enabled(config.memory):
+        typer.echo("长期记忆未启用，无法查询。", err=True)
+        raise typer.Exit(int(ExitCode.ERROR))
+    if limit < 1 or limit > 200 or offset < 0:
+        typer.echo("分页参数无效。", err=True)
+        raise typer.Exit(int(ExitCode.USAGE))
+    service = MemoryService(config.memory, Path.cwd(), warn=_warn_stderr)
+    try:
+        result = service.list_memories(search_query="", limit=limit, offset=offset)
+    except MemoryGovernanceValidationError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(int(ExitCode.USAGE)) from None
+    finally:
+        service.close()
+    _echo_memory_list(result, search=False)
+    if result.state != "available":
+        raise typer.Exit(int(ExitCode.ERROR))
