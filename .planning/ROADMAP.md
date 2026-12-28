@@ -44,7 +44,7 @@ Plans:
 - [x] 02-01-PLAN.md — Implement trust-gated, source-aware Memory Bank identity routing across config, runtime, CLI, MCP, and trust disclosure.
 
 ### Phase 3: Safe Recall & Memory Governance
-**Goal**: Users can inspect and remove memories explicitly while recalled content provides context without acquiring authority or disrupting execution.
+**Goal**: As a CLI user, I want to inspect, search, delete or explicitly clear Memory while recall remains untrusted context, so that stored knowledge can be governed without gaining tool authority or disrupting execution.
 **Mode**: mvp
 **Depends on**: Phase 1
 **Requirements**: SAFE-05, SAFE-06, SAFE-07, GOV-01, GOV-02, GOV-03, GOV-04, GOV-05, GOV-06
@@ -54,17 +54,20 @@ Plans:
   3. When the backend does not support a governance operation, the CLI reports it as unsupported and does not pretend that deletion or clearing succeeded.
   4. Recall is injected as separately marked untrusted context with provenance, and a memory claiming prior authorization or user intent cannot by itself authorize write, exec, or network operations.
   5. When Hindsight is unavailable or fails, the current turn continues with a distinguishable memory-degradation warning.
-**Plans**: 3 plans
+**Plans**: 4 plans (3 executed; 03-04 gap closure pending)
 
 Plans:
 **Wave 1**
-- [ ] 03-01-PLAN.md — Safe untrusted recall provenance and authorization isolation
+- [x] 03-01-PLAN.md — Safe untrusted recall provenance and authorization isolation
 
 **Wave 2** *(blocked on Wave 1 completion)*
-- [ ] 03-02-PLAN.md — Observable Hindsight degradation without failing the Turn
+- [x] 03-02-PLAN.md — Observable Hindsight degradation without failing the Turn
 
 **Wave 3** *(blocked on Wave 2 completion)*
-- [ ] 03-03-PLAN.md — Memory governance CLI, safe deletion, clear confirmation, and distinct audits
+- [x] 03-03-PLAN.md — Memory governance CLI, safe deletion, clear confirmation, and distinct audits
+
+**Wave 4** *(gap closure; blocked on Wave 3 completion)*
+- [ ] 03-04-PLAN.md — Close GOV-03 with provider-backed logical invalidation and honest audits
 
 ### Phase 4: Memory Observability & Behavioral Acceptance
 **Goal**: Users can diagnose effective memory behavior, and the milestone passes deterministic CLI-bound acceptance for retention quality, identity, governance, safety, and pollution defense.
@@ -88,5 +91,5 @@ Phases execute in numeric order: 1 → 2 → 3 → 4
 |-------|----------------|--------|-----------|
 | 1. Durable Retention & Write Safety | 1/1 | Complete    | 2026-12-27 |
 | 2. Stable Memory Identity | 1/1 | Complete    | 2026-12-27 |
-| 3. Safe Recall & Memory Governance | 0/3 | Not started | - |
+| 3. Safe Recall & Memory Governance | 3/3 | In Progress | - |
 | 4. Memory Observability & Behavioral Acceptance | 0/TBD | Not started | - |
