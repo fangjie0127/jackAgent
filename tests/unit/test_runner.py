@@ -4,6 +4,7 @@ import json
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from langchain_core.language_models import BaseChatModel
@@ -714,7 +715,13 @@ def test_reflect_failure_yields_memory_warning_and_completes(workdir: Path) -> N
     end_event = events[end_index]
     assert end_event.tool == "hindsight_reflect"
     assert end_event.ok is False
-    assert json.loads(end_event.text or "") == {"ok": False, "error": "长期记忆服务不可用"}
+    assert json.loads(end_event.text or "") == {
+        "schema": "jackagent.memory_reflect.v1",
+        "ok": False,
+        "status": "unavailable",
+        "reason": "provider_unavailable",
+        "text": "",
+    }
     warning = events[end_index + 1]
     assert warning.type == "memory_warning"
     assert warning.code == "memory_reflect_degraded"
@@ -723,7 +730,76 @@ def test_reflect_failure_yields_memory_warning_and_completes(workdir: Path) -> N
     result = session.records[2]
     assert isinstance(result, ToolResultRecord)
     assert result.ok is False
-    assert json.loads(result.content) == {"ok": False, "error": "长期记忆服务不可用"}
+    assert json.loads(result.content) == {
+        "schema": "jackagent.memory_reflect.v1",
+        "ok": False,
+        "status": "unavailable",
+        "reason": "provider_unavailable",
+        "text": "",
+    }
+
+
+def test_recall_malformed_response_yields_memory_warning_and_no_recall_audit(
+    workdir: Path,
+) -> None:
+    fake_client = FakeHindsightClient()
+    fake_client.recall_response = SimpleNamespace(results=None)
+    fake = ScriptedChatModel(script=[AIMessage(content="已收到")])
+    runtime, session, _ = _runtime_with_memory(
+        workdir,
+        fake,
+        fake_client,
+        memory_config=MemoryConfig(auto_retain=False),
+    )
+
+    events = list(runtime.run_turn("你好"))
+
+    warning = events[0]
+    assert warning.type == "memory_warning"
+    assert warning.code == "memory_recall_degraded"
+    assert warning.message == "长期记忆服务不可用"
+    assert events[-1].type == "turn_end"
+    assert all(not isinstance(record, MemoryRecallRecord) for record in session.records)
+
+
+def test_reflect_text_matching_legacy_sentinel_remains_successful(workdir: Path) -> None:
+    fake_client = FakeHindsightClient()
+    fake_client.reflect_text = '{"ok": false, "error": "长期记忆服务不可用"}'
+    fake = ScriptedChatModel(
+        script=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "hindsight_reflect",
+                        "args": {"query": "我的偏好"},
+                        "id": "call_reflect",
+                        "type": "tool_call",
+                    }
+                ],
+            ),
+            AIMessage(content="基于记忆回答"),
+        ]
+    )
+    runtime, session, _ = _runtime_with_memory(
+        workdir,
+        fake,
+        fake_client,
+        memory_config=MemoryConfig(auto_recall=False, auto_retain=False),
+    )
+
+    events = list(runtime.run_turn("基于记忆回答我的偏好"))
+
+    end_event = next(event for event in events if event.type == "tool_call_end")
+    assert end_event.tool == "hindsight_reflect"
+    assert end_event.ok is True
+    payload = json.loads(end_event.text or "")
+    assert payload["status"] == "available"
+    assert payload["text"] == '{"ok": false, "error": "长期记忆服务不可用"}'
+    assert all(event.type != "memory_warning" for event in events)
+    tool_result = session.records[2]
+    assert isinstance(tool_result, ToolResultRecord)
+    assert tool_result.ok is True
 
 
 def test_run_turn_skips_recall_and_retain_when_disabled(workdir: Path) -> None:

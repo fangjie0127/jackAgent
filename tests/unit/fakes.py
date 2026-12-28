@@ -43,11 +43,14 @@ class FakeHindsightClient:
         self.operation_ids: list[str] | None = None
         self.reflect_text: str = ""
         self.recall_items: list[Any] = []
+        self.recall_response: Any = None
         self.recall_calls: list[dict[str, Any]] = []
         self.retain_calls: list[dict[str, Any]] = []
         self.reflect_calls: list[dict[str, Any]] = []
         self.memory_units: list[Any] = []
+        self.reflect_response: Any = None
         self.list_memories_calls: list[dict[str, Any]] = []
+        self.list_memories_response: Any = None
         self.fail_list_memories: Exception | None = None
         self.memories: dict[str, Any] = {}
         self.documents: dict[str, Any] = {}
@@ -55,7 +58,7 @@ class FakeHindsightClient:
         self.get_memory_calls: list[dict[str, str]] = []
         self.get_document_calls: list[dict[str, str]] = []
         self.delete_document_calls: list[dict[str, str]] = []
-        self.delete_bank_response: Any = None
+        self.delete_bank_response: Any = SimpleNamespace(success=True, deleted_count=1)
         self.fail_get_memory: Exception | None = None
         self.fail_get_document: Exception | None = None
         self.fail_delete_document: Exception | None = None
@@ -77,6 +80,8 @@ class FakeHindsightClient:
         )
         if self.fail_recall is not None:
             raise self.fail_recall
+        if self.recall_response is not None:
+            return self.recall_response
         if self.recall_items:
             return SimpleNamespace(results=list(self.recall_items))
         texts = list(self.results) if self.results else list(self.stored)
@@ -129,6 +134,8 @@ class FakeHindsightClient:
         )
         if self.fail_reflect is not None:
             raise self.fail_reflect
+        if self.reflect_response is not None:
+            return self.reflect_response
         return SimpleNamespace(text=self.reflect_text)
 
     def get_version(self) -> Any:
@@ -169,6 +176,8 @@ class FakeHindsightClient:
                 if search_query.lower() in str(getattr(item, "text", "")).lower()
             ]
         page = matches[offset : offset + limit]
+        if self.list_memories_response is not None:
+            return self.list_memories_response
         return SimpleNamespace(
             items=page,
             total=len(matches),

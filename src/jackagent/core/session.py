@@ -584,6 +584,22 @@ def _parse_record_line(line: str, session_id: str, line_number: int) -> SessionR
             ts=ts,
         )
     if record_type == "memory_delete":
+        result = _require_result(
+            data,
+            "result",
+            MEMORY_DELETE_RESULTS,
+            session_id,
+            line_number,
+        )
+        memory_units_deleted = _require_int(
+            data,
+            "memory_units_deleted",
+            session_id,
+            line_number,
+        )
+        expected_units = 1 if result == "deleted" else 0
+        if memory_units_deleted != expected_units:
+            raise SessionError(f"会话 {session_id} 第 {line_number} 行 memory_delete 状态不一致。")
         return MemoryDeleteRecord(
             bank=_require_str(data, "bank"),
             memory_id=_require_str(data, "memory_id"),
@@ -593,32 +609,24 @@ def _parse_record_line(line: str, session_id: str, line_number: int) -> SessionR
                 session_id,
                 line_number,
             ),
-            result=_require_result(
-                data,
-                "result",
-                MEMORY_DELETE_RESULTS,
-                session_id,
-                line_number,
-            ),
-            memory_units_deleted=_require_int(
-                data,
-                "memory_units_deleted",
-                session_id,
-                line_number,
-            ),
+            result=result,
+            memory_units_deleted=memory_units_deleted,
             detail=_optional_str(data.get("detail"), "detail", session_id, line_number),
             ts=ts,
         )
     if record_type == "memory_purge":
+        result = _require_result(
+            data,
+            "result",
+            MEMORY_PURGE_RESULTS,
+            session_id,
+            line_number,
+        )
+        if "memory_units_deleted" in data or "deleted_units" in data:
+            raise SessionError(f"会话 {session_id} 第 {line_number} 行 memory_purge 状态不一致。")
         return MemoryPurgeRecord(
             bank=_require_str(data, "bank"),
-            result=_require_result(
-                data,
-                "result",
-                MEMORY_PURGE_RESULTS,
-                session_id,
-                line_number,
-            ),
+            result=result,
             detail=_optional_str(data.get("detail"), "detail", session_id, line_number),
             ts=ts,
         )

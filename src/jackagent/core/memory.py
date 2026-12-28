@@ -17,6 +17,7 @@ from jackagent.core.memory_governance import (
     MemoryDeleteResult,
     MemoryGovernanceValidationError,
     MemoryListResult,
+    MemoryProviderResponseError,
     MemoryPurgeResult,
     classify_provider_failure,
     classify_target_failure,
@@ -36,6 +37,7 @@ MEMORY_PREVIEW_CHARS = 512
 GOVERNANCE_PREVIEW_CHARS = 120
 MAX_GOVERNANCE_LIMIT = 200
 MAX_MEMORY_ID_CHARS = 256
+MAX_DOCUMENT_ID_CHARS = 256
 AUTO_BANK_PREFIX = "jackagent-"
 AUTO_BANK_HASH_CHARS = 12
 PROJECT_IDENTITY_BANK_PREFIX = "jackagent-project-"
@@ -47,6 +49,8 @@ BANK_SOURCE_LABELS: dict[BankSource, str] = {
     "workspace": "Workspace 派生",
 }
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
+PROVIDER_RESPONSE_MALFORMED = "provider_response_malformed"
+ATOMIC_ONE_MEMORY_DELETE_UNSUPPORTED = "one_memory_atomic_delete_unsupported"
 _BOUNDARY_VALUES = (
     MEMORY_BLOCK_HEADER,
     MEMORY_BLOCK_FOOTER,
@@ -105,6 +109,17 @@ def sanitize_memory_value(value: str, *, limit: int = MEMORY_PREVIEW_CHARS) -> s
     return " ".join(sanitized.split())[:limit]
 
 
+def _validate_provider_id(value: str, *, label: str, max_chars: int) -> str:
+    resolved = value.strip()
+    if (
+        not resolved
+        or len(resolved) > max_chars
+        or any(not character.isprintable() for character in resolved)
+    ):
+        raise MemoryGovernanceValidationError(f"{label} 无效。")
+    return resolved
+
+
 @dataclass(frozen=True, slots=True)
 class MemoryEntry:
     id: str
@@ -114,11 +129,22 @@ class MemoryEntry:
     document_id: str | None = None
 
 
-def memory_entry_from_item(item: Any) -> MemoryEntry | None:
+def validate_document_id(document_id: str) -> str:
+    resolved = document_id.strip()
+    if resolved != document_id:
+        raise MemoryGovernanceValidationError("Document ID 含有首尾空白。")
+    return _validate_provider_id(
+        document_id,
+        label="Document ID",
+        max_chars=MAX_DOCUMENT_ID_CHARS,
+    )
+
+
+def memory_entry_from_item(item: Any) -> MemoryEntry:
     memory_id = _string_attr(item, "id")
     text = _string_attr(item, "text")
     if memory_id is None or text is None:
-        return None
+        raise MemoryProviderResponseError("provider memory item is incomplete")
     tags = getattr(item, "tags", None)
     source = next(
         (
@@ -134,12 +160,18 @@ def memory_entry_from_item(item: Any) -> MemoryEntry | None:
         or _string_attr(item, "updated_at")
     )
     document_id = _string_attr(item, "document_id")
+    validated_document_id = None
+    if document_id is not None:
+        try:
+            validated_document_id = validate_document_id(document_id)
+        except MemoryGovernanceValidationError as exc:
+            raise MemoryProviderResponseError("provider document ID is malformed") from exc
     return MemoryEntry(
         id=sanitize_memory_value(memory_id),
         text=sanitize_memory_value(text),
         source=None if source is None else sanitize_memory_value(source),
         timestamp=None if timestamp is None else sanitize_memory_value(timestamp),
-        document_id=None if document_id is None else sanitize_memory_value(document_id),
+        document_id=validated_document_id,
     )
 
 
@@ -167,10 +199,7 @@ def compose_user_content(user_text: str, memory_block: str) -> str:
 
 
 def validate_memory_id(memory_id: str) -> str:
-    resolved = memory_id.strip()
-    if not resolved or _CONTROL_CHARS.search(resolved) or len(resolved) > MAX_MEMORY_ID_CHARS:
-        raise MemoryGovernanceValidationError("Memory ID 无效。")
-    return resolved
+    return _validate_provider_id(memory_id, label="Memory ID", max_chars=MAX_MEMORY_ID_CHARS)
 
 
 class MemoryClient(Protocol):
@@ -204,13 +233,19 @@ class MemoryClient(Protocol):
 
     def get_memory(self, *, bank_id: str, memory_id: str) -> Any: ...
 
-    def get_document(self, *, bank_id: str, document_id: str) -> Any: ...
-
-    def delete_document(self, *, bank_id: str, document_id: str) -> Any: ...
-
     def delete_bank(self, *, bank_id: str) -> Any: ...
 
     def close(self) -> Any: ...
+
+
+ReflectState = Literal["available", "unavailable", "malformed"]
+
+
+@dataclass(frozen=True)
+class ReflectOutcome:
+    state: ReflectState
+    text: str
+    reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -232,6 +267,12 @@ class MemoryRecall:
     query: str
     entries: tuple[MemoryEntry, ...]
     block: str
+    state: MemoryRecallState = "available"
+    reason: str | None = None
+
+    @property
+    def available(self) -> bool:
+        return self.state == "available"
 
     @property
     def texts(self) -> tuple[str, ...]:
@@ -244,6 +285,9 @@ class MemoryRecall:
     @property
     def injected_chars(self) -> int:
         return len(self.block)
+
+
+MemoryRecallState = Literal["available", "unavailable"]
 
 
 RetainState = Literal["accepted", "rejected", "unavailable"]
@@ -335,12 +379,31 @@ class MemoryService:
             return None
         results = getattr(response, "results", None)
         if not isinstance(results, Sequence) or isinstance(results, str | bytes):
-            results = ()
-        entries = tuple(
-            entry
-            for entry in (memory_entry_from_item(item) for item in results)
-            if entry is not None
-        )
+            self._warn(
+                f"长期记忆检索响应格式无效（{PROVIDER_RESPONSE_MALFORMED}）。本轮跳过记忆注入。"
+            )
+            return MemoryRecall(
+                bank=self._bank_id,
+                query=query,
+                entries=(),
+                block="",
+                state="unavailable",
+                reason=PROVIDER_RESPONSE_MALFORMED,
+            )
+        try:
+            entries = tuple(memory_entry_from_item(item) for item in results)
+        except MemoryProviderResponseError:
+            self._warn(
+                f"长期记忆检索响应格式无效（{PROVIDER_RESPONSE_MALFORMED}）。本轮跳过记忆注入。"
+            )
+            return MemoryRecall(
+                bank=self._bank_id,
+                query=query,
+                entries=(),
+                block="",
+                state="unavailable",
+                reason=PROVIDER_RESPONSE_MALFORMED,
+            )
         return MemoryRecall(
             bank=self._bank_id,
             query=query,
@@ -379,15 +442,17 @@ class MemoryService:
             )
             items = getattr(response, "items", None)
             total = getattr(response, "total", None)
+            response_limit = getattr(response, "limit", None)
+            response_offset = getattr(response, "offset", None)
             if not isinstance(items, Sequence) or isinstance(items, str | bytes):
                 raise TypeError("list response items is not a sequence")
             if isinstance(total, bool) or not isinstance(total, int):
                 raise TypeError("list response total is not an integer")
-            entries = tuple(
-                entry
-                for entry in (memory_entry_from_item(item) for item in items)
-                if entry is not None
-            )
+            if total < 0:
+                raise MemoryProviderResponseError("list response total is negative")
+            if response_limit != limit or response_offset != offset:
+                raise MemoryProviderResponseError("list response pagination is inconsistent")
+            entries = tuple(memory_entry_from_item(item) for item in items)
         except Exception as exc:
             state, reason = classify_provider_failure(exc)
             return MemoryListResult(
@@ -420,8 +485,8 @@ class MemoryService:
             state, reason = classify_target_failure(exc)
             return MemoryDeleteResult(self._bank_id, resolved_id, None, state, reason=reason)
 
-        document_id = _string_attr(memory_response, "document_id")
-        if document_id is None or not document_id.strip():
+        provider_document_id = _string_attr(memory_response, "document_id")
+        if provider_document_id is None:
             return MemoryDeleteResult(
                 self._bank_id,
                 resolved_id,
@@ -429,69 +494,23 @@ class MemoryService:
                 "unsupported",
                 reason="memory_document_id_missing",
             )
-
-        get_document_method = getattr(self._client, "get_document", None)
-        if not callable(get_document_method):
-            return _memory_capability_unsupported(self._bank_id, resolved_id, document_id)
         try:
-            document_response = get_document_method(
-                bank_id=self._bank_id,
-                document_id=document_id,
-            )
-        except Exception as exc:
-            state, reason = classify_target_failure(exc)
-            return MemoryDeleteResult(self._bank_id, resolved_id, document_id, state, reason=reason)
-
-        memory_unit_count = _integer_attr(document_response, "memory_unit_count")
-        if memory_unit_count is None:
+            document_id = validate_document_id(provider_document_id)
+        except MemoryGovernanceValidationError:
             return MemoryDeleteResult(
                 self._bank_id,
                 resolved_id,
-                document_id,
-                "unavailable",
-                reason="document_response_malformed",
-            )
-        if memory_unit_count != 1:
-            return MemoryDeleteResult(
-                self._bank_id,
-                resolved_id,
-                document_id,
+                None,
                 "unsupported",
-                reason="document_contains_multiple_units",
+                reason="provider_document_id_malformed",
             )
 
-        delete_method = getattr(self._client, "delete_document", None)
-        if not callable(delete_method):
-            return _memory_capability_unsupported(self._bank_id, resolved_id, document_id)
-        try:
-            delete_response = delete_method(bank_id=self._bank_id, document_id=document_id)
-        except Exception as exc:
-            state, reason = classify_target_failure(exc)
-            return MemoryDeleteResult(self._bank_id, resolved_id, document_id, state, reason=reason)
-
-        if getattr(delete_response, "success", None) is not True:
-            return MemoryDeleteResult(
-                self._bank_id,
-                resolved_id,
-                document_id,
-                "failed",
-                reason="provider_delete_unsuccessful",
-            )
-        deleted_units = _integer_attr(delete_response, "memory_units_deleted")
-        if deleted_units != 1:
-            return MemoryDeleteResult(
-                self._bank_id,
-                resolved_id,
-                document_id,
-                "failed",
-                reason="deleted_unit_count_mismatch",
-            )
         return MemoryDeleteResult(
             self._bank_id,
             resolved_id,
             document_id,
-            "deleted",
-            memory_units_deleted=1,
+            "unsupported",
+            reason=ATOMIC_ONE_MEMORY_DELETE_UNSUPPORTED,
         )
 
     def purge_bank(self) -> MemoryPurgeResult:
@@ -503,13 +522,30 @@ class MemoryService:
                 reason="provider_capability_unsupported",
             )
         try:
-            delete_bank_method(bank_id=self._bank_id)
+            response = delete_bank_method(bank_id=self._bank_id)
         except Exception as exc:
             state, reason = classify_provider_failure(exc)
             return MemoryPurgeResult(self._bank_id, state, reason=reason)
+        if getattr(response, "success", None) is not True:
+            return MemoryPurgeResult(
+                self._bank_id,
+                "unavailable",
+                reason="provider_delete_unsuccessful",
+            )
+        deleted_count = getattr(response, "deleted_count", None)
+        if deleted_count is not None and (
+            isinstance(deleted_count, bool)
+            or not isinstance(deleted_count, int)
+            or deleted_count < 0
+        ):
+            return MemoryPurgeResult(
+                self._bank_id,
+                "unavailable",
+                reason=PROVIDER_RESPONSE_MALFORMED,
+            )
         return MemoryPurgeResult(self._bank_id, "purged")
 
-    def reflect(self, query: str) -> str | None:
+    def reflect(self, query: str) -> ReflectOutcome:
         try:
             response = self._client.reflect(
                 bank_id=self._bank_id,
@@ -519,11 +555,11 @@ class MemoryService:
             )
         except Exception as exc:
             self._warn(f"长期记忆归纳失败：{_error_text(exc)}。")
-            return None
+            return ReflectOutcome("unavailable", "", "provider_unavailable")
         text = _string_attr(response, "text")
         if text is None:
-            return NO_MEMORIES_TEXT
-        return text
+            return ReflectOutcome("malformed", "", PROVIDER_RESPONSE_MALFORMED)
+        return ReflectOutcome("available", text)
 
     def retain_turn(self, user_text: str, assistant_text: str) -> MemoryRetainOutcome:
         mode: RetentionMode = self._config.retention_mode
@@ -698,22 +734,6 @@ class _DefaultMemoryClient:
     def get_memory(self, *, bank_id: str, memory_id: str) -> Any:
         return self._client.get_memory(bank_id=bank_id, memory_id=memory_id)
 
-    def get_document(self, *, bank_id: str, document_id: str) -> Any:
-        documents = getattr(self._client, "documents", None)
-        if documents is None:
-            raise NotImplementedError("documents API unavailable")
-        return _run_low_level_coroutine(
-            documents.get_document(bank_id=bank_id, document_id=document_id)
-        )
-
-    def delete_document(self, *, bank_id: str, document_id: str) -> Any:
-        documents = getattr(self._client, "documents", None)
-        if documents is None:
-            raise NotImplementedError("documents API unavailable")
-        return _run_low_level_coroutine(
-            documents.delete_document(bank_id=bank_id, document_id=document_id)
-        )
-
     def delete_bank(self, *, bank_id: str) -> Any:
         return self._client.delete_bank(bank_id=bank_id)
 
@@ -734,13 +754,6 @@ def _string_attr(response: Any, name: str) -> str | None:
     return None
 
 
-def _integer_attr(response: Any, name: str) -> int | None:
-    value = getattr(response, name, None)
-    if isinstance(value, int) and not isinstance(value, bool):
-        return value
-    return None
-
-
 def _memory_capability_unsupported(
     bank: str, memory_id: str, document_id: str | None
 ) -> MemoryDeleteResult:
@@ -751,18 +764,6 @@ def _memory_capability_unsupported(
         "unsupported",
         reason="provider_capability_unsupported",
     )
-
-
-def _result_texts(response: Any) -> tuple[str, ...]:
-    results = getattr(response, "results", None)
-    if not isinstance(results, Sequence) or isinstance(results, str | bytes):
-        return ()
-    texts: list[str] = []
-    for item in results:
-        text = getattr(item, "text", None)
-        if isinstance(text, str) and text.strip():
-            texts.append(text)
-    return tuple(texts)
 
 
 def _operation_id(response: Any) -> str | None:

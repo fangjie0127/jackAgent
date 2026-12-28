@@ -96,7 +96,11 @@ from jackagent.security.policy import (
 from jackagent.tools import office as office_tools_module
 from jackagent.tools.ask_user import create_ask_user_tool
 from jackagent.tools.image import ImageSettings, create_image_tools
-from jackagent.tools.memory import MEMORY_UNAVAILABLE_ERROR, create_memory_tools
+from jackagent.tools.memory import (
+    MEMORY_UNAVAILABLE_ERROR,
+    create_memory_tools,
+    reflect_payload_is_failed,
+)
 from jackagent.tools.registry import RiskLevel, ToolRegistry
 from jackagent.tools.shell import ShellSettings, create_run_shell_tool
 from jackagent.tools.web import (
@@ -792,13 +796,14 @@ class SessionRuntime:
         started = time.monotonic()
         recall = self._memory.recall(user_text)
         duration_ms = _elapsed_ms(started)
-        if recall is None:
+        if recall is None or not recall.available:
             self._tracer.record(
                 "memory",
                 name="recall",
                 bank=self._memory.bank_id,
                 ok=False,
                 duration_ms=duration_ms,
+                reason="provider_unavailable" if recall is None else recall.reason,
             )
             return "", self._events.memory_warning(
                 MEMORY_RECALL_DEGRADED,
@@ -876,9 +881,7 @@ class SessionRuntime:
         return None
 
     def _is_unavailable_reflect(self, tool: str | None, content: str | None) -> bool:
-        return tool == "hindsight_reflect" and (
-            _memory_unavailable_payload(tool, content) is not None
-        )
+        return reflect_payload_is_failed(tool or "", content)
 
     def _create_model(self, model_config: ModelConfig, model_name: str) -> BaseChatModel:
         if self._model_builder is not None:
@@ -1161,13 +1164,8 @@ class SessionRuntime:
         ]
         tool = message.name or ""
         content = _extract_text(message.content)
-        ok = (
-            message.status != "error"
-            and _memory_unavailable_payload(
-                message.name or "",
-                content,
-            )
-            is None
+        ok = message.status != "error" and not reflect_payload_is_failed(
+            message.name or "", content
         )
         risk = self._registry.risk(tool)
         meta = self._registry.meta(tool)
@@ -1220,20 +1218,6 @@ def _active_task_call_id(state: _TurnState) -> str | None:
     for pending in reversed(state.pending_calls):
         if pending.tool == "task" and pending.agent is None:
             return pending.call_id
-    return None
-
-
-def _memory_unavailable_payload(tool: str, content: str | None) -> dict[str, Any] | None:
-    if tool != "hindsight_reflect" or content is None:
-        return None
-    try:
-        payload = json.loads(content)
-    except (json.JSONDecodeError, TypeError):
-        return None
-    if not isinstance(payload, dict):
-        return None
-    if payload == {"ok": False, "error": MEMORY_UNAVAILABLE_ERROR}:
-        return {"ok": False, "error": MEMORY_UNAVAILABLE_ERROR}
     return None
 
 

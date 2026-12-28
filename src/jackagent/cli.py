@@ -36,6 +36,7 @@ from jackagent.config import (
 from jackagent.core.memory import (
     BANK_SOURCE_LABELS,
     GOVERNANCE_PREVIEW_CHARS,
+    MAX_GOVERNANCE_LIMIT,
     MemoryService,
     memory_enabled,
     resolve_bank_with_source,
@@ -600,21 +601,46 @@ def _format_session_record(record: SessionRecord) -> str:
         return f"{record.ts} [摘要] {record.content}"
     if isinstance(record, MemoryRecallRecord):
         return (
-            f"{record.ts} [记忆检索] bank={record.bank} hits={record.hits} "
-            f"injected_chars={record.injected_chars} query={record.query}"
+            f"{record.ts} [记忆检索] bank={_format_governance_value(record.bank)} "
+            f"hits={record.hits} injected_chars={record.injected_chars} "
+            f"query={_format_governance_value(record.query)}"
         )
     if isinstance(record, MemoryDeleteRecord):
-        detail = f" detail={record.detail}" if record.detail is not None else ""
+        detail = (
+            f" detail={_format_governance_value(record.detail)}"
+            if record.detail is not None
+            else ""
+        )
         return (
-            f"{record.ts} [记忆删除] bank={record.bank} memory_id={record.memory_id} "
-            f"document_id={record.document_id or 'none'} result={record.result} "
+            f"{record.ts} [记忆删除] bank={_format_governance_value(record.bank)} "
+            f"memory_id={_format_governance_value(record.memory_id)} "
+            f"document_id={_format_governance_value(record.document_id or 'none')} "
+            f"result={record.result} "
             f"units={record.memory_units_deleted}{detail}"
         )
     if isinstance(record, MemoryPurgeRecord):
-        detail = f" detail={record.detail}" if record.detail is not None else ""
-        return f"{record.ts} [记忆清空] bank={record.bank} result={record.result}{detail}"
-    operation = f" operation_id={record.operation_id}" if record.operation_id is not None else ""
-    return f"{record.ts} [记忆写入] bank={record.bank} chars={record.chars}{operation}"
+        detail = (
+            f" detail={_format_governance_value(record.detail)}"
+            if record.detail is not None
+            else ""
+        )
+        return (
+            f"{record.ts} [记忆清空] bank={_format_governance_value(record.bank)} "
+            f"result={record.result}{detail}"
+        )
+    operation = (
+        f" operation_id={_format_governance_value(record.operation_id)}"
+        if record.operation_id is not None
+        else ""
+    )
+    return (
+        f"{record.ts} [记忆写入] bank={_format_governance_value(record.bank)} "
+        f"chars={record.chars}{operation}"
+    )
+
+
+def _format_governance_value(value: str) -> str:
+    return redact_string(sanitize_memory_value(value))
 
 
 def _echo_memory_list(result: MemoryListResult, *, search: bool) -> None:
@@ -631,23 +657,25 @@ def _echo_memory_list(result: MemoryListResult, *, search: bool) -> None:
             return
         typer.echo(f"找到 {shown} 条相关记忆：")
         for index, entry in enumerate(result.entries, start=1):
-            source = entry.source or "unknown"
-            timestamp = entry.timestamp or "unknown"
-            preview = redact_string(
-                sanitize_memory_value(entry.text, limit=GOVERNANCE_PREVIEW_CHARS)
-            )
+            source = _format_governance_value(entry.source or "unknown")
+            timestamp = _format_governance_value(entry.timestamp or "unknown")
+            preview = _format_governance_value(entry.text[:GOVERNANCE_PREVIEW_CHARS])
             typer.echo(
-                f"{index}. [memory id={entry.id} source={source} time={timestamp}] {preview}"
+                f"{index}. [memory id={_format_governance_value(entry.id)} "
+                f"source={source} time={timestamp}] {preview}"
             )
         return
-    typer.echo(f"Memory Bank：{result.bank}")
+    typer.echo(f"Memory Bank：{_format_governance_value(result.bank)}")
     typer.echo(f"共 {result.total} 条记忆（显示 {shown} 条）：")
     for index, entry in enumerate(result.entries, start=1):
-        source = entry.source or "unknown"
-        timestamp = entry.timestamp or "unknown"
-        document = entry.document_id or "unknown"
-        preview = redact_string(sanitize_memory_value(entry.text, limit=GOVERNANCE_PREVIEW_CHARS))
-        typer.echo(f"{index}. [id={entry.id} source={source} time={timestamp} document={document}]")
+        source = _format_governance_value(entry.source or "unknown")
+        timestamp = _format_governance_value(entry.timestamp or "unknown")
+        document = _format_governance_value(entry.document_id or "unknown")
+        preview = _format_governance_value(entry.text[:GOVERNANCE_PREVIEW_CHARS])
+        typer.echo(
+            f"{index}. [id={_format_governance_value(entry.id)} source={source} "
+            f"time={timestamp} document={document}]"
+        )
         typer.echo(f"   {preview}")
 
 
@@ -662,7 +690,7 @@ def _confirm_memory_mutation(*, yes: bool, detail: str, prompt: str) -> bool:
 
 def _echo_memory_delete(result: MemoryDeleteResult) -> None:
     reason = f"（{result.reason}）" if result.reason is not None else ""
-    memory_id = sanitize_memory_value(result.memory_id)
+    memory_id = _format_governance_value(result.memory_id)
     if result.result == "deleted":
         typer.echo(f"已删除 1 条记忆（{result.memory_units_deleted} units）。")
         return
@@ -684,29 +712,48 @@ def _create_governance_session(config: Config) -> Session:
     )
 
 
+def _create_governance_session_or_exit(config: Config) -> Session:
+    try:
+        return _create_governance_session(config)
+    except OSError as exc:
+        typer.echo(f"审计会话创建失败：{exc}", err=True)
+        raise typer.Exit(int(ExitCode.ERROR)) from exc
+
+
 def _audit_memory_delete(session: Session, result: MemoryDeleteResult) -> None:
-    session.append_memory_delete(
-        bank=result.bank,
-        memory_id=result.memory_id,
-        document_id=result.document_id,
-        result=result.result,
-        memory_units_deleted=result.memory_units_deleted,
-        detail=result.reason,
-    )
+    try:
+        session.append_memory_delete(
+            bank=result.bank,
+            memory_id=result.memory_id,
+            document_id=result.document_id,
+            result=result.result,
+            memory_units_deleted=result.memory_units_deleted,
+            detail=result.reason,
+        )
+    except OSError as exc:
+        _audit_failed_exit(exc)
+
+
+def _audit_failed_exit(exc: OSError) -> None:
+    typer.echo(f"后端操作可能已完成，但审计写入失败：{exc}", err=True)
+    raise typer.Exit(int(ExitCode.ERROR)) from exc
 
 
 def _audit_memory_purge(session: Session, result: MemoryPurgeResult) -> None:
-    session.append_memory_purge(
-        bank=result.bank,
-        result=result.result,
-        detail=result.reason,
-    )
+    try:
+        session.append_memory_purge(
+            bank=result.bank,
+            result=result.result,
+            detail=result.reason,
+        )
+    except OSError as exc:
+        _audit_failed_exit(exc)
 
 
 def _echo_memory_purge(result: MemoryPurgeResult) -> None:
     reason = f"（{result.reason}）" if result.reason is not None else ""
     if result.result == "purged":
-        typer.echo(f"已清空 Memory Bank：{result.bank}。")
+        typer.echo(f"已清空 Memory Bank：{_format_governance_value(result.bank)}。")
     elif result.result == "unsupported":
         typer.echo(f"清空不支持{reason}。")
     else:
@@ -1154,8 +1201,8 @@ def memory_search(
     if not query.strip():
         typer.echo("查询不能为空。", err=True)
         raise typer.Exit(int(ExitCode.USAGE))
-    if limit < 1 or limit > 200:
-        typer.echo("limit 必须在 1 到 200 之间。", err=True)
+    if limit < 1 or limit > MAX_GOVERNANCE_LIMIT:
+        typer.echo(f"limit 必须在 1 到 {MAX_GOVERNANCE_LIMIT} 之间。", err=True)
         raise typer.Exit(int(ExitCode.USAGE))
     service = MemoryService(config.memory, Path.cwd(), warn=_warn_stderr)
     try:
@@ -1178,7 +1225,7 @@ def memory_list(
     if not memory_enabled(config.memory):
         typer.echo("长期记忆未启用，无法查询。", err=True)
         raise typer.Exit(int(ExitCode.ERROR))
-    if limit < 1 or limit > 200 or offset < 0:
+    if limit < 1 or limit > MAX_GOVERNANCE_LIMIT or offset < 0:
         typer.echo("分页参数无效。", err=True)
         raise typer.Exit(int(ExitCode.USAGE))
     service = MemoryService(config.memory, Path.cwd(), warn=_warn_stderr)
@@ -1224,12 +1271,12 @@ def memory_delete(
         if not confirmed:
             typer.echo("已取消。")
             return
-        audit_session = _create_governance_session(config)
+        audit_session = _create_governance_session_or_exit(config)
         result = service.delete_memory(resolved_id)
     finally:
         service.close()
-    _audit_memory_delete(audit_session, result)
     _echo_memory_delete(result)
+    _audit_memory_delete(audit_session, result)
     if result.result != "deleted":
         raise typer.Exit(int(ExitCode.ERROR))
 
@@ -1255,11 +1302,11 @@ def memory_clear(
         if not confirmed:
             typer.echo("已取消。")
             return
-        audit_session = _create_governance_session(config)
+        audit_session = _create_governance_session_or_exit(config)
         result = service.purge_bank()
     finally:
         service.close()
-    _audit_memory_purge(audit_session, result)
     _echo_memory_purge(result)
+    _audit_memory_purge(audit_session, result)
     if result.result != "purged":
         raise typer.Exit(int(ExitCode.ERROR))

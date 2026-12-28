@@ -30,6 +30,10 @@ class MemoryGovernanceValidationError(ValueError):
     pass
 
 
+class MemoryProviderResponseError(RuntimeError):
+    pass
+
+
 @dataclass(frozen=True)
 class MemoryListResult:
     bank: str
@@ -85,6 +89,13 @@ def is_not_implemented(exc: BaseException) -> bool:
 
 
 def classify_provider_failure(exc: BaseException) -> tuple[GovernanceFailureState, str]:
+    current: BaseException | None = exc
+    seen: set[int] = set()
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, MemoryProviderResponseError):
+            return "unavailable", "provider_response_malformed"
+        current = current.__cause__ or current.__context__
     if is_not_implemented(exc) or has_status(exc, 405, 501):
         return "unsupported", "provider_capability_unsupported"
     return "unavailable", "provider_unavailable"

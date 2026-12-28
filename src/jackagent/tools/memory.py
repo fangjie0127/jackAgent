@@ -4,9 +4,40 @@ import json
 
 from langchain_core.tools import BaseTool, tool
 
-from jackagent.core.memory import NO_MEMORIES_TEXT, MemoryService, format_memory_entries
+from jackagent.core.memory import (
+    NO_MEMORIES_TEXT,
+    MemoryService,
+    ReflectOutcome,
+    format_memory_entries,
+)
 
 MEMORY_UNAVAILABLE_ERROR = "长期记忆服务不可用"
+MEMORY_REFLECT_SCHEMA = "jackagent.memory_reflect.v1"
+
+
+def _reflect_payload(outcome: ReflectOutcome) -> str:
+    return json.dumps(
+        {
+            "schema": MEMORY_REFLECT_SCHEMA,
+            "ok": outcome.state == "available",
+            "status": outcome.state,
+            "reason": outcome.reason,
+            "text": outcome.text,
+        },
+        ensure_ascii=False,
+    )
+
+
+def reflect_payload_is_failed(tool: str, content: str | None) -> bool:
+    if tool != "hindsight_reflect" or content is None:
+        return False
+    try:
+        payload = json.loads(content)
+    except (json.JSONDecodeError, TypeError):
+        return False
+    if not isinstance(payload, dict) or payload.get("schema") != MEMORY_REFLECT_SCHEMA:
+        return False
+    return payload.get("status") in {"unavailable", "malformed"}
 
 
 def create_memory_tools(service: MemoryService) -> list[BaseTool]:
@@ -20,9 +51,13 @@ def create_memory_tools(service: MemoryService) -> list[BaseTool]:
             query: 要在长期记忆中检索的内容。
         """
         recall = service.recall(query)
-        if recall is None:
+        if recall is None or not recall.available:
             return json.dumps(
-                {"ok": False, "error": MEMORY_UNAVAILABLE_ERROR},
+                {
+                    "ok": False,
+                    "error": MEMORY_UNAVAILABLE_ERROR,
+                    "reason": None if recall is None else recall.reason,
+                },
                 ensure_ascii=False,
             )
         if not recall.texts:
@@ -38,13 +73,8 @@ def create_memory_tools(service: MemoryService) -> list[BaseTool]:
         Args:
             query: 需要基于长期记忆归纳的问题。
         """
-        text = service.reflect(query)
-        if text is None:
-            return json.dumps(
-                {"ok": False, "error": MEMORY_UNAVAILABLE_ERROR},
-                ensure_ascii=False,
-            )
-        return text
+        outcome = service.reflect(query)
+        return _reflect_payload(outcome)
 
     @tool("hindsight_retain")
     def hindsight_retain(

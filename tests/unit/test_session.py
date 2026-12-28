@@ -403,6 +403,13 @@ def test_memory_governance_records_reject_invalid_fields(home_dir: Path, workdir
         {**delete_base, "result": 7},
         {**delete_base, "memory_units_deleted": True},
         {**delete_base, "memory_units_deleted": "1"},
+        {**delete_base, "memory_units_deleted": 0},
+        {**delete_base, "memory_units_deleted": 2},
+        {**delete_base, "memory_units_deleted": -1},
+        {**delete_base, "result": "not_found", "memory_units_deleted": 1},
+        {**delete_base, "result": "unsupported", "memory_units_deleted": 1},
+        {**delete_base, "result": "unavailable", "memory_units_deleted": 1},
+        {**delete_base, "result": "failed", "memory_units_deleted": 1},
         {**delete_base, "detail": 8},
         {key: value for key, value in delete_base.items() if key != "memory_id"},
     ]
@@ -423,6 +430,8 @@ def test_memory_governance_records_reject_invalid_fields(home_dir: Path, workdir
         {**purge_base, "result": "ok"},
         {**purge_base, "result": 7},
         {**purge_base, "detail": 8},
+        {**purge_base, "memory_units_deleted": 1},
+        {**purge_base, "deleted_units": True},
         {key: value for key, value in purge_base.items() if key != "result"},
     ]
     for record in invalid_purges:

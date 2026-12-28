@@ -12,7 +12,7 @@ from jackagent.cli import ExitCode, app
 from jackagent.config import MemoryConfig
 from jackagent.core.memory import MemoryService, resolve_bank
 from jackagent.core.memory_governance import MemoryDeleteResult, MemoryGovernanceValidationError
-from jackagent.core.session import MemoryDeleteRecord, MemoryPurgeRecord, SessionStore
+from jackagent.core.session import MemoryDeleteRecord, MemoryPurgeRecord, Session, SessionStore
 from tests.unit.fakes import FakeHindsightClient, FakeProviderError
 
 runner = CliRunner()
@@ -104,6 +104,123 @@ def test_memory_list_redacts_secret_shaped_preview(
     assert "token ***" in result.stdout
 
 
+def test_memory_list_redacts_secret_and_control_shaped_provenance(
+    monkeypatch: pytest.MonkeyPatch,
+    workdir: Path,
+) -> None:
+    client = FakeHindsightClient()
+    client.memory_units = [
+        _memory_unit(
+            "memory-sk-abcdefghijklmnop",
+            "first fact",
+        )
+    ]
+    client.memory_units[0].tags = ["source:sk-abcdefghijklmnop\r\nbadge"]
+    client.memory_units[0].mentioned_at = "2026-01-01T00:00:00+00:00\r\nbadge"
+    client.memory_units[0].document_id = "document-sk-abcdefghijklmnop"
+    _patch_memory(monkeypatch, client)
+
+    result = runner.invoke(app, ["memory", "list"])
+
+    assert result.exit_code == ExitCode.OK
+    assert "sk-abcdefghijklmnop" not in result.stdout
+    assert "\r" not in result.stdout
+    assert "***" in result.stdout
+
+
+def test_memory_list_rejects_negative_total_as_malformed(
+    monkeypatch: pytest.MonkeyPatch,
+    workdir: Path,
+) -> None:
+    client = FakeHindsightClient()
+    client.list_memories_response = SimpleNamespace(
+        items=[],
+        total=-1,
+        limit=200,
+        offset=0,
+    )
+    _patch_memory(monkeypatch, client)
+
+    result = runner.invoke(app, ["memory", "list", "--limit", "200"])
+
+    assert result.exit_code == ExitCode.ERROR
+    assert "provider_response_malformed" in result.stdout
+    assert "共 -1 条记忆" not in result.stdout
+
+
+def test_memory_list_rejects_malformed_document_id_as_malformed(
+    monkeypatch: pytest.MonkeyPatch,
+    workdir: Path,
+) -> None:
+    client = FakeHindsightClient()
+    client.memory_units = [_memory_unit("memory-1", "first fact", document_id="document\r-1")]
+    _patch_memory(monkeypatch, client)
+
+    result = runner.invoke(app, ["memory", "list"])
+
+    assert result.exit_code == ExitCode.ERROR
+    assert "provider_response_malformed" in result.stdout
+    assert "document" not in result.stdout
+
+
+def test_memory_delete_audit_failure_reports_backend_result_and_exits_error(
+    monkeypatch: pytest.MonkeyPatch,
+    workdir: Path,
+) -> None:
+    def fail_append(*_args: Any, **_kwargs: Any) -> MemoryDeleteRecord:
+        raise OSError("disk unavailable")
+
+    client = _delete_client()
+    _patch_memory(monkeypatch, client)
+    monkeypatch.setattr(Session, "append_memory_delete", fail_append)
+
+    result = runner.invoke(app, ["memory", "delete", "memory-1", "--yes"])
+
+    assert result.exit_code == ExitCode.ERROR
+    assert "删除不支持" in result.stdout
+    assert "审计写入失败" in result.stderr
+    assert "已删除 1 条记忆" not in result.stdout
+    assert client.delete_document_calls == []
+
+
+def test_memory_purge_audit_failure_reports_backend_result_and_exits_error(
+    monkeypatch: pytest.MonkeyPatch,
+    workdir: Path,
+) -> None:
+    def fail_append(*_args: Any, **_kwargs: Any) -> MemoryPurgeRecord:
+        raise OSError("disk unavailable")
+
+    client = FakeHindsightClient()
+    _patch_memory(monkeypatch, client)
+    monkeypatch.setattr(Session, "append_memory_purge", fail_append)
+
+    result = runner.invoke(app, ["memory", "clear", "--yes"])
+
+    assert result.exit_code == ExitCode.ERROR
+    assert "已清空 Memory Bank" in result.stdout
+    assert "审计写入失败" in result.stderr
+    assert len(client.delete_bank_calls) == 1
+
+
+def test_memory_delete_audit_session_failure_prevents_backend_mutation(
+    monkeypatch: pytest.MonkeyPatch,
+    workdir: Path,
+) -> None:
+    client = _delete_client()
+    _patch_memory(monkeypatch, client)
+
+    def fail_create(_config: Any) -> Session:
+        raise OSError("disk unavailable")
+
+    monkeypatch.setattr(cli_module, "_create_governance_session", fail_create)
+    result = runner.invoke(app, ["memory", "delete", "memory-1", "--yes"])
+
+    assert result.exit_code == ExitCode.ERROR
+    assert "审计会话创建失败" in result.stderr
+    assert client.get_memory_calls == []
+    assert client.delete_document_calls == []
+
+
 def test_memory_search_uses_governance_list_query(
     monkeypatch: pytest.MonkeyPatch,
     workdir: Path,
@@ -150,7 +267,7 @@ def test_memory_list_search_failures_do_not_create_audit(
     assert SessionStore().list_sessions() == []
 
 
-def test_delete_memory_deletes_single_unit_document(
+def test_delete_memory_refuses_one_unit_document_without_destructive_call(
     monkeypatch: pytest.MonkeyPatch,
     workdir: Path,
 ) -> None:
@@ -170,13 +287,12 @@ def test_delete_memory_deletes_single_unit_document(
         bank=bank,
         memory_id="memory-1",
         document_id="document-1",
-        result="deleted",
-        memory_units_deleted=1,
-        reason=None,
+        result="unsupported",
+        memory_units_deleted=0,
+        reason="one_memory_atomic_delete_unsupported",
     )
     assert client.get_memory_calls == [{"bank_id": bank, "memory_id": "memory-1"}]
-    assert client.get_document_calls == [{"bank_id": bank, "document_id": "document-1"}]
-    assert client.delete_document_calls == [{"bank_id": bank, "document_id": "document-1"}]
+    assert client.delete_document_calls == []
 
 
 def test_delete_memory_refuses_multi_unit_document_without_delete_call(
@@ -200,9 +316,25 @@ def test_delete_memory_refuses_multi_unit_document_without_delete_call(
     result = service.delete_memory("memory-1")
 
     assert result.result == "unsupported"
-    assert result.reason == "document_contains_multiple_units"
+    assert result.reason == "one_memory_atomic_delete_unsupported"
     assert client.get_memory_calls != []
-    assert client.get_document_calls != []
+    assert client.delete_document_calls == []
+
+
+def test_delete_memory_rejects_malformed_provider_document_id(
+    monkeypatch: pytest.MonkeyPatch,
+    workdir: Path,
+) -> None:
+    client = _delete_client(document_id="document\n-1")
+    _patch_memory(monkeypatch, client)
+    service = MemoryService(MemoryConfig(), workdir, client=client, warn=lambda _message: None)
+
+    result = service.delete_memory("memory-1")
+
+    assert result.result == "unsupported"
+    assert result.reason == "provider_document_id_malformed"
+    assert result.document_id is None
+    assert client.delete_document_calls == []
     assert client.delete_document_calls == []
 
 
@@ -248,11 +380,11 @@ def test_memory_delete_confirmation_gates_backend_call(
     _patch_memory(monkeypatch, confirmed_client)
     monkeypatch.setattr(cli_module, "_confirm_memory_mutation", lambda **_kwargs: True)
     confirmed = runner.invoke(app, ["memory", "delete", "memory-1", "--yes"])
-    assert confirmed.exit_code == ExitCode.OK
-    assert "已删除" in confirmed.stdout
+    assert confirmed.exit_code == ExitCode.ERROR
+    assert "删除不支持" in confirmed.stdout
+    assert "已删除" not in confirmed.stdout
     assert confirmed_client.get_memory_calls != []
-    assert confirmed_client.get_document_calls != []
-    assert len(confirmed_client.delete_document_calls) == 1
+    assert confirmed_client.delete_document_calls == []
 
 
 def test_memory_delete_rejects_unsafe_id_without_backend_call(
@@ -279,6 +411,38 @@ def test_memory_delete_rejects_unsafe_id_without_backend_call(
     assert client.get_memory_calls == []
     assert client.get_document_calls == []
     assert client.delete_document_calls == []
+
+
+def test_purge_bank_rejects_unsuccessful_or_impossible_response(
+    monkeypatch: pytest.MonkeyPatch,
+    workdir: Path,
+) -> None:
+    unsuccessful = FakeHindsightClient()
+    unsuccessful.delete_bank_response = SimpleNamespace(success=False, deleted_count=0)
+    _patch_memory(monkeypatch, unsuccessful)
+    unsuccessful_service = MemoryService(
+        MemoryConfig(),
+        workdir,
+        client=unsuccessful,
+        warn=lambda _message: None,
+    )
+    unsuccessful_result = unsuccessful_service.purge_bank()
+
+    assert unsuccessful_result.result == "unavailable"
+    assert unsuccessful_result.reason == "provider_delete_unsuccessful"
+
+    malformed = FakeHindsightClient()
+    malformed.delete_bank_response = SimpleNamespace(success=True, deleted_count=-1)
+    malformed_service = MemoryService(
+        MemoryConfig(),
+        workdir,
+        client=malformed,
+        warn=lambda _message: None,
+    )
+    malformed_result = malformed_service.purge_bank()
+
+    assert malformed_result.result == "unavailable"
+    assert malformed_result.reason == "provider_response_malformed"
 
 
 def test_memory_clear_requires_confirmation_and_calls_delete_bank_once(
@@ -324,7 +488,8 @@ def test_delete_and_purge_audits_are_distinct_round_trips(
     delete_client = _delete_client()
     _patch_memory(monkeypatch, delete_client)
     delete_result = runner.invoke(app, ["memory", "delete", "memory-1", "--yes"])
-    assert delete_result.exit_code == ExitCode.OK
+    assert delete_result.exit_code == ExitCode.ERROR
+    assert delete_client.delete_document_calls == []
 
     purge_client = FakeHindsightClient()
     _patch_memory(monkeypatch, purge_client)
