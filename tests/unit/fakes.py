@@ -36,6 +36,7 @@ class FakeHindsightClient:
         self.operation_id: str | None = "op-1"
         self.operation_ids: list[str] | None = None
         self.reflect_text: str = ""
+        self.recall_items: list[Any] = []
         self.recall_calls: list[dict[str, Any]] = []
         self.retain_calls: list[dict[str, Any]] = []
         self.reflect_calls: list[dict[str, Any]] = []
@@ -55,8 +56,21 @@ class FakeHindsightClient:
         )
         if self.fail_recall is not None:
             raise self.fail_recall
+        if self.recall_items:
+            return SimpleNamespace(results=list(self.recall_items))
         texts = list(self.results) if self.results else list(self.stored)
-        return SimpleNamespace(results=[SimpleNamespace(text=text) for text in texts])
+        return SimpleNamespace(
+            results=[
+                SimpleNamespace(
+                    id=f"test-memory-{index}",
+                    text=text,
+                    tags=["source:chat"],
+                    mentioned_at=f"2026-01-01T00:00:{index:02d}+00:00",
+                    document_id=f"test-document-{index}",
+                )
+                for index, text in enumerate(texts, start=1)
+            ]
+        )
 
     def retain(
         self,
