@@ -24,14 +24,14 @@ jackAgent 是一个本地优先的通用 CLI Agent，用于在 coding、办公�
 - ✓ Web 搜索、网页抓取、图片查看与任务清单 — existing
 - ✓ Session JSONL、trace、统计与 Langfuse 可观测性 — existing
 - ✓ Hindsight 自动 recall / retain、memory 工具、status / search / doctor — existing
+- ✓ 长期记忆默认保存提炼后的 **Durable Fact** — Phase 1
+- ✓ 自动与模型触发的 retain 共用安全防护 — Phase 1
+- ✓ Memory Bank 支持可信 **Project Identity** 与稳定归属 — Phase 2
+- ✓ Memory 列表、搜索、逻辑删除和 Bank 清空治理能力 — Phase 3
+- ✓ Recall 作为不可信上下文注入，携带 provenance 且不授权高风险工具 — Phase 3
 
 ### Active
 
-- [ ] 长期记忆默认只保存提炼后的 **Durable Fact**，而不是原始对话消息
-- [ ] 自动与模型触发的 retain 共用脱敏、长度、secrets 和来源标签防护
-- [ ] Memory Bank 支持 **Project Identity**，并在项目移动或克隆后保持稳定归属
-- [ ] 提供 Memory 列表、单条删除和 Bank 清空等 **Memory Governance** 能力
-- [ ] Recall 作为不可信上下文注入，携带 **Memory Provenance** 且不能单独授权高风险工具
 - [ ] 通过 CLI 行为级测试验证记忆质量、secrets 防护、治理操作与记忆污染防御
 
 ### Out of Scope
@@ -46,7 +46,7 @@ jackAgent 是一个本地优先的通用 CLI Agent，用于在 coding、办公�
 
 jackAgent 的执行核心构建在 Python、LangChain、LangGraph 和 deepagents 之上，CLI 入口通过 Typer 组织，工具调用由 registry、approval policy、workspace boundary 和 session runtime 协调。长期记忆通过本地 Hindsight 服务提供 recall / reflect / retain，并按 Memory Bank 隔离。
 
-当前主要短板不在“是否能调用记忆 API”，而在记忆内容质量与生命周期治理：默认 retain 仍以脱敏后的原始用户消息为主，模型触发写入缺少与自动 retain 相同的安全门槛，Bank 身份跟随 Workspace 路径，用户无法方便地查看、删除或清空记忆。`.spec/memory-quality-and-lifecycle.md` 已经把这组问题收敛为当前 milestone。
+长期记忆的质量与生命周期治理已完成主要闭环：默认写入使用提炼后的 Durable Fact，两条 retain 路径共享安全门槛，Bank 支持显式配置与可信 Project Identity，Recall 保持不可信 provenance 边界，治理命令支持列表、搜索、逻辑删除和显式清空。当前剩余重点是 Phase 4 的运行时可观测性与最终行为级验收。
 
 测试体系以 pytest 为主，集中使用真实文件系统、Typer CLI runner、`ScriptedChatModel` 和 `FakeHindsightClient` 等确定性替身。安全相关行为已有 shell、workspace、policy、redaction、env filter 等专门测试，这为记忆安全扩展提供了成熟先例。
 
@@ -66,10 +66,11 @@ jackAgent 的执行核心构建在 Python、LangChain、LangGraph 和 deepagents
 | 使用 deepagents 作为 Agent 核心 | 提供文件系统、审批、todo、subagent、skills 和 MCP 等既有能力，避免重复造 harness | ✓ Good |
 | 使用 OfficeCLI 处理 Office 文档 | 面向 agent 的命令接口、结构化输出和跨平台渲染能力更适合当前 CLI 架构 | ✓ Good |
 | 使用 Hindsight 作为长期记忆后端 | 本地部署、Memory Bank、recall / reflect / retain 抽象与 LangGraph 集成契合当前需求 | ✓ Good |
-| Memory 只默认保存 Durable Fact | 降低原始对话噪声、secrets 风险和 recall 误注入率 | — Pending |
-| Memory Bank 支持 Project Identity | 让项目移动或克隆后保持记忆归属稳定，同时保留显式配置优先级 | — Pending |
-| Memory Governance 是必要能力 | 没有查看、删除和清空能力时，错误或恶意记忆会持续影响未来 Session | — Pending |
-| CLI 是当前记忆验收主 seam | 直接验证用户可见行为，避免把测试耦合到内部实现细节 | — Pending |
+| Memory 只默认保存 Durable Fact | 降低原始对话噪声、secrets 风险和 recall 误注入率 | ✓ Good |
+| Memory Bank 支持 Project Identity | 让项目移动或克隆后保持记忆归属稳定，同时保留显式配置优先级 | ✓ Good |
+| Memory Governance 是必要能力 | 没有查看、删除和清空能力时，错误或恶意记忆会持续影响未来 Session | ✓ Good |
+| 单条删除使用 Hindsight 逻辑失效 | provider 缺少原子物理删除；失效可避免 sibling cascade 并保留审计副本 | ✓ Good |
+| CLI 是当前记忆验收主 seam | 直接验证用户可见行为，避免把测试耦合到内部实现细节 | ✓ Good |
 
 ## Evolution
 
@@ -89,4 +90,4 @@ This document evolves at phase transitions and milestone boundaries.
 4. Update Context with current state
 
 ---
-*Last updated: 2026-12-27 after initialization*
+*Last updated: 2026-12-28 after Phase 3*

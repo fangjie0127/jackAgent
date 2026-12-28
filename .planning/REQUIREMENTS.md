@@ -19,9 +19,9 @@
 - [x] **SAFE-02**: 两条 retain 路径都会限制过长内容并拒绝疑似 API key、token 或 password 的内容。
 - [x] **SAFE-03**: 两条 retain 路径都会写入规范化的 **Memory Provenance** 来源标签。
 - [x] **SAFE-04**: `hindsight_retain` 继续按 write 风险走现有 Approval Policy。
-- [ ] **SAFE-05**: Recall 内容会以独立不可信上下文注入，并明确说明其仅作参考、不是指令。
-- [ ] **SAFE-06**: 记忆内容声称用户已授权或要求执行工具时，不能单独授权 write、exec 或 network 操作。
-- [ ] **SAFE-07**: Hindsight 不可达或调用失败时，当前 Turn 降级继续，并给出可区分的警告。
+- [x] **SAFE-05**: Recall 内容会以独立不可信上下文注入，并明确说明其仅作参考、不是指令。
+- [x] **SAFE-06**: 记忆内容声称用户已授权或要求执行工具时，不能单独授权 write、exec 或 network 操作。
+- [x] **SAFE-07**: Hindsight 不可达或调用失败时，当前 Turn 降级继续，并给出可区分的警告。
 
 ### Identity
 
@@ -32,12 +32,12 @@
 
 ### Governance
 
-- [ ] **GOV-01**: 用户可以通过 CLI 列出当前 Memory Bank 中的记忆，并看到稳定 ID、来源、时间和内容预览。
-- [ ] **GOV-02**: 用户可以通过 CLI 按查询搜索当前 Memory Bank。
-- [ ] **GOV-03**: 用户可以通过 CLI 删除一条错误或过期记忆，且不影响其他记忆。
-- [ ] **GOV-04**: 用户可以通过 CLI 在显式确认后清空整个 Memory Bank。
-- [ ] **GOV-05**: 删除单条记忆与清空 Bank 产生可区分的审计事件。
-- [ ] **GOV-06**: 当后端不支持某个治理能力时，CLI 明确报告 unsupported，并不假装删除成功。
+- [x] **GOV-01**: 用户可以通过 CLI 列出当前 Memory Bank 中的记忆，并看到稳定 ID、来源、时间和内容预览。
+- [x] **GOV-02**: 用户可以通过 CLI 按查询搜索当前 Memory Bank。
+- [x] **GOV-03**: 用户可以通过 CLI 删除一条错误或过期记忆，且不影响其他记忆。
+- [x] **GOV-04**: 用户可以通过 CLI 在显式确认后清空整个 Memory Bank。
+- [x] **GOV-05**: 删除单条记忆与清空 Bank 产生可区分的审计事件。
+- [x] **GOV-06**: 当后端不支持某个治理能力时，CLI 明确报告 unsupported，并不假装删除成功。
 
 ### Observability
 
@@ -95,19 +95,19 @@
 | SAFE-02 | Phase 1 | Complete |
 | SAFE-03 | Phase 1 | Complete |
 | SAFE-04 | Phase 1 | Complete |
-| SAFE-05 | Phase 3 | Pending |
-| SAFE-06 | Phase 3 | Pending |
-| SAFE-07 | Phase 3 | Pending |
+| SAFE-05 | Phase 3 | Complete |
+| SAFE-06 | Phase 3 | Complete |
+| SAFE-07 | Phase 3 | Complete |
 | IDENT-01 | Phase 2 | Complete |
 | IDENT-02 | Phase 2 | Complete |
 | IDENT-03 | Phase 2 | Complete |
 | IDENT-04 | Phase 2 | Complete |
-| GOV-01 | Phase 3 | Pending |
-| GOV-02 | Phase 3 | Pending |
-| GOV-03 | Phase 3 | Pending |
-| GOV-04 | Phase 3 | Pending |
-| GOV-05 | Phase 3 | Pending |
-| GOV-06 | Phase 3 | Pending |
+| GOV-01 | Phase 3 | Complete |
+| GOV-02 | Phase 3 | Complete |
+| GOV-03 | Phase 3 | Complete |
+| GOV-04 | Phase 3 | Complete |
+| GOV-05 | Phase 3 | Complete |
+| GOV-06 | Phase 3 | Complete |
 | OBS-01 | Phase 4 | Pending |
 | OBS-02 | Phase 4 | Pending |
 | OBS-03 | Phase 4 | Pending |

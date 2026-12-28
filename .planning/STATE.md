@@ -1,44 +1,44 @@
 ---
 gsd_state_version: "1.0"
-current_phase: 3
-current_phase_name: Safe Recall & Memory Governance
-status: executing
-stopped_at: Phase 1 complete, ready to plan Phase 3
-last_updated: "2026-12-28T01:18:11.147Z"
+current_phase: 4
+current_phase_name: Memory Observability & Behavioral Acceptance
+status: planning
+stopped_at: Phase 3 complete, ready to plan Phase 4
+last_updated: "2026-12-28T10:41:26.470Z"
 last_activity: 2026-12-28
-last_activity_desc: Phase 3 execution started
-state_head: b0b6e7018e6bb7d09ea6f4c59fdd22a92d25980f
+last_activity_desc: Phase 3 complete, transitioned to Phase 4
+state_head: a053346f0b3635b8ce736d4aba9c38d500734346
 progress:
   total_phases: 4
-  completed_phases: 2
-  total_plans: 5
-  completed_plans: 2
-  percent: 40
+  completed_phases: 3
+  total_plans: 6
+  completed_plans: 6
+  percent: 75
 ---
 
 # Project State
 
 ## Project Reference
 
-See: .planning/PROJECT.md (updated 2026-12-27)
+See: .planning/PROJECT.md (updated 2026-12-28)
 
 **Core value:** Preserve user authorization, Workspace boundaries, and trusted context while turning intent into reliable, auditable multi-step results.
-**Current focus:** Phase 3 — Safe Recall & Memory Governance
+**Current focus:** Phase 4 — Memory Observability & Behavioral Acceptance
 **Mode:** mvp
 
 ## Current Position
 
-Phase: 3 (Safe Recall & Memory Governance) — EXECUTING
-Plan: 1 of 3
-Status: Executing Phase 3
-Last activity: 2026-12-28 — Phase 3 execution started
+Phase: 4 — Memory Observability & Behavioral Acceptance
+Plan: Not started
+Status: Ready to plan
+Last activity: 2026-12-28 — Phase 3 complete, transitioned to Phase 4
 
-Progress: [████░░░░░░] 40%
+Progress: [████████░░] 75%
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 2
+- Total plans completed: 6
 - Average duration: —
 - Total execution time: —
 
@@ -48,6 +48,7 @@ Progress: [████░░░░░░] 40%
 |-------|-------|-------|----------|
 | 2 | 1 | - | - |
 | 1 | 1 | - | - |
+| 3 | 4 | - | - |
 
 **Recent Trend:**
 - Last 5 plans: —
@@ -67,6 +68,7 @@ Recent decisions affecting current work:
 - Both automatic and model-triggered retention share sanitization, length/secret rejection, provenance, and write approval constraints.
 - Recall is untrusted context and cannot independently authorize high-risk tools.
 - Bank resolution is explicit config > trusted Project Identity > Workspace path.
+- Single-memory deletion uses Hindsight logical invalidation, not destructive document cascade.
 
 ### Pending Todos
 
@@ -74,7 +76,7 @@ None yet.
 
 ### Blockers/Concerns
 
-- REQUIREMENTS.md previously counted 31 v1 requirements, but its v1 list contains 32 unique IDs. The traceability was corrected to 32; all are mapped.
+None yet.
 
 ### Quick Tasks Completed
 
@@ -92,6 +94,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-27
-Stopped at: Phase 1 complete, ready to plan Phase 3
+Last session: 2026-12-28
+Stopped at: Phase 3 complete, ready to plan Phase 4
 Resume file: None

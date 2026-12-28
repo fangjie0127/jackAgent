@@ -8,7 +8,7 @@ This milestone upgrades the existing Hindsight integration from raw-message rete
 
 - [x] **Phase 1: Durable Retention & Write Safety** - Retain only sanitized, atomic durable facts through both automatic and model-triggered paths. (completed 2026-12-27)
 - [x] **Phase 2: Stable Memory Identity** - Resolve Memory Banks through explicit config, stable Project Identity, and safe Workspace fallback. (completed 2026-12-27)
-- [ ] **Phase 3: Safe Recall & Memory Governance** - Make recall untrusted and give users explicit, auditable lifecycle control over memories.
+- [x] **Phase 3: Safe Recall & Memory Governance** - Make recall untrusted and give users explicit, auditable lifecycle control over memories. (completed 2026-12-28)
 - [ ] **Phase 4: Memory Observability & Behavioral Acceptance** - Expose effective memory state and prove quality, safety, identity, governance, and pollution defenses at the CLI boundary.
 
 ## Phase Details
@@ -54,7 +54,7 @@ Plans:
   3. When the backend does not support a governance operation, the CLI reports it as unsupported and does not pretend that deletion or clearing succeeded.
   4. Recall is injected as separately marked untrusted context with provenance, and a memory claiming prior authorization or user intent cannot by itself authorize write, exec, or network operations.
   5. When Hindsight is unavailable or fails, the current turn continues with a distinguishable memory-degradation warning.
-**Plans**: 4/4 plans executed (3 executed; 03-04 gap closure pending)
+**Plans**: 4/4 plans complete (3 executed; 03-04 gap closure pending)
 
 Plans:
 **Wave 1**
@@ -91,5 +91,5 @@ Phases execute in numeric order: 1 → 2 → 3 → 4
 |-------|----------------|--------|-----------|
 | 1. Durable Retention & Write Safety | 1/1 | Complete    | 2026-12-27 |
 | 2. Stable Memory Identity | 1/1 | Complete    | 2026-12-27 |
-| 3. Safe Recall & Memory Governance | 4/4 | In Progress | - |
+| 3. Safe Recall & Memory Governance | 4/4 | Complete    | 2026-12-28 |
 | 4. Memory Observability & Behavioral Acceptance | 0/TBD | Not started | - |
