@@ -41,10 +41,10 @@
 
 ### Observability
 
-- [ ] **OBS-01**: doctor 能区分 Hindsight 可达性、Memory Bank 状态、治理能力支持和最终生效的 Bank 身份。
+- [x] **OBS-01**: doctor 能区分 Hindsight 可达性、Memory Bank 状态、治理能力支持和最终生效的 Bank 身份。
 - [x] **OBS-02**: retain 审计能显示候选数量、保留数量、丢弃数量和最终写入大小。
 - [x] **OBS-03**: recall 审计能显示 Bank、命中数量、注入大小和 provenance 可用性。
-- [ ] **OBS-04**: `--no-memory`、Memory status、Memory search 和 doctor 行为保持向后兼容。
+- [x] **OBS-04**: `--no-memory`、Memory status、Memory search 和 doctor 行为保持向后兼容。
 
 ### Validation
 
@@ -108,10 +108,10 @@
 | GOV-04 | Phase 3 | Complete |
 | GOV-05 | Phase 3 | Complete |
 | GOV-06 | Phase 3 | Complete |
-| OBS-01 | Phase 4 | Pending |
+| OBS-01 | Phase 4 | Complete |
 | OBS-02 | Phase 4 | Complete |
 | OBS-03 | Phase 4 | Complete |
-| OBS-04 | Phase 4 | Pending |
+| OBS-04 | Phase 4 | Complete |
 | VAL-01 | Phase 4 | Pending |
 | VAL-02 | Phase 4 | Pending |
 | VAL-03 | Phase 4 | Pending |
