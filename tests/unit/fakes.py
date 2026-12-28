@@ -57,6 +57,9 @@ class FakeHindsightClient:
         self.delete_document_response: Any = None
         self.get_memory_calls: list[dict[str, str]] = []
         self.get_document_calls: list[dict[str, str]] = []
+        self.update_memory_calls: list[dict[str, Any]] = []
+        self.fail_update_memory: Exception | None = None
+        self.update_memory_response: Any = None
         self.delete_document_calls: list[dict[str, str]] = []
         self.delete_bank_response: Any = SimpleNamespace(success=True, deleted_count=1)
         self.fail_get_memory: Exception | None = None
@@ -157,6 +160,7 @@ class FakeHindsightClient:
         search_query: str | None = None,
         limit: int = 100,
         offset: int = 0,
+        state: str | None = None,
     ) -> Any:
         self.list_memories_calls.append(
             {
@@ -164,11 +168,14 @@ class FakeHindsightClient:
                 "search_query": search_query,
                 "limit": limit,
                 "offset": offset,
+                "state": state,
             }
         )
         if self.fail_list_memories is not None:
             raise self.fail_list_memories
         matches = list(self.memory_units)
+        if state == "valid":
+            matches = [item for item in matches if getattr(item, "state", None) == "valid"]
         if search_query:
             matches = [
                 item
@@ -192,6 +199,20 @@ class FakeHindsightClient:
         memory = self.memories.get(memory_id)
         if memory is None:
             raise FakeNotFoundError(f"memory {memory_id} not found")
+        return memory
+
+    def update_memory(self, *, bank_id: str, memory_id: str, request: Any) -> Any:
+        self.update_memory_calls.append(
+            {"bank_id": bank_id, "memory_id": memory_id, "request": request}
+        )
+        if self.fail_update_memory is not None:
+            raise self.fail_update_memory
+        if self.update_memory_response is not None:
+            return self.update_memory_response
+        memory = self.memories.get(memory_id)
+        if memory is None:
+            raise FakeNotFoundError(f"memory {memory_id} not found")
+        memory.state = "invalidated"
         return memory
 
     def get_document(self, *, bank_id: str, document_id: str) -> Any:

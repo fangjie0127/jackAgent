@@ -6,6 +6,8 @@ from typing import TYPE_CHECKING, Literal
 if TYPE_CHECKING:
     from jackagent.core.memory import MemoryEntry
 
+MEMORY_INVALIDATION_REASON = "jackagent-user-delete"
+
 MemoryGovernanceState = Literal[
     "available",
     "not_found",
@@ -17,8 +19,10 @@ GovernanceFailureState = Literal["unsupported", "unavailable"]
 TargetFailureState = Literal["not_found", "unsupported", "unavailable"]
 MemoryListState = Literal["available", "unsupported", "unavailable"]
 MemoryDeleteState = Literal[
-    "deleted",
+    "invalidated",
+    "already_invalidated",
     "not_found",
+    "not_curatable",
     "unsupported",
     "unavailable",
     "failed",
@@ -32,6 +36,12 @@ class MemoryGovernanceValidationError(ValueError):
 
 class MemoryProviderResponseError(RuntimeError):
     pass
+
+
+@dataclass(frozen=True)
+class MemoryInvalidationRequest:
+    state: Literal["invalidated"] = "invalidated"
+    reason: str = MEMORY_INVALIDATION_REASON
 
 
 @dataclass(frozen=True)

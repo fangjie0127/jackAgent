@@ -11,16 +11,20 @@ from pathlib import Path
 from typing import Any, Literal, Protocol
 
 from hindsight_client import Hindsight
+from hindsight_client_api.models.update_memory_request import UpdateMemoryRequest
 
 from jackagent.config import MemoryConfig
 from jackagent.core.memory_governance import (
+    MEMORY_INVALIDATION_REASON,
     MemoryDeleteResult,
     MemoryGovernanceValidationError,
+    MemoryInvalidationRequest,
     MemoryListResult,
     MemoryProviderResponseError,
     MemoryPurgeResult,
     classify_provider_failure,
     classify_target_failure,
+    has_status,
 )
 from jackagent.core.memory_retention import (
     SOURCE_TAGS,
@@ -50,7 +54,6 @@ BANK_SOURCE_LABELS: dict[BankSource, str] = {
 }
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 PROVIDER_RESPONSE_MALFORMED = "provider_response_malformed"
-ATOMIC_ONE_MEMORY_DELETE_UNSUPPORTED = "one_memory_atomic_delete_unsupported"
 _BOUNDARY_VALUES = (
     MEMORY_BLOCK_HEADER,
     MEMORY_BLOCK_FOOTER,
@@ -229,9 +232,18 @@ class MemoryClient(Protocol):
         search_query: str | None = None,
         limit: int,
         offset: int,
+        state: Literal["valid", "invalidated"] | None = None,
     ) -> Any: ...
 
     def get_memory(self, *, bank_id: str, memory_id: str) -> Any: ...
+
+    def update_memory(
+        self,
+        *,
+        bank_id: str,
+        memory_id: str,
+        request: MemoryInvalidationRequest,
+    ) -> Any: ...
 
     def delete_bank(self, *, bank_id: str) -> Any: ...
 
@@ -439,6 +451,7 @@ class MemoryService:
                 search_query=search_query or None,
                 limit=limit,
                 offset=offset,
+                state="valid",
             )
             items = getattr(response, "items", None)
             total = getattr(response, "total", None)
@@ -478,39 +491,89 @@ class MemoryService:
 
         get_memory_method = getattr(self._client, "get_memory", None)
         if not callable(get_memory_method):
-            return _memory_capability_unsupported(self._bank_id, resolved_id, None)
+            return MemoryDeleteResult(
+                self._bank_id,
+                resolved_id,
+                None,
+                "unsupported",
+                reason="provider_capability_unsupported",
+            )
         try:
             memory_response = get_memory_method(bank_id=self._bank_id, memory_id=resolved_id)
         except Exception as exc:
             state, reason = classify_target_failure(exc)
             return MemoryDeleteResult(self._bank_id, resolved_id, None, state, reason=reason)
 
-        provider_document_id = _string_attr(memory_response, "document_id")
-        if provider_document_id is None:
+        response_id = _string_attr(memory_response, "id")
+        provider_state = getattr(memory_response, "state", None)
+        if response_id != resolved_id or provider_state not in {"valid", "invalidated"}:
             return MemoryDeleteResult(
                 self._bank_id,
                 resolved_id,
                 None,
-                "unsupported",
-                reason="memory_document_id_missing",
-            )
-        try:
-            document_id = validate_document_id(provider_document_id)
-        except MemoryGovernanceValidationError:
-            return MemoryDeleteResult(
-                self._bank_id,
-                resolved_id,
-                None,
-                "unsupported",
-                reason="provider_document_id_malformed",
+                "unavailable",
+                reason=PROVIDER_RESPONSE_MALFORMED,
             )
 
+        provider_document_id = _string_attr(memory_response, "document_id")
+        document_id = None
+        outcome_reason: str | None = None
+        if provider_document_id is not None:
+            try:
+                document_id = validate_document_id(provider_document_id)
+            except MemoryGovernanceValidationError:
+                document_id = None
+                outcome_reason = "provider_document_id_malformed"
+
+        if provider_state == "invalidated":
+            return MemoryDeleteResult(
+                self._bank_id,
+                resolved_id,
+                document_id,
+                "already_invalidated",
+                reason=outcome_reason,
+            )
+
+        try:
+            response = self._client.update_memory(
+                bank_id=self._bank_id,
+                memory_id=resolved_id,
+                request=MemoryInvalidationRequest(),
+            )
+        except Exception as exc:
+            if has_status(exc, 422):
+                return MemoryDeleteResult(
+                    self._bank_id,
+                    resolved_id,
+                    document_id,
+                    "not_curatable",
+                    reason="memory_not_curatable",
+                )
+            state, reason = classify_target_failure(exc)
+            return MemoryDeleteResult(
+                self._bank_id,
+                resolved_id,
+                document_id,
+                state,
+                reason=reason,
+            )
+
+        updated_id = _string_attr(response, "id")
+        updated_state = getattr(response, "state", None)
+        if updated_id != resolved_id or updated_state != "invalidated":
+            return MemoryDeleteResult(
+                self._bank_id,
+                resolved_id,
+                document_id,
+                "failed",
+                reason=PROVIDER_RESPONSE_MALFORMED,
+            )
         return MemoryDeleteResult(
             self._bank_id,
             resolved_id,
             document_id,
-            "unsupported",
-            reason=ATOMIC_ONE_MEMORY_DELETE_UNSUPPORTED,
+            "invalidated",
+            reason=outcome_reason,
         )
 
     def purge_bank(self) -> MemoryPurgeResult:
@@ -723,16 +786,37 @@ class _DefaultMemoryClient:
         search_query: str | None = None,
         limit: int,
         offset: int,
+        state: Literal["valid", "invalidated"] | None = None,
     ) -> Any:
         return self._client.list_memories(
             bank_id=bank_id,
             search_query=search_query,
             limit=limit,
             offset=offset,
+            state=state,
         )
 
     def get_memory(self, *, bank_id: str, memory_id: str) -> Any:
         return self._client.get_memory(bank_id=bank_id, memory_id=memory_id)
+
+    def update_memory(
+        self,
+        *,
+        bank_id: str,
+        memory_id: str,
+        request: MemoryInvalidationRequest,
+    ) -> Any:
+        provider_request = UpdateMemoryRequest(
+            state=request.state,
+            reason=MEMORY_INVALIDATION_REASON,
+        )
+        return _run_low_level_coroutine(
+            self._client.memory.update_memory(
+                bank_id=bank_id,
+                memory_id=memory_id,
+                update_memory_request=provider_request,
+            )
+        )
 
     def delete_bank(self, *, bank_id: str) -> Any:
         return self._client.delete_bank(bank_id=bank_id)
@@ -752,18 +836,6 @@ def _string_attr(response: Any, name: str) -> str | None:
     if isinstance(value, str) and value:
         return value
     return None
-
-
-def _memory_capability_unsupported(
-    bank: str, memory_id: str, document_id: str | None
-) -> MemoryDeleteResult:
-    return MemoryDeleteResult(
-        bank,
-        memory_id,
-        document_id,
-        "unsupported",
-        reason="provider_capability_unsupported",
-    )
 
 
 def _operation_id(response: Any) -> str | None:

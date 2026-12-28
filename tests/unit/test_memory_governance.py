@@ -11,9 +11,14 @@ from jackagent import cli as cli_module
 from jackagent.cli import ExitCode, app
 from jackagent.config import MemoryConfig
 from jackagent.core.memory import MemoryService, resolve_bank
-from jackagent.core.memory_governance import MemoryDeleteResult, MemoryGovernanceValidationError
+from jackagent.core.memory_governance import (
+    MEMORY_INVALIDATION_REASON,
+    MemoryDeleteResult,
+    MemoryGovernanceValidationError,
+    MemoryInvalidationRequest,
+)
 from jackagent.core.session import MemoryDeleteRecord, MemoryPurgeRecord, Session, SessionStore
-from tests.unit.fakes import FakeHindsightClient, FakeProviderError
+from tests.unit.fakes import FakeHindsightClient, FakeNotFoundError, FakeProviderError
 
 runner = CliRunner()
 
@@ -32,13 +37,20 @@ def _patch_memory(monkeypatch: pytest.MonkeyPatch, fake_client: FakeHindsightCli
     monkeypatch.setattr(cli_module, "MemoryService", factory)
 
 
-def _memory_unit(memory_id: str, text: str, *, document_id: str | None = None) -> SimpleNamespace:
+def _memory_unit(
+    memory_id: str,
+    text: str,
+    *,
+    document_id: str | None = None,
+    state: str = "valid",
+) -> SimpleNamespace:
     return SimpleNamespace(
         id=memory_id,
         text=text,
         tags=["source:chat"],
         mentioned_at="2026-01-01T00:00:00+00:00",
         document_id=document_id,
+        state=state,
     )
 
 
@@ -49,7 +61,12 @@ def _delete_client(
     memory_unit_count: int = 1,
 ) -> FakeHindsightClient:
     client = FakeHindsightClient()
-    client.memories = {memory_id: _memory_unit(memory_id, "first fact", document_id=document_id)}
+    client.memories = {
+        memory_id: _memory_unit(memory_id, "first fact", document_id=document_id),
+        "memory-sibling": _memory_unit(
+            "memory-sibling", "sibling fact", document_id=document_id
+        ),
+    }
     client.documents = {
         document_id: SimpleNamespace(id=document_id, memory_unit_count=memory_unit_count)
     }
@@ -84,7 +101,7 @@ def test_memory_list_reports_bank_total_id_source_time_preview(
     )
     assert "second fact" in result.stdout
     assert client.list_memories_calls == [
-        {"bank_id": bank, "search_query": None, "limit": 1, "offset": 1}
+        {"bank_id": bank, "search_query": None, "limit": 1, "offset": 1, "state": "valid"}
     ]
     assert client.closed is True
 
@@ -242,7 +259,7 @@ def test_memory_search_uses_governance_list_query(
         in result.stdout
     )
     assert client.list_memories_calls == [
-        {"bank_id": bank, "search_query": "fact", "limit": 10, "offset": 0}
+        {"bank_id": bank, "search_query": "fact", "limit": 10, "offset": 0, "state": "valid"}
     ]
 
 
@@ -267,12 +284,11 @@ def test_memory_list_search_failures_do_not_create_audit(
     assert SessionStore().list_sessions() == []
 
 
-def test_delete_memory_refuses_one_unit_document_without_destructive_call(
+def test_delete_memory_invalidates_target_without_destructive_call(
     monkeypatch: pytest.MonkeyPatch,
     workdir: Path,
 ) -> None:
     client = _delete_client()
-    _patch_memory(monkeypatch, client)
     service = MemoryService(
         MemoryConfig(),
         workdir,
@@ -287,24 +303,31 @@ def test_delete_memory_refuses_one_unit_document_without_destructive_call(
         bank=bank,
         memory_id="memory-1",
         document_id="document-1",
-        result="unsupported",
+        result="invalidated",
         memory_units_deleted=0,
-        reason="one_memory_atomic_delete_unsupported",
+        reason=None,
     )
     assert client.get_memory_calls == [{"bank_id": bank, "memory_id": "memory-1"}]
+    assert client.update_memory_calls == [
+        {
+            "bank_id": bank,
+            "memory_id": "memory-1",
+            "request": MemoryInvalidationRequest(),
+        }
+    ]
+    assert client.update_memory_calls[0]["request"].reason == MEMORY_INVALIDATION_REASON
+    assert client.memories["memory-1"].state == "invalidated"
+    assert client.memories["memory-sibling"].state == "valid"
     assert client.delete_document_calls == []
+    assert client.delete_bank_calls == []
 
 
-def test_delete_memory_refuses_multi_unit_document_without_delete_call(
+def test_delete_memory_is_idempotent_for_already_invalidated_target(
     monkeypatch: pytest.MonkeyPatch,
     workdir: Path,
 ) -> None:
-    client = _delete_client(memory_unit_count=3)
-    client.delete_document_response = SimpleNamespace(
-        success=True,
-        document_id="document-1",
-        memory_units_deleted=3,
-    )
+    client = _delete_client()
+    client.memories["memory-1"].state = "invalidated"
     _patch_memory(monkeypatch, client)
     service = MemoryService(
         MemoryConfig(),
@@ -315,13 +338,14 @@ def test_delete_memory_refuses_multi_unit_document_without_delete_call(
 
     result = service.delete_memory("memory-1")
 
-    assert result.result == "unsupported"
-    assert result.reason == "one_memory_atomic_delete_unsupported"
-    assert client.get_memory_calls != []
+    assert result.result == "already_invalidated"
+    assert result.memory_units_deleted == 0
+    assert client.update_memory_calls == []
     assert client.delete_document_calls == []
+    assert client.delete_bank_calls == []
 
 
-def test_delete_memory_rejects_malformed_provider_document_id(
+def test_delete_memory_suppresses_malformed_provider_document_id(
     monkeypatch: pytest.MonkeyPatch,
     workdir: Path,
 ) -> None:
@@ -331,11 +355,136 @@ def test_delete_memory_rejects_malformed_provider_document_id(
 
     result = service.delete_memory("memory-1")
 
-    assert result.result == "unsupported"
+    assert result.result == "invalidated"
     assert result.reason == "provider_document_id_malformed"
     assert result.document_id is None
+    assert client.memories["memory-1"].state == "invalidated"
+    assert client.memories["memory-sibling"].state == "valid"
     assert client.delete_document_calls == []
-    assert client.delete_document_calls == []
+
+
+def test_delete_memory_classifies_missing_not_curatable_unavailable_and_malformed_outcomes(
+    monkeypatch: pytest.MonkeyPatch,
+    workdir: Path,
+) -> None:
+    bank = resolve_bank("auto", workdir)
+
+    missing = _delete_client()
+    missing.fail_get_memory = FakeNotFoundError()
+    missing_service = MemoryService(
+        MemoryConfig(), workdir, client=missing, warn=lambda _message: None
+    )
+    assert missing_service.delete_memory("memory-1").result == "not_found"
+
+    not_curatable = _delete_client()
+    not_curatable.fail_update_memory = FakeProviderError("derived observation", status=422)
+    not_curatable_service = MemoryService(
+        MemoryConfig(), workdir, client=not_curatable, warn=lambda _message: None
+    )
+    not_curatable_result = not_curatable_service.delete_memory("memory-1")
+    assert not_curatable_result.result == "not_curatable"
+    assert not_curatable_result.reason == "memory_not_curatable"
+    assert not_curatable_result.memory_units_deleted == 0
+
+    unavailable = _delete_client()
+    unavailable.fail_update_memory = RuntimeError("connection refused")
+    unavailable_service = MemoryService(
+        MemoryConfig(), workdir, client=unavailable, warn=lambda _message: None
+    )
+    unavailable_result = unavailable_service.delete_memory("memory-1")
+    assert unavailable_result.result == "unavailable"
+    assert unavailable_result.reason == "provider_unavailable"
+
+    unsupported = _delete_client()
+    unsupported.fail_update_memory = FakeProviderError("not implemented", status=405)
+    unsupported_service = MemoryService(
+        MemoryConfig(), workdir, client=unsupported, warn=lambda _message: None
+    )
+    unsupported_result = unsupported_service.delete_memory("memory-1")
+    assert unsupported_result.result == "unsupported"
+    assert unsupported_result.reason == "provider_capability_unsupported"
+
+    malformed = _delete_client()
+    malformed.update_memory_response = SimpleNamespace(
+        id="memory-other",
+        state="invalidated",
+        document_id="document-1",
+    )
+    malformed_service = MemoryService(
+        MemoryConfig(), workdir, client=malformed, warn=lambda _message: None
+    )
+    malformed_result = malformed_service.delete_memory("memory-1")
+    assert malformed_result.result == "failed"
+    assert malformed_result.reason == "provider_response_malformed"
+    assert malformed_result.memory_units_deleted == 0
+    assert bank == resolve_bank("auto", workdir)
+
+
+def test_delete_memory_rejects_malformed_target_before_update(
+    monkeypatch: pytest.MonkeyPatch,
+    workdir: Path,
+) -> None:
+    mismatched = _delete_client()
+    mismatched.memories["memory-1"].id = "memory-other"
+    mismatched_service = MemoryService(
+        MemoryConfig(), workdir, client=mismatched, warn=lambda _message: None
+    )
+    mismatched_result = mismatched_service.delete_memory("memory-1")
+    assert mismatched_result.result == "unavailable"
+    assert mismatched_result.reason == "provider_response_malformed"
+    assert mismatched.update_memory_calls == []
+
+    unknown_state = _delete_client()
+    unknown_state.memories["memory-1"].state = "curating"
+    unknown_state_service = MemoryService(
+        MemoryConfig(), workdir, client=unknown_state, warn=lambda _message: None
+    )
+    unknown_state_result = unknown_state_service.delete_memory("memory-1")
+    assert unknown_state_result.result == "unavailable"
+    assert unknown_state_result.reason == "provider_response_malformed"
+    assert unknown_state.update_memory_calls == []
+
+
+def test_memory_list_and_search_exclude_invalidated_entries_by_default(
+    monkeypatch: pytest.MonkeyPatch,
+    workdir: Path,
+) -> None:
+    client = FakeHindsightClient()
+    client.memory_units = [
+        _memory_unit("memory-valid", "valid fact", document_id="document-1"),
+        _memory_unit(
+            "memory-invalid",
+            "invalidated fact",
+            document_id="document-2",
+            state="invalidated",
+        ),
+    ]
+    _patch_memory(monkeypatch, client)
+    service = MemoryService(MemoryConfig(), workdir, client=client, warn=lambda _message: None)
+
+    listed = service.list_memories(search_query="", limit=10, offset=0)
+    searched = service.list_memories(search_query="fact", limit=10, offset=0)
+
+    assert [entry.id for entry in listed.entries] == ["memory-valid"]
+    assert listed.total == 1
+    assert [entry.id for entry in searched.entries] == ["memory-valid"]
+    assert searched.total == 1
+    assert client.list_memories_calls == [
+        {
+            "bank_id": service.bank_id,
+            "search_query": None,
+            "limit": 10,
+            "offset": 0,
+            "state": "valid",
+        },
+        {
+            "bank_id": service.bank_id,
+            "search_query": "fact",
+            "limit": 10,
+            "offset": 0,
+            "state": "valid",
+        },
+    ]
 
 
 def test_delete_memory_reports_unsupported_without_success(
@@ -387,7 +536,7 @@ def test_memory_delete_confirmation_gates_backend_call(
     assert confirmed_client.delete_document_calls == []
 
 
-def test_memory_delete_rejects_unsafe_id_without_backend_call(
+def test_delete_memory_rejects_unsafe_id_without_backend_call(
     monkeypatch: pytest.MonkeyPatch,
     workdir: Path,
 ) -> None:
@@ -411,6 +560,7 @@ def test_memory_delete_rejects_unsafe_id_without_backend_call(
     assert client.get_memory_calls == []
     assert client.get_document_calls == []
     assert client.delete_document_calls == []
+    assert client.update_memory_calls == []
 
 
 def test_purge_bank_rejects_unsuccessful_or_impossible_response(
