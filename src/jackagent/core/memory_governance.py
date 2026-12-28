@@ -23,6 +23,7 @@ MemoryDeleteState = Literal[
     "unavailable",
     "failed",
 ]
+MemoryPurgeState = Literal["purged", "unsupported", "unavailable"]
 
 
 class MemoryGovernanceValidationError(ValueError):
@@ -47,6 +48,13 @@ class MemoryDeleteResult:
     document_id: str | None
     result: MemoryDeleteState
     memory_units_deleted: int = 0
+    reason: str | None = None
+
+
+@dataclass(frozen=True)
+class MemoryPurgeResult:
+    bank: str
+    result: MemoryPurgeState
     reason: str | None = None
 
 

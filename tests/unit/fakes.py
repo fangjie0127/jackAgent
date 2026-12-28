@@ -55,9 +55,12 @@ class FakeHindsightClient:
         self.get_memory_calls: list[dict[str, str]] = []
         self.get_document_calls: list[dict[str, str]] = []
         self.delete_document_calls: list[dict[str, str]] = []
+        self.delete_bank_response: Any = None
         self.fail_get_memory: Exception | None = None
         self.fail_get_document: Exception | None = None
         self.fail_delete_document: Exception | None = None
+        self.delete_bank_calls: list[dict[str, str]] = []
+        self.fail_delete_bank: Exception | None = None
         self.closed: bool = False
 
     def close(self) -> None:
@@ -196,6 +199,12 @@ class FakeHindsightClient:
         if self.fail_delete_document is not None:
             raise self.fail_delete_document
         return self.delete_document_response
+
+    def delete_bank(self, *, bank_id: str) -> Any:
+        self.delete_bank_calls.append({"bank_id": bank_id})
+        if self.fail_delete_bank is not None:
+            raise self.fail_delete_bank
+        return self.delete_bank_response
 
 
 class ScriptedChatModel(BaseChatModel):

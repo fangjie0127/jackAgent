@@ -17,6 +17,7 @@ from jackagent.core.memory_governance import (
     MemoryDeleteResult,
     MemoryGovernanceValidationError,
     MemoryListResult,
+    MemoryPurgeResult,
     classify_provider_failure,
     classify_target_failure,
 )
@@ -206,6 +207,8 @@ class MemoryClient(Protocol):
     def get_document(self, *, bank_id: str, document_id: str) -> Any: ...
 
     def delete_document(self, *, bank_id: str, document_id: str) -> Any: ...
+
+    def delete_bank(self, *, bank_id: str) -> Any: ...
 
     def close(self) -> Any: ...
 
@@ -491,6 +494,21 @@ class MemoryService:
             memory_units_deleted=1,
         )
 
+    def purge_bank(self) -> MemoryPurgeResult:
+        delete_bank_method = getattr(self._client, "delete_bank", None)
+        if not callable(delete_bank_method):
+            return MemoryPurgeResult(
+                self._bank_id,
+                "unsupported",
+                reason="provider_capability_unsupported",
+            )
+        try:
+            delete_bank_method(bank_id=self._bank_id)
+        except Exception as exc:
+            state, reason = classify_provider_failure(exc)
+            return MemoryPurgeResult(self._bank_id, state, reason=reason)
+        return MemoryPurgeResult(self._bank_id, "purged")
+
     def reflect(self, query: str) -> str | None:
         try:
             response = self._client.reflect(
@@ -695,6 +713,9 @@ class _DefaultMemoryClient:
         return _run_low_level_coroutine(
             documents.delete_document(bank_id=bank_id, document_id=document_id)
         )
+
+    def delete_bank(self, *, bank_id: str) -> Any:
+        return self._client.delete_bank(bank_id=bank_id)
 
     def close(self) -> Any:
         client: Any = self._client

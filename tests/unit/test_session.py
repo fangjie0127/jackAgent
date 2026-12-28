@@ -4,12 +4,15 @@ import json
 import time
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from jackagent.core.session import (
     SESSION_ID_PATTERN,
     AssistantMessageRecord,
+    MemoryDeleteRecord,
+    MemoryPurgeRecord,
     MemoryRecallRecord,
     MemoryRetainRecord,
     Session,
@@ -324,6 +327,105 @@ def test_session_memory_record_invalid_fields_raise_session_error(
         {key: value for key, value in recall_base.items() if key != "query"},
     ]
     for record in invalid_recalls:
+        path.write_text(f"{meta_line}\n{json.dumps(record)}\n", encoding="utf-8")
+        with pytest.raises(SessionError):
+            store.load("20260101-000000-abcdef")
+
+
+def test_memory_delete_and_purge_records_round_trip(home_dir: Path, workdir: Path) -> None:
+    store = SessionStore()
+    session = store.create(cwd=workdir, workspace_extra_dirs=[], model="memory-governance")
+    delete_record = session.append_memory_delete(
+        bank="jackagent-abc",
+        memory_id="memory-1",
+        document_id="document-1",
+        result="deleted",
+        memory_units_deleted=1,
+        detail=None,
+    )
+    purge_record = session.append_memory_purge(
+        bank="jackagent-abc",
+        result="purged",
+        detail="delete_bank accepted",
+    )
+
+    lines = session.path.read_text(encoding="utf-8").splitlines()
+    records = [json.loads(line) for line in lines]
+    assert [record["type"] for record in records] == [
+        "session_meta",
+        "memory_delete",
+        "memory_purge",
+    ]
+    assert records[1] == {
+        "type": "memory_delete",
+        "bank": "jackagent-abc",
+        "memory_id": "memory-1",
+        "document_id": "document-1",
+        "result": "deleted",
+        "memory_units_deleted": 1,
+        "ts": delete_record.ts,
+    }
+    assert records[2] == {
+        "type": "memory_purge",
+        "bank": "jackagent-abc",
+        "result": "purged",
+        "detail": "delete_bank accepted",
+        "ts": purge_record.ts,
+    }
+
+    loaded = store.load(session.meta.id)
+    assert loaded.records == session.records
+    assert isinstance(loaded.records[0], MemoryDeleteRecord)
+    assert isinstance(loaded.records[1], MemoryPurgeRecord)
+
+
+def test_memory_governance_records_reject_invalid_fields(home_dir: Path, workdir: Path) -> None:
+    store = SessionStore()
+    store.directory.mkdir(parents=True, exist_ok=True)
+    path = store.directory / "20260101-000000-abcdef.jsonl"
+    meta_line = (
+        '{"type":"session_meta","id":"20260101-000000-abcdef","cwd":"/x",'
+        '"workspace_extra_dirs":[],"model":"memory-governance","created_at":"t"}'
+    )
+    delete_base: dict[str, Any] = {
+        "type": "memory_delete",
+        "bank": "b",
+        "memory_id": "m",
+        "result": "deleted",
+        "memory_units_deleted": 1,
+        "ts": "t",
+    }
+    invalid_deletes = [
+        {**delete_base, "bank": 4},
+        {**delete_base, "memory_id": None},
+        {**delete_base, "document_id": 5},
+        {**delete_base, "result": "ok"},
+        {**delete_base, "result": 7},
+        {**delete_base, "memory_units_deleted": True},
+        {**delete_base, "memory_units_deleted": "1"},
+        {**delete_base, "detail": 8},
+        {key: value for key, value in delete_base.items() if key != "memory_id"},
+    ]
+    record: dict[str, Any]
+    for record in invalid_deletes:
+        path.write_text(f"{meta_line}\n{json.dumps(record)}\n", encoding="utf-8")
+        with pytest.raises(SessionError):
+            store.load("20260101-000000-abcdef")
+
+    purge_base: dict[str, Any] = {
+        "type": "memory_purge",
+        "bank": "b",
+        "result": "purged",
+        "ts": "t",
+    }
+    invalid_purges = [
+        {**purge_base, "bank": 4},
+        {**purge_base, "result": "ok"},
+        {**purge_base, "result": 7},
+        {**purge_base, "detail": 8},
+        {key: value for key, value in purge_base.items() if key != "result"},
+    ]
+    for record in invalid_purges:
         path.write_text(f"{meta_line}\n{json.dumps(record)}\n", encoding="utf-8")
         with pytest.raises(SessionError):
             store.load("20260101-000000-abcdef")

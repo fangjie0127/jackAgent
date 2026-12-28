@@ -17,6 +17,8 @@ from jackagent.core.observability import default_trace_dir, trace_file_path
 SESSION_ID_PATTERN = re.compile(r"^\d{8}-\d{6}-[0-9a-f]{6}$")
 
 WorkspaceKey = tuple[str, frozenset[str]]
+MEMORY_DELETE_RESULTS = frozenset({"deleted", "not_found", "unsupported", "unavailable", "failed"})
+MEMORY_PURGE_RESULTS = frozenset({"purged", "unsupported", "unavailable"})
 
 
 class SessionError(Exception):
@@ -165,6 +167,25 @@ class MemoryRetainRecord:
 
 
 @dataclass(frozen=True)
+class MemoryDeleteRecord:
+    bank: str
+    memory_id: str
+    document_id: str | None
+    result: str
+    memory_units_deleted: int
+    detail: str | None
+    ts: str
+
+
+@dataclass(frozen=True)
+class MemoryPurgeRecord:
+    bank: str
+    result: str
+    detail: str | None
+    ts: str
+
+
+@dataclass(frozen=True)
 class ApprovalRecord:
     call_id: str
     decision: str
@@ -185,6 +206,8 @@ SessionRecord = (
     | AssistantMessageRecord
     | MemoryRecallRecord
     | MemoryRetainRecord
+    | MemoryDeleteRecord
+    | MemoryPurgeRecord
     | ApprovalRecord
     | SummaryRecord
 )
@@ -323,6 +346,44 @@ class Session:
         self._append(record)
         return record
 
+    def append_memory_delete(
+        self,
+        *,
+        bank: str,
+        memory_id: str,
+        document_id: str | None,
+        result: str,
+        memory_units_deleted: int,
+        detail: str | None,
+    ) -> MemoryDeleteRecord:
+        record = MemoryDeleteRecord(
+            bank=bank,
+            memory_id=memory_id,
+            document_id=document_id,
+            result=result,
+            memory_units_deleted=memory_units_deleted,
+            detail=detail,
+            ts=utc_now_iso(),
+        )
+        self._append(record)
+        return record
+
+    def append_memory_purge(
+        self,
+        *,
+        bank: str,
+        result: str,
+        detail: str | None,
+    ) -> MemoryPurgeRecord:
+        record = MemoryPurgeRecord(
+            bank=bank,
+            result=result,
+            detail=detail,
+            ts=utc_now_iso(),
+        )
+        self._append(record)
+        return record
+
     def append_approval(self, *, call_id: str, decision: str) -> ApprovalRecord:
         record = ApprovalRecord(call_id=call_id, decision=decision, ts=utc_now_iso())
         self._append(record)
@@ -437,6 +498,19 @@ def _optional_str(value: Any, key: str, session_id: str, line_number: int) -> st
     return value
 
 
+def _require_result(
+    data: Mapping[str, Any],
+    key: str,
+    allowed: frozenset[str],
+    session_id: str,
+    line_number: int,
+) -> str:
+    value = data.get(key)
+    if not isinstance(value, str) or value not in allowed:
+        raise SessionError(f"会话 {session_id} 第 {line_number} 行 {key} 字段无效。")
+    return value
+
+
 def _load_json_line(line: str, session_id: str, line_number: int) -> dict[str, Any]:
     try:
         data = json.loads(line)
@@ -509,6 +583,45 @@ def _parse_record_line(line: str, session_id: str, line_number: int) -> SessionR
             ),
             ts=ts,
         )
+    if record_type == "memory_delete":
+        return MemoryDeleteRecord(
+            bank=_require_str(data, "bank"),
+            memory_id=_require_str(data, "memory_id"),
+            document_id=_optional_str(
+                data.get("document_id"),
+                "document_id",
+                session_id,
+                line_number,
+            ),
+            result=_require_result(
+                data,
+                "result",
+                MEMORY_DELETE_RESULTS,
+                session_id,
+                line_number,
+            ),
+            memory_units_deleted=_require_int(
+                data,
+                "memory_units_deleted",
+                session_id,
+                line_number,
+            ),
+            detail=_optional_str(data.get("detail"), "detail", session_id, line_number),
+            ts=ts,
+        )
+    if record_type == "memory_purge":
+        return MemoryPurgeRecord(
+            bank=_require_str(data, "bank"),
+            result=_require_result(
+                data,
+                "result",
+                MEMORY_PURGE_RESULTS,
+                session_id,
+                line_number,
+            ),
+            detail=_optional_str(data.get("detail"), "detail", session_id, line_number),
+            ts=ts,
+        )
     if record_type == "approval":
         return ApprovalRecord(
             call_id=_require_str(data, "call_id"),
@@ -578,6 +691,30 @@ def _record_to_dict(record: SessionRecord) -> dict[str, Any]:
         if record.operation_id is not None:
             data["operation_id"] = record.operation_id
         return data
+    if isinstance(record, MemoryDeleteRecord):
+        delete_data: dict[str, Any] = {
+            "type": "memory_delete",
+            "bank": record.bank,
+            "memory_id": record.memory_id,
+            "result": record.result,
+            "memory_units_deleted": record.memory_units_deleted,
+            "ts": record.ts,
+        }
+        if record.document_id is not None:
+            delete_data["document_id"] = record.document_id
+        if record.detail is not None:
+            delete_data["detail"] = record.detail
+        return delete_data
+    if isinstance(record, MemoryPurgeRecord):
+        purge_data: dict[str, Any] = {
+            "type": "memory_purge",
+            "bank": record.bank,
+            "result": record.result,
+            "ts": record.ts,
+        }
+        if record.detail is not None:
+            purge_data["detail"] = record.detail
+        return purge_data
     if isinstance(record, ApprovalRecord):
         return {
             "type": "approval",

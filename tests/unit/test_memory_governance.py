@@ -12,7 +12,7 @@ from jackagent.cli import ExitCode, app
 from jackagent.config import MemoryConfig
 from jackagent.core.memory import MemoryService, resolve_bank
 from jackagent.core.memory_governance import MemoryDeleteResult, MemoryGovernanceValidationError
-from jackagent.core.session import SessionStore
+from jackagent.core.session import MemoryDeleteRecord, MemoryPurgeRecord, SessionStore
 from tests.unit.fakes import FakeHindsightClient, FakeProviderError
 
 runner = CliRunner()
@@ -279,3 +279,98 @@ def test_memory_delete_rejects_unsafe_id_without_backend_call(
     assert client.get_memory_calls == []
     assert client.get_document_calls == []
     assert client.delete_document_calls == []
+
+
+def test_memory_clear_requires_confirmation_and_calls_delete_bank_once(
+    monkeypatch: pytest.MonkeyPatch,
+    workdir: Path,
+) -> None:
+    noninteractive_client = FakeHindsightClient()
+    _patch_memory(monkeypatch, noninteractive_client)
+    missing_confirmation = runner.invoke(app, ["memory", "clear"])
+    assert missing_confirmation.exit_code == ExitCode.USAGE
+    assert noninteractive_client.delete_bank_calls == []
+    assert SessionStore().list_sessions() == []
+
+    declined_client = FakeHindsightClient()
+    _patch_memory(monkeypatch, declined_client)
+    monkeypatch.setattr(cli_module, "_confirm_memory_mutation", lambda **_kwargs: False)
+    declined = runner.invoke(app, ["memory", "clear"])
+    assert declined.exit_code == ExitCode.OK
+    assert "已取消。" in declined.stdout
+    assert declined_client.delete_bank_calls == []
+    assert SessionStore().list_sessions() == []
+
+    confirmed_client = FakeHindsightClient()
+    _patch_memory(monkeypatch, confirmed_client)
+    monkeypatch.setattr(cli_module, "_confirm_memory_mutation", lambda **_kwargs: True)
+    confirmed = runner.invoke(app, ["memory", "clear", "--yes"])
+    assert confirmed.exit_code == ExitCode.OK
+    assert "已清空" in confirmed.stdout
+    bank = resolve_bank("auto", workdir)
+    assert confirmed_client.delete_bank_calls == [{"bank_id": bank}]
+    metas = SessionStore().list_sessions()
+    assert len(metas) == 1
+    assert metas[0].model == "memory-governance"
+    loaded = SessionStore().load(metas[0].id)
+    assert len(loaded.records) == 1
+    assert loaded.records[0].__dict__["result"] == "purged"
+
+
+def test_delete_and_purge_audits_are_distinct_round_trips(
+    monkeypatch: pytest.MonkeyPatch,
+    workdir: Path,
+) -> None:
+    delete_client = _delete_client()
+    _patch_memory(monkeypatch, delete_client)
+    delete_result = runner.invoke(app, ["memory", "delete", "memory-1", "--yes"])
+    assert delete_result.exit_code == ExitCode.OK
+
+    purge_client = FakeHindsightClient()
+    _patch_memory(monkeypatch, purge_client)
+    purge_result = runner.invoke(app, ["memory", "clear", "--yes"])
+    assert purge_result.exit_code == ExitCode.OK
+
+    metas = SessionStore().list_sessions()
+    assert len(metas) == 2
+    assert all(meta.model == "memory-governance" for meta in metas)
+    audits = [SessionStore().load(meta.id) for meta in metas]
+    audit_types = {type(record).__name__ for audit in audits for record in audit.records}
+    assert audit_types == {"MemoryDeleteRecord", "MemoryPurgeRecord"}
+    assert any(
+        isinstance(record, MemoryDeleteRecord) for audit in audits for record in audit.records
+    )
+    assert any(
+        isinstance(record, MemoryPurgeRecord) for audit in audits for record in audit.records
+    )
+    assert all(len(audit.records) == 1 for audit in audits)
+    for audit in audits:
+        reloaded = SessionStore().load(audit.meta.id)
+        assert reloaded.records == audit.records
+
+
+def test_unsupported_delete_and_purge_audits_fail_closed(
+    monkeypatch: pytest.MonkeyPatch,
+    workdir: Path,
+) -> None:
+    delete_client = _delete_client()
+    delete_client.fail_get_memory = FakeProviderError("not implemented", status=405)
+    _patch_memory(monkeypatch, delete_client)
+    delete_result = runner.invoke(app, ["memory", "delete", "memory-1", "--yes"])
+    assert delete_result.exit_code == ExitCode.ERROR
+    assert delete_client.delete_document_calls == []
+
+    purge_client = FakeHindsightClient()
+    purge_client.fail_delete_bank = FakeProviderError("not implemented", status=501)
+    _patch_memory(monkeypatch, purge_client)
+    purge_result = runner.invoke(app, ["memory", "clear", "--yes"])
+    assert purge_result.exit_code == ExitCode.ERROR
+    assert len(purge_client.delete_bank_calls) == 1
+
+    metas = SessionStore().list_sessions()
+    assert len(metas) == 2
+    loaded_audits = [SessionStore().load(meta.id) for meta in metas]
+    results = [record.__dict__["result"] for audit in loaded_audits for record in audit.records]
+    assert set(results) == {"unsupported"}
+    assert "purged" not in set(results)
+    assert "deleted" not in set(results)

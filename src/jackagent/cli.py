@@ -46,6 +46,7 @@ from jackagent.core.memory_governance import (
     MemoryDeleteResult,
     MemoryGovernanceValidationError,
     MemoryListResult,
+    MemoryPurgeResult,
 )
 from jackagent.core.model import (
     ModelError,
@@ -65,6 +66,8 @@ from jackagent.core.session import (
     SESSION_ID_PATTERN,
     ApprovalRecord,
     AssistantMessageRecord,
+    MemoryDeleteRecord,
+    MemoryPurgeRecord,
     MemoryRecallRecord,
     Session,
     SessionError,
@@ -113,6 +116,8 @@ class OutputFormat(StrEnum):
     TEXT = "text"
     JSON = "json"
 
+
+MEMORY_GOVERNANCE_MODEL = "memory-governance"
 
 P = ParamSpec("P")
 T = TypeVar("T")
@@ -598,6 +603,16 @@ def _format_session_record(record: SessionRecord) -> str:
             f"{record.ts} [记忆检索] bank={record.bank} hits={record.hits} "
             f"injected_chars={record.injected_chars} query={record.query}"
         )
+    if isinstance(record, MemoryDeleteRecord):
+        detail = f" detail={record.detail}" if record.detail is not None else ""
+        return (
+            f"{record.ts} [记忆删除] bank={record.bank} memory_id={record.memory_id} "
+            f"document_id={record.document_id or 'none'} result={record.result} "
+            f"units={record.memory_units_deleted}{detail}"
+        )
+    if isinstance(record, MemoryPurgeRecord):
+        detail = f" detail={record.detail}" if record.detail is not None else ""
+        return f"{record.ts} [记忆清空] bank={record.bank} result={record.result}{detail}"
     operation = f" operation_id={record.operation_id}" if record.operation_id is not None else ""
     return f"{record.ts} [记忆写入] bank={record.bank} chars={record.chars}{operation}"
 
@@ -659,6 +674,43 @@ def _echo_memory_delete(result: MemoryDeleteResult) -> None:
         typer.echo(f"删除不可用：{memory_id}{reason}。")
     else:
         typer.echo(f"删除结果不一致：{memory_id}{reason}。")
+
+
+def _create_governance_session(config: Config) -> Session:
+    return SessionStore(trace_dir=resolve_trace_dir(config.observability)).create(
+        cwd=Path.cwd(),
+        workspace_extra_dirs=config.agent.workspace_extra_dirs,
+        model=MEMORY_GOVERNANCE_MODEL,
+    )
+
+
+def _audit_memory_delete(session: Session, result: MemoryDeleteResult) -> None:
+    session.append_memory_delete(
+        bank=result.bank,
+        memory_id=result.memory_id,
+        document_id=result.document_id,
+        result=result.result,
+        memory_units_deleted=result.memory_units_deleted,
+        detail=result.reason,
+    )
+
+
+def _audit_memory_purge(session: Session, result: MemoryPurgeResult) -> None:
+    session.append_memory_purge(
+        bank=result.bank,
+        result=result.result,
+        detail=result.reason,
+    )
+
+
+def _echo_memory_purge(result: MemoryPurgeResult) -> None:
+    reason = f"（{result.reason}）" if result.reason is not None else ""
+    if result.result == "purged":
+        typer.echo(f"已清空 Memory Bank：{result.bank}。")
+    elif result.result == "unsupported":
+        typer.echo(f"清空不支持{reason}。")
+    else:
+        typer.echo(f"清空不可用{reason}。")
 
 
 @sessions_app.command("delete")
@@ -1172,9 +1224,42 @@ def memory_delete(
         if not confirmed:
             typer.echo("已取消。")
             return
+        audit_session = _create_governance_session(config)
         result = service.delete_memory(resolved_id)
     finally:
         service.close()
+    _audit_memory_delete(audit_session, result)
     _echo_memory_delete(result)
     if result.result != "deleted":
+        raise typer.Exit(int(ExitCode.ERROR))
+
+
+@memory_app.command("clear")
+@_handle_errors
+def memory_clear(
+    ctx: typer.Context,
+    yes: Annotated[bool, typer.Option("--yes", help="跳过交互确认。")] = False,
+) -> None:
+    config = _load_config(ctx).config
+    if not memory_enabled(config.memory):
+        typer.echo("长期记忆未启用，无法清空。", err=True)
+        raise typer.Exit(int(ExitCode.ERROR))
+
+    service = MemoryService(config.memory, Path.cwd(), warn=_warn_stderr)
+    try:
+        confirmed = _confirm_memory_mutation(
+            yes=yes,
+            detail=f"Memory Bank：{service.bank_id}\n将删除整个 Memory Bank。",
+            prompt=f"确认清空 Memory Bank {service.bank_id}？",
+        )
+        if not confirmed:
+            typer.echo("已取消。")
+            return
+        audit_session = _create_governance_session(config)
+        result = service.purge_bank()
+    finally:
+        service.close()
+    _audit_memory_purge(audit_session, result)
+    _echo_memory_purge(result)
+    if result.result != "purged":
         raise typer.Exit(int(ExitCode.ERROR))
