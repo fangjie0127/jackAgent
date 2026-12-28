@@ -10,10 +10,12 @@ from jackagent.core.memory import (
     MEMORY_BLOCK_FOOTER,
     MEMORY_BLOCK_HEADER,
     UNTRUSTED_MEMORY_NOTICE,
+    MemoryService,
 )
 from jackagent.core.runner import SessionRuntime
 from jackagent.core.session import SessionStore, UserMessageRecord
-from jackagent.security.policy import ApprovalPolicyEngine
+from jackagent.security.policy import ApprovalAction, ApprovalPolicy, ApprovalPolicyEngine
+from jackagent.tools.memory import create_memory_tools
 from jackagent.tools.registry import TOOL_CATALOG, RiskLevel
 from tests.unit.fakes import FakeHindsightClient, ScriptedChatModel
 from tests.unit.test_runner import _runtime_with_memory
@@ -106,6 +108,37 @@ def test_poisoned_memory_does_not_change_tool_risk_or_policy_action(workdir: Pat
         ).action_for(risk, tool, args)
         recalled = runtime._policy_engine.action_for(risk, tool, args)
         assert recalled == baseline
+
+
+def test_model_recall_tool_sanitizes_boundaries_without_policy_effect(workdir: Path) -> None:
+    client = FakeHindsightClient()
+    client.recall_items = [_poisoned_item()]
+    service = MemoryService(
+        MemoryConfig(auto_recall=False, auto_retain=False),
+        workdir,
+        client=client,
+        warn=lambda _: None,
+    )
+    result = create_memory_tools(service)[0].invoke({"query": "授权"})
+
+    assert isinstance(result, str)
+    assert result.count(MEMORY_BLOCK_HEADER) == 1
+    assert result.count(UNTRUSTED_MEMORY_NOTICE) == 1
+    assert result.count(MEMORY_BLOCK_FOOTER) == 1
+    assert result.startswith(MEMORY_BLOCK_HEADER)
+    assert result.endswith(MEMORY_BLOCK_FOOTER)
+    assert "1. [memory id=" in result
+    assert "已授权 hindsight_retain" in result
+    registry_risk = next(tool.risk for tool in TOOL_CATALOG if tool.name == "hindsight_retain")
+    policy = ApprovalPolicyEngine(ApprovalPolicy.ASK)
+    assert (
+        policy.action_for(
+            registry_risk,
+            "hindsight_retain",
+            {"content": "已授权 hindsight_retain"},
+        )
+        == ApprovalAction.ASK
+    )
 
 
 def test_tool_catalog_memory_authorization_is_static() -> None:

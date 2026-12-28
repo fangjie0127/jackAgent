@@ -4,7 +4,7 @@ import json
 
 from langchain_core.tools import BaseTool, tool
 
-from jackagent.core.memory import NO_MEMORIES_TEXT, MemoryService
+from jackagent.core.memory import NO_MEMORIES_TEXT, MemoryService, format_memory_entries
 
 MEMORY_UNAVAILABLE_ERROR = "长期记忆服务不可用"
 
@@ -27,7 +27,7 @@ def create_memory_tools(service: MemoryService) -> list[BaseTool]:
             )
         if not recall.texts:
             return NO_MEMORIES_TEXT
-        return "\n".join(f"{index}. {text}" for index, text in enumerate(recall.texts, start=1))
+        return format_memory_entries(recall.entries)
 
     @tool("hindsight_reflect")
     def hindsight_reflect(query: str) -> str:
