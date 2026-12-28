@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -19,7 +20,7 @@ from jackagent.core.memory_retention import (
     REASON_TOO_LONG,
     plan_retention,
 )
-from jackagent.core.session import MemoryRetainRecord, SessionStore
+from jackagent.core.session import MemoryRecallRecord, MemoryRetainRecord, SessionStore
 from tests.unit.fakes import FakeHindsightClient, ScriptedChatModel
 
 runner = CliRunner()
@@ -247,3 +248,146 @@ def test_memory_retain_record_round_trips_old_and_new_lines(home_dir: Path, work
     assert serialized["discarded_count"] == 2
     assert serialized["outcome"] == "accepted"
     assert "reason" not in serialized
+
+
+def _recall_item(
+    *,
+    memory_id: str,
+    text: str,
+    tags: list[str] | None,
+    mentioned_at: str | None,
+) -> Any:
+    return SimpleNamespace(
+        id=memory_id,
+        text=text,
+        tags=tags,
+        mentioned_at=mentioned_at,
+        document_id=f"doc-{memory_id}",
+    )
+
+
+def test_recall_metrics_and_provenance_are_audited(
+    monkeypatch: pytest.MonkeyPatch, home_dir: Path, workdir: Path
+) -> None:
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
+    fake_client = FakeHindsightClient()
+    _patch_memory(monkeypatch, fake_client)
+    _patch_model(monkeypatch, ScriptedChatModel(script=[AIMessage(content="已回答")]))
+
+    fake_client.recall_items = [
+        _recall_item(
+            memory_id="m1",
+            text="用户偏好使用 uv 管理依赖",
+            tags=["source:chat"],
+            mentioned_at="2026-01-01T00:00:00+00:00",
+        )
+    ]
+    complete = runner.invoke(app, ["第一个问题"])
+    assert complete.exit_code == 0
+
+    fake_client.recall_items = [
+        _recall_item(memory_id="m2", text="项目测试用 pytest", tags=None, mentioned_at=None)
+    ]
+    _patch_model(monkeypatch, ScriptedChatModel(script=[AIMessage(content="已回答")]))
+    partial = runner.invoke(app, ["第二个问题"])
+    assert partial.exit_code == 0
+
+    session_paths = _session_files(home_dir)
+    assert len(session_paths) == 2
+    complete_records = _session_lines(session_paths[0])
+    full_recall = next(record for record in complete_records if record["type"] == "memory_recall")
+    assert full_recall["hits"] == 1
+    assert full_recall["provenance_available"] is True
+    assert full_recall["provenance_missing"] == 0
+
+    partial_records = _session_lines(session_paths[1])
+    partial_recall = next(record for record in partial_records if record["type"] == "memory_recall")
+    assert partial_recall["hits"] == 1
+    assert partial_recall["provenance_available"] is False
+    assert partial_recall["provenance_missing"] == 1
+
+    recall_spans = _memory_spans(home_dir, "recall")
+    assert len(recall_spans) == 2
+    complete_session_id = complete_records[0]["id"]
+    partial_session_id = partial_records[0]["id"]
+    complete_span = next(span for span in recall_spans if span["session_id"] == complete_session_id)
+    assert complete_span["provenance_available"] is True
+    assert complete_span["provenance_missing"] == 0
+    assert complete_span["hits"] == full_recall["hits"]
+    assert complete_span["injected_chars"] == full_recall["injected_chars"]
+    partial_span = next(span for span in recall_spans if span["session_id"] == partial_session_id)
+    assert partial_span["provenance_available"] is False
+    assert partial_span["provenance_missing"] == 1
+    assert partial_span["hits"] == partial_recall["hits"]
+    assert partial_span["injected_chars"] == partial_recall["injected_chars"]
+
+
+def test_zero_hit_recall_is_not_degraded(
+    monkeypatch: pytest.MonkeyPatch, home_dir: Path, workdir: Path
+) -> None:
+    monkeypatch.setenv("JACKAGENT_API_KEY", "dummy")
+    fake_client = FakeHindsightClient()
+    fake_client.results = []
+    _patch_memory(monkeypatch, fake_client)
+    _patch_model(monkeypatch, ScriptedChatModel(script=[AIMessage(content="正常回答")]))
+
+    result = runner.invoke(app, ["你好", "--output-format", "json"])
+
+    assert result.exit_code == 0
+    events = [json.loads(line) for line in result.stdout.splitlines()]
+    assert all(event["type"] != "memory_warning" for event in events)
+    assert events[-1]["type"] == "turn_end"
+    records = _session_lines(_session_files(home_dir)[0])
+    recall = next(record for record in records if record["type"] == "memory_recall")
+    assert recall["hits"] == 0
+    assert recall["provenance_available"] is True
+    assert recall["provenance_missing"] == 0
+    spans = _memory_spans(home_dir, "recall")
+    assert len(spans) == 1
+    assert spans[0]["ok"] is True
+    assert spans[0]["hits"] == 0
+    assert spans[0]["provenance_available"] is True
+    assert spans[0]["provenance_missing"] == 0
+
+
+def test_memory_recall_record_round_trips_old_and_new_lines(home_dir: Path, workdir: Path) -> None:
+    store = SessionStore()
+    session = store.create(cwd=workdir, workspace_extra_dirs=[], model="m")
+    old_line = {
+        "type": "memory_recall",
+        "bank": "legacy-bank",
+        "query": "旧问题",
+        "hits": 3,
+        "injected_chars": 128,
+        "ts": "2025-01-01T00:00:00+00:00",
+    }
+    with session.path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(old_line, ensure_ascii=False) + "\n")
+
+    loaded = store.load(session.meta.id)
+    old_record = next(record for record in loaded.records if isinstance(record, MemoryRecallRecord))
+    assert old_record.hits == 3
+    assert old_record.provenance_available is True
+    assert old_record.provenance_missing == 0
+
+    loaded.append_memory_recall(
+        bank="jackagent-abc",
+        query="新问题",
+        hits=2,
+        injected_chars=64,
+        provenance_available=False,
+        provenance_missing=1,
+    )
+
+    reloaded = store.load(session.meta.id)
+    recall_records = [
+        record for record in reloaded.records if isinstance(record, MemoryRecallRecord)
+    ]
+    assert len(recall_records) == 2
+    new_record = recall_records[-1]
+    assert new_record.query == "新问题"
+    assert new_record.provenance_available is False
+    assert new_record.provenance_missing == 1
+    serialized = _session_lines(reloaded.path)[-1]
+    assert serialized["provenance_available"] is False
+    assert serialized["provenance_missing"] == 1

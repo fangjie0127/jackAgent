@@ -167,6 +167,8 @@ class MemoryRecallRecord:
     hits: int
     injected_chars: int
     ts: str
+    provenance_available: bool = True
+    provenance_missing: int = 0
 
 
 @dataclass(frozen=True)
@@ -335,13 +337,23 @@ class Session:
         query: str,
         hits: int,
         injected_chars: int,
+        provenance_available: bool = True,
+        provenance_missing: int = 0,
     ) -> MemoryRecallRecord:
+        if (
+            isinstance(provenance_missing, bool)
+            or not isinstance(provenance_missing, int)
+            or provenance_missing < 0
+        ):
+            raise ValueError("provenance_missing must be a non-negative integer")
         record = MemoryRecallRecord(
             bank=bank,
             query=query,
             hits=hits,
             injected_chars=injected_chars,
             ts=utc_now_iso(),
+            provenance_available=provenance_available,
+            provenance_missing=provenance_missing,
         )
         self._append(record)
         return record
@@ -558,6 +570,21 @@ def _optional_int(
     return value
 
 
+def _optional_bool(
+    value: Any,
+    key: str,
+    session_id: str,
+    line_number: int,
+    *,
+    default: bool,
+) -> bool:
+    if value is None:
+        return default
+    if not isinstance(value, bool):
+        raise SessionError(f"会话 {session_id} 第 {line_number} 行 {key} 字段类型错误。")
+    return value
+
+
 def _optional_retain_outcome(value: Any, session_id: str, line_number: int) -> str:
     if value is None:
         return "accepted"
@@ -638,6 +665,20 @@ def _parse_record_line(line: str, session_id: str, line_number: int) -> SessionR
             hits=_require_int(data, "hits", session_id, line_number),
             injected_chars=_require_int(data, "injected_chars", session_id, line_number),
             ts=ts,
+            provenance_available=_optional_bool(
+                data.get("provenance_available"),
+                "provenance_available",
+                session_id,
+                line_number,
+                default=True,
+            ),
+            provenance_missing=_optional_int(
+                data.get("provenance_missing"),
+                "provenance_missing",
+                session_id,
+                line_number,
+                default=0,
+            ),
         )
     if record_type == "memory_retain":
         return MemoryRetainRecord(
@@ -778,6 +819,8 @@ def _record_to_dict(record: SessionRecord) -> dict[str, Any]:
             "hits": record.hits,
             "injected_chars": record.injected_chars,
             "ts": record.ts,
+            "provenance_available": record.provenance_available,
+            "provenance_missing": record.provenance_missing,
         }
     if isinstance(record, MemoryRetainRecord):
         data: dict[str, Any] = {

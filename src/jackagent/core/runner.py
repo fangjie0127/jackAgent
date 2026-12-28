@@ -814,6 +814,8 @@ class SessionRuntime:
             query=user_text,
             hits=recall.hits,
             injected_chars=recall.injected_chars,
+            provenance_available=recall.provenance_available,
+            provenance_missing=recall.provenance_missing,
         )
         self._tracer.record(
             "memory",
@@ -823,6 +825,8 @@ class SessionRuntime:
             injected_chars=recall.injected_chars,
             ok=True,
             duration_ms=duration_ms,
+            provenance_available=recall.provenance_available,
+            provenance_missing=recall.provenance_missing,
         )
         return recall.block, None
 

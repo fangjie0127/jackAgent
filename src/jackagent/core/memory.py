@@ -297,6 +297,20 @@ class MemoryRecall:
     def injected_chars(self) -> int:
         return len(self.block)
 
+    @property
+    def provenance_entries(self) -> int:
+        return sum(
+            1 for entry in self.entries if entry.source is not None and entry.timestamp is not None
+        )
+
+    @property
+    def provenance_missing(self) -> int:
+        return self.hits - self.provenance_entries
+
+    @property
+    def provenance_available(self) -> bool:
+        return self.hits == self.provenance_entries
+
 
 MemoryRecallState = Literal["available", "unavailable"]
 
