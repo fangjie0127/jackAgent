@@ -50,7 +50,9 @@
     "security_enforcement": true,
     "security_asvs_level": 1,
     "security_block_on": "high",
-    "_auto_chain_active": false
+    "_auto_chain_active": false,
+    "build_command": ".venv/bin/python -m compileall -q src tests",
+    "test_command": "env -u ALL_PROXY -u all_proxy -u HTTPS_PROXY -u https_proxy -u HTTP_PROXY -u http_proxy .venv/bin/python -m pytest -q --tb=short"
   },
   "ship": {
     "pr_body_sections": []
