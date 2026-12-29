@@ -70,7 +70,7 @@ Plans:
 - [x] 03-04-PLAN.md — Close GOV-03 with provider-backed logical invalidation and honest audits
 
 ### Phase 4: Memory Observability & Behavioral Acceptance
-**Goal**: Users can diagnose effective memory behavior, and the milestone passes deterministic CLI-bound acceptance for retention quality, identity, governance, safety, and pollution defense.
+**Goal**: As a CLI user, I want doctor and session audits to expose memory retention, recall provenance, Bank identity, and degradation behavior as separately understandable outcomes, so that I can diagnose effective memory behavior while deterministic CLI-bound acceptance proves retention quality, identity, governance, safety, and pollution defense.
 **Mode**: mvp
 **Depends on**: Phase 1, Phase 2, Phase 3
 **Requirements**: OBS-01, OBS-02, OBS-03, OBS-04, VAL-01, VAL-02, VAL-03, VAL-04, VAL-05, VAL-06
