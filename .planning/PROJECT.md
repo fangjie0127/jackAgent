@@ -29,10 +29,14 @@ jackAgent 是一个本地优先的通用 CLI Agent，用于在 coding、办公�
 - ✓ Memory Bank 支持可信 **Project Identity** 与稳定归属 — Phase 2
 - ✓ Memory 列表、搜索、逻辑删除和 Bank 清空治理能力 — Phase 3
 - ✓ Recall 作为不可信上下文注入，携带 provenance 且不授权高风险工具 — Phase 3
+- ✓ Doctor 分解式记忆诊断：连接、Bank 身份、Bank 状态、治理能力、降级五行，降级仅告警 — Phase 4
+- ✓ Retain/Recall 审计指标：candidate/retained/discarded 计数与 provenance 可用性跨 Session JSONL 与 trace 对等 — Phase 4
+- ✓ 既有 CLI 记忆行为向后兼容（`--no-memory`、memory status、memory search、doctor 词汇）— Phase 4
+- ✓ CLI 行为级验收：记忆质量、secrets 防护、身份矩阵、治理操作与记忆污染防御（VAL-01..VAL-06）— Phase 4
 
 ### Active
 
-- [ ] 通过 CLI 行为级测试验证记忆质量、secrets 防护、治理操作与记忆污染防御
+*(none — 本里程碑（记忆治理闭环）已全部交付；新需求待下一个里程碑规划)*
 
 ### Out of Scope
 
@@ -46,7 +50,7 @@ jackAgent 是一个本地优先的通用 CLI Agent，用于在 coding、办公�
 
 jackAgent 的执行核心构建在 Python、LangChain、LangGraph 和 deepagents 之上，CLI 入口通过 Typer 组织，工具调用由 registry、approval policy、workspace boundary 和 session runtime 协调。长期记忆通过本地 Hindsight 服务提供 recall / reflect / retain，并按 Memory Bank 隔离。
 
-长期记忆的质量与生命周期治理已完成主要闭环：默认写入使用提炼后的 Durable Fact，两条 retain 路径共享安全门槛，Bank 支持显式配置与可信 Project Identity，Recall 保持不可信 provenance 边界，治理命令支持列表、搜索、逻辑删除和显式清空。当前剩余重点是 Phase 4 的运行时可观测性与最终行为级验收。
+长期记忆的质量与生命周期治理已完成主要闭环：默认写入使用提炼后的 Durable Fact，两条 retain 路径共享安全门槛，Bank 支持显式配置与可信 Project Identity，Recall 保持不可信 provenance 边界，治理命令支持列表、搜索、逻辑删除和显式清空。Phase 4 补齐了运行时可观测性与行为级验收：doctor 分解式诊断与 retain/recall 审计指标已上线，六项 VAL 验收测试在 CLI 边界证明记忆质量、secrets 防护、身份、治理与污染防御。本里程碑（记忆治理闭环）已全部交付并通过 UAT。
 
 测试体系以 pytest 为主，集中使用真实文件系统、Typer CLI runner、`ScriptedChatModel` 和 `FakeHindsightClient` 等确定性替身。安全相关行为已有 shell、workspace、policy、redaction、env filter 等专门测试，这为记忆安全扩展提供了成熟先例。
 
@@ -71,6 +75,10 @@ jackAgent 的执行核心构建在 Python、LangChain、LangGraph 和 deepagents
 | Memory Governance 是必要能力 | 没有查看、删除和清空能力时，错误或恶意记忆会持续影响未来 Session | ✓ Good |
 | 单条删除使用 Hindsight 逻辑失效 | provider 缺少原子物理删除；失效可避免 sibling cascade 并保留审计副本 | ✓ Good |
 | CLI 是当前记忆验收主 seam | 直接验证用户可见行为，避免把测试耦合到内部实现细节 | ✓ Good |
+| 保留计数只在 `plan_retention` 单点定义 | candidate/retained/discarded 在所有保留路径保持一致，计数漂移不可能发生（OBS-02） | ✓ Good |
+| Session/trace 记忆指标采用增量字段演进 | 旧 JSONL 行以默认值加载，审计面演进不破坏历史会话与解析器 | ✓ Good |
+| `diagnose()` 只做安全快照，降级仅告警 | 不做破坏性探测、不抛异常，不可达 Hindsight 不改变 doctor 退出语义（OBS-01） | ✓ Good |
+| VAL-02 验收范围限定在 memory/backend/trace 审计面 | 会话转录按设计合法保存用户自输入文本；转录脱敏是独立的生产决策 | ✓ Good |
 
 ## Evolution
 
@@ -90,4 +98,4 @@ This document evolves at phase transitions and milestone boundaries.
 4. Update Context with current state
 
 ---
-*Last updated: 2026-12-28 after Phase 3*
+*Last updated: 2026-12-29 after Phase 4*
