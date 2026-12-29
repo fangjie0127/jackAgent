@@ -9,7 +9,7 @@ This milestone upgrades the existing Hindsight integration from raw-message rete
 - [x] **Phase 1: Durable Retention & Write Safety** - Retain only sanitized, atomic durable facts through both automatic and model-triggered paths. (completed 2026-12-27)
 - [x] **Phase 2: Stable Memory Identity** - Resolve Memory Banks through explicit config, stable Project Identity, and safe Workspace fallback. (completed 2026-12-27)
 - [x] **Phase 3: Safe Recall & Memory Governance** - Make recall untrusted and give users explicit, auditable lifecycle control over memories. (completed 2026-12-28)
-- [ ] **Phase 4: Memory Observability & Behavioral Acceptance** - Expose effective memory state and prove quality, safety, identity, governance, and pollution defenses at the CLI boundary.
+- [x] **Phase 4: Memory Observability & Behavioral Acceptance** - Expose effective memory state and prove quality, safety, identity, governance, and pollution defenses at the CLI boundary. (completed 2026-12-29)
 
 ## Phase Details
 
@@ -80,7 +80,7 @@ Plans:
   3. Existing `--no-memory`, Memory status, Memory search, and doctor CLI behavior remains backward compatible.
   4. Deterministic CLI-bound acceptance tests run without a live Hindsight service and prove that secrets and temporary content do not enter default Memory while durable content does.
   5. Acceptance tests prove explicit-config, Project-Identity, Workspace-fallback, and untrusted-config identity behavior; governance list/delete/clear/confirmation/unsupported behavior; and that malicious recall cannot bypass Approval Policy or high-risk tool controls.
-**Plans**: 3/3 plans executed
+**Plans**: 3/3 plans complete
 
 Plans:
 **Wave 1**
@@ -100,4 +100,4 @@ Phases execute in numeric order: 1 → 2 → 3 → 4
 | 1. Durable Retention & Write Safety | 1/1 | Complete    | 2026-12-27 |
 | 2. Stable Memory Identity | 1/1 | Complete    | 2026-12-27 |
 | 3. Safe Recall & Memory Governance | 4/4 | Complete    | 2026-12-28 |
-| 4. Memory Observability & Behavioral Acceptance | 3/3 | In Progress | - |
+| 4. Memory Observability & Behavioral Acceptance | 3/3 | Complete    | 2026-12-29 |
