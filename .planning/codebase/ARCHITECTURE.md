@@ -35,7 +35,7 @@ jackAgent 是一个中文优先的通用型 CLI Agent，基于 deepagents（Lang
 
 | Component | Responsibility | File |
 |-----------|----------------|------|
-| CLI 入口 | Typer 命令、配置/信任/会话/MCP 子命令、错误映射到退出码 | `src/jackagent/cli.py` |
+| CLI 入口 | root callback（带 PROMPT 一次性执行 / 无 PROMPT 进 REPL）、tools/stats/doctor 与 config/sessions/memory 子命令、错误映射到退出码 | `src/jackagent/cli.py` |
 | REPL | 交互循环、`/` 命令分发、事件渲染 | `src/jackagent/ui/repl.py` |
 | SessionRuntime | 单轮编排：流式执行、HITL 中断恢复、压缩、记忆、trace | `src/jackagent/core/runner.py` |
 | AgentGraph | deepagents 图构建、系统提示、中间件注册、harness profile | `src/jackagent/core/agent.py` |
@@ -129,7 +129,7 @@ jackAgent 是一个中文优先的通用型 CLI Agent，基于 deepagents（Lang
 **CLI 主入口：**
 - Location: `src/jackagent/cli.py`（`pyproject.toml [project.scripts]`: `jackagent = "jackagent.cli:app"`）
 - Triggers: 终端命令 `jackagent ...`
-- Responsibilities: 子命令（run/repl、config、session、mcp、trace 等）、错误→退出码（`ExitCode`）
+- Responsibilities: root callback（`@app.callback(invoke_without_command=True)`，cli.py:208，`subcommand_metavar="[PROMPT] COMMAND [ARGS]..."`）：带 PROMPT 参数经 `_run_one_shot` 一次性执行后退出（cli.py:325），无 PROMPT 进入 REPL（`run_repl`，cli.py:330，UI 在 `src/jackagent/ui/repl.py`）；选项 `--model --provider --resume --continue --output-format --approval --mode --no-memory --no-trace --trust-project-config --version/-V`；子命令 `tools`（cli.py:521）/`stats`（cli.py:783）/`doctor`（cli.py:1222）与三组子应用 `config`（init/path/show/trust/untrust）、`sessions`（list/show/delete）、`memory`（status/search/list/delete/clear）；MCP 没有子命令，仅是 doctor 的检查项（`_check_mcp`，cli.py:1183）；错误→退出码（`ExitCode`）
 
 **python -m：**
 - Location: `src/jackagent/__main__.py`
