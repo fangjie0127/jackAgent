@@ -3,10 +3,10 @@ gsd_state_version: "1.0"
 current_phase: 4
 status: completed
 stopped_at: Phase 4 complete — all phases complete
-last_updated: "2026-12-30T01:35:35.726Z"
-last_activity: 2026-12-29
+last_updated: "2026-12-30T02:37:04.190Z"
+last_activity: 2026-12-30
 last_activity_desc: Phase 4 complete
-state_head: e74c3c51933fd18653fc5070fb19d92f756e5768
+state_head: a010cfd11796f8650e8647693378dbe64cbe6c97
 progress:
   total_phases: 4
   completed_phases: 4
@@ -30,7 +30,7 @@ See: .planning/PROJECT.md (updated 2026-12-29)
 Phase: 4
 Plan: Not started
 Status: All phases complete
-Last activity: 2026-12-30 - Completed quick task 261229-qpe: 修复文档漂移：CLAUDE.md CLI 面 + verify-shell-gate 测试路径
+Last activity: 2026-12-30 - Completed quick task 261230-eky: 修复 .planning/codebase/ARCHITECTURE.md CLI 面上游漂移
 
 Progress: [██████████] 100%
 
@@ -102,6 +102,7 @@ None yet.
 |---|-------------|------|--------|-----------|
 | 261227-juk | Execute .spec/memory-quality-and-lifecycle.md | 2026-12-27 | 3ad8246 | [261227-juk-execute-spec-memory-quality-and-lifecycl](./quick/261227-juk-execute-spec-memory-quality-and-lifecycl/) |
 | 261229-qpe | 修复文档漂移：CLAUDE.md CLI 面 + verify-shell-gate 测试路径 | 2026-12-30 | e74c3c5 | [261229-qpe-1-claude-claude-md-entry-points-run-repl](./quick/261229-qpe-1-claude-claude-md-entry-points-run-repl/) |
+| 261230-eky | 修复 .planning/codebase/ARCHITECTURE.md CLI 面上游漂移 | 2026-12-30 | a010cfd | [261230-eky-planning-codebase-architecture-md-132-cl](./quick/261230-eky-planning-codebase-architecture-md-132-cl/) |
 
 ## Deferred Items
 
