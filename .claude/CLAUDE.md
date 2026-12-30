@@ -154,7 +154,7 @@ jackAgent 是一个本地优先的通用 CLI Agent，用于在 coding、办公�
 
 | Component | Responsibility | File |
 |-----------|----------------|------|
-| CLI 入口 | Typer 命令、配置/信任/会话/MCP 子命令、错误映射到退出码 | `src/jackagent/cli.py` |
+| CLI 入口 | root callback（带 PROMPT 一次性执行 / 无 PROMPT 进 REPL）、tools/stats/doctor 与 config/sessions/memory 子命令、错误映射到退出码 | `src/jackagent/cli.py` |
 | REPL | 交互循环、`/` 命令分发、事件渲染 | `src/jackagent/ui/repl.py` |
 | SessionRuntime | 单轮编排：流式执行、HITL 中断恢复、压缩、记忆、trace | `src/jackagent/core/runner.py` |
 | AgentGraph | deepagents 图构建、系统提示、中间件注册、harness profile | `src/jackagent/core/agent.py` |
@@ -209,7 +209,7 @@ jackAgent 是一个本地优先的通用 CLI Agent，用于在 coding、办公�
 
 - Location: `src/jackagent/cli.py`（`pyproject.toml [project.scripts]`: `jackagent = "jackagent.cli:app"`）
 - Triggers: 终端命令 `jackagent ...`
-- Responsibilities: 子命令（run/repl、config、session、mcp、trace 等）、错误→退出码（`ExitCode`）
+- Responsibilities: root callback（`@app.callback(invoke_without_command=True)`，cli.py:208，`subcommand_metavar="[PROMPT] COMMAND [ARGS]..."`）：带 PROMPT 参数经 `_run_one_shot` 一次性执行后退出（cli.py:325），无 PROMPT 进入 REPL（`run_repl`，cli.py:330，UI 在 `src/jackagent/ui/repl.py`）；选项 `--model --provider --resume --continue --output-format --approval --mode --no-memory --no-trace --trust-project-config --version/-V`；子命令 `tools`（cli.py:521）/`stats`（cli.py:783）/`doctor`（cli.py:1222）与三组子应用 `config`（init/path/show/trust/untrust）、`sessions`（list/show/delete）、`memory`（status/search/list/delete/clear）；MCP 没有子命令，仅是 doctor 的检查项（`_check_mcp`，cli.py:1183）；错误→退出码（`ExitCode`）
 - Location: `src/jackagent/__main__.py`
 
 ## Architectural Constraints
@@ -241,7 +241,7 @@ jackAgent 是一个本地优先的通用 CLI Agent，用于在 coding、办公�
 | Skill | Description | Path |
 |-------|-------------|------|
 | verify-jackagent | "驱动 jackAgent 真实 CLI/REPL 并证明行为：一次性对话、REPL 会话、doctor、会话恢复、记忆降级。当需要验证 jackAgent 的用户可见行为（而非 pytest 单元行为）时使用；模型指向本地 mock，无需真实 API key。" | `.claude/skills/verify-jackagent/SKILL.md` |
-| verify-shell-gate | "形式化验证 jackAgent 的 run_shell 路径闸门（security/shell.py）：auto 策略下工作区外的删除/写入必须被拦截。改动 security/shell.py、security/policy.py 的审批判定，或 tests/property/test_shell_threat.py 时使用；也用于任何『这命令会不会被误放行/误拦截』的疑问。" | `.claude/skills/verify-shell-gate/SKILL.md` |
+| verify-shell-gate | "形式化验证 jackAgent 的 run_shell 路径闸门（security/shell.py）：auto 策略下工作区外的删除/写入必须被拦截。改动 security/shell.py、security/policy.py 的审批判定，或 tests/unit/test_shell_security.py 时使用；也用于任何『这命令会不会被误放行/误拦截』的疑问。" | `.claude/skills/verify-shell-gate/SKILL.md` |
 <!-- GSD:skills-end -->
 
 <!-- GSD:workflow-start source:GSD defaults -->
